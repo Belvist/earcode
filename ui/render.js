@@ -1,0 +1,449 @@
+import { message } from './messages.js'
+import fileIcons from './file-icons.js'
+import {
+  FlaskConical,
+  UsersRound,
+  Globe,
+  Columns2,
+  Monitor,
+  Camera,
+  SplitSquareHorizontal,
+  PanelTop,
+  Shield,
+  MousePointer2,
+  ArrowUpRight,
+  History,
+  Trash,
+  Link2,
+  Scan,
+  MoveHorizontal,
+  ArrowLeft,
+  PanelBottom,
+  ListCollapse,
+  FolderClosed,
+  ListFilter,
+  ChevronsUpDown,
+  TextSearch,
+  Map as MapIcon,
+  ArrowDown,
+  AtSign,
+  CircleDot,
+  Boxes,
+  Brackets,
+  Hash,
+  Variable,
+  SquareFunction,
+  Type,
+  Component,
+  Binary,
+  FileDiff,
+  ListTree,
+  MonitorSmartphone,
+  Smartphone,
+  ShieldCheck,
+  Wifi,
+  Zap,
+  LockKeyhole,
+  LogOut,
+  SquarePen,
+  GitCompare,
+  WrapText,
+  Maximize2,
+  Minimize2,
+  TextSelect,
+  PanelLeft,
+  PanelRight,
+  Menu,
+  SquareTerminal,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  Settings,
+  Trash2,
+  RefreshCw,
+  ChevronUp,
+  ChevronDown,
+  ChevronRight,
+  ArrowUp,
+  ArrowRight,
+  CornerDownLeft,
+  Plus,
+  Minus,
+  Search,
+  Ellipsis,
+  Sun,
+  Moon,
+  MessageSquare,
+  BookOpen,
+  CodeXml,
+  X,
+  Check,
+  Copy,
+  Play,
+  LoaderCircle,
+  RotateCcw,
+  Square,
+  File,
+  FileCode,
+  FileText,
+  Braces,
+  FileJson,
+  Box,
+  ListChecks,
+  MessagesSquare,
+  Paperclip,
+  Pencil,
+  Save,
+  Cpu,
+  GitBranch,
+  Undo2,
+  Terminal,
+  FilePenLine,
+  FilePlus2,
+  FileSearch,
+  SlidersHorizontal,
+  FileCog,
+  Image,
+  Network,
+} from 'lucide'
+import { marked } from 'marked'
+import DOMPurify from 'dompurify'
+import hljs from 'highlight.js/lib/core'
+import rust from 'highlight.js/lib/languages/rust'
+import javascript from 'highlight.js/lib/languages/javascript'
+import typescript from 'highlight.js/lib/languages/typescript'
+import python from 'highlight.js/lib/languages/python'
+import css from 'highlight.js/lib/languages/css'
+import xml from 'highlight.js/lib/languages/xml'
+import bash from 'highlight.js/lib/languages/bash'
+import json from 'highlight.js/lib/languages/json'
+import ini from 'highlight.js/lib/languages/ini'
+import go from 'highlight.js/lib/languages/go'
+import cpp from 'highlight.js/lib/languages/cpp'
+import swift from 'highlight.js/lib/languages/swift'
+import sql from 'highlight.js/lib/languages/sql'
+import diff from 'highlight.js/lib/languages/diff'
+const icons = {
+  FlaskConical,
+  UsersRound,
+  Globe,
+  Columns2,
+  Monitor,
+  Camera,
+  SplitSquareHorizontal,
+  PanelTop,
+  Shield,
+  MousePointer2,
+  ArrowUpRight,
+  History,
+  Trash,
+  Link2,
+  Scan,
+  MoveHorizontal,
+  ArrowLeft,
+  PanelBottom,
+  ListCollapse,
+  FolderClosed,
+  ListFilter,
+  ChevronsUpDown,
+  TextSearch,
+  MapIcon,
+  ArrowDown,
+  AtSign,
+  CircleDot,
+  Boxes,
+  Brackets,
+  Hash,
+  Variable,
+  SquareFunction,
+  Type,
+  Component,
+  Binary,
+  FileDiff,
+  ListTree,
+  MonitorSmartphone,
+  Smartphone,
+  ShieldCheck,
+  Wifi,
+  Zap,
+  LockKeyhole,
+  LogOut,
+  SquarePen,
+  GitCompare,
+  WrapText,
+  Maximize2,
+  Minimize2,
+  TextSelect,
+  PanelLeft,
+  PanelRight,
+  Menu,
+  SquareTerminal,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  Settings,
+  Trash2,
+  RefreshCw,
+  ChevronUp,
+  ChevronDown,
+  ChevronRight,
+  ArrowUp,
+  ArrowRight,
+  CornerDownLeft,
+  Plus,
+  Minus,
+  Search,
+  Ellipsis,
+  Sun,
+  Moon,
+  MessageSquare,
+  BookOpen,
+  CodeXml,
+  X,
+  Check,
+  Copy,
+  Play,
+  LoaderCircle,
+  RotateCcw,
+  Square,
+  File,
+  FileCode,
+  FileText,
+  Braces,
+  FileJson,
+  Box,
+  ListChecks,
+  MessagesSquare,
+  Paperclip,
+  Pencil,
+  Save,
+  Cpu,
+  GitBranch,
+  Undo2,
+  Terminal,
+  FilePenLine,
+  FilePlus2,
+  FileSearch,
+  SlidersHorizontal,
+  FileCog,
+  Image,
+  Network,
+}
+for (const [name, lang] of Object.entries({
+  rust,
+  javascript,
+  typescript,
+  python,
+  css,
+  xml,
+  bash,
+  json,
+  ini,
+  go,
+  cpp,
+  swift,
+  sql,
+  diff,
+}))
+  hljs.registerLanguage(name, lang)
+export const esc = (s) =>
+  String(s ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+export const icon = (name, size = 18, cl = '') =>
+  `<svg aria-hidden="true" width="${size}" height="${size}" class="${cl}" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8">${(
+    icons[name] || File
+  )
+    .map(
+      ([tag, a]) =>
+        `<${tag} ${Object.entries(a)
+          .map(([k, v]) => `${k}="${v}"`)
+          .join(' ')}/>`,
+    )
+    .join('')}</svg>`
+export const btn = (op, ic, title, value = '', content = '') =>
+  `<button type="button" data-do="${op}" data-value="${esc(value)}" title="${esc(title)}" aria-label="${esc(title)}">${icon(ic, 16)}${content}</button>`
+export const nameOf = (path) => path.split(/[\\/]/).pop()
+export const modelName = (s) => (s === 'qwen4-35b' ? 'Qwen4 35B' : s)
+export function modelIcon(model) {
+  if (!/qwen/i.test(model)) return icon('Cpu', 17)
+  return `<svg width="18" height="18" viewBox="0 0 32 32" fill="#999999" aria-hidden="true">${[0, 120, 240].map((r) => `<path transform="rotate(${r} 16 16)" d="M16 0 22 9.8h7.6l-3.3 5.6h-8L14 8l-2.1 3.5H8z"/>`).join('')}<path d="m16 12 3.4 6h-6.8Z"/></svg>`
+}
+const specialFiles = new Map(
+  Object.entries({
+    'cargo.toml': 'cargo',
+    'cargo.lock': 'cargo-lock',
+    'package.json': 'npm',
+    'package-lock.json': 'npm-lock',
+    '.gitignore': 'git',
+    '.gitattributes': 'git',
+    license: 'license',
+    dockerfile: 'docker',
+    makefile: 'makefile',
+  }),
+)
+const extensions = new Map(
+  Object.entries({
+    rs: 'rust-alt',
+    sh: 'bash',
+    zsh: 'bash',
+    js: 'javascript',
+    ts: 'typescript',
+    tsx: 'typescript-react',
+    jsx: 'javascript-react',
+    json: 'json',
+    md: 'markdown',
+    py: 'python',
+    toml: 'toml',
+    txt: 'text',
+    yaml: 'yaml',
+    yml: 'yaml',
+    css: 'css',
+    html: 'html',
+    go: 'go',
+    php: 'php',
+    vue: 'vue',
+    rb: 'ruby',
+    rsx: 'rust-alt',
+    cpp: 'cpp',
+    hpp: 'cpp',
+    cs: 'csharp',
+    c: 'c',
+    h: 'c',
+    java: 'java',
+    kt: 'kotlin',
+    swift: 'swift',
+    zig: 'zig',
+    xml: 'xml',
+    lua: 'lua',
+    svg: 'svg',
+    jpg: 'image',
+    png: 'image',
+    webp: 'image',
+    woff2: 'font',
+    ttf: 'font',
+    lock: 'lock',
+    m: 'c',
+    plist: 'config',
+  }),
+)
+export function fileIcon(path) {
+  const file = nameOf(path).toLowerCase()
+  const type = specialFiles.get(file) || extensions.get(file.split('.').pop())
+  const glyph = type
+    ? `<svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16">${fileIcons[type]}</svg>`
+    : icon('File', 15)
+  return `<i class="fileicon">${glyph}</i>`
+}
+export function highlight(text, lang) {
+  if (text.length > 90000 || !lang || !hljs.getLanguage(lang)) return esc(text)
+  try {
+    return hljs.highlight(text, { language: lang, ignoreIllegals: true }).value
+  } catch {
+    return esc(text)
+  }
+}
+export function prose(el, text) {
+  el.innerHTML = DOMPurify.sanitize(marked.parse(text, { breaks: true }), {
+    ALLOWED_TAGS: [
+      'p',
+      'br',
+      'h1',
+      'h2',
+      'h3',
+      'h4',
+      'strong',
+      'em',
+      'del',
+      'code',
+      'pre',
+      'table',
+      'thead',
+      'tbody',
+      'th',
+      'td',
+      'tr',
+      'ul',
+      'ol',
+      'li',
+      'hr',
+      'blockquote',
+    ],
+    ALLOWED_ATTR: ['class'],
+    ALLOW_DATA_ATTR: false,
+    ALLOW_ARIA_ATTR: false,
+  })
+  el.querySelectorAll('[class]').forEach((node) => {
+    if (node.tagName !== 'CODE' || !/^language-[a-z0-9+#-]+$/i.test(node.className))
+      node.removeAttribute('class')
+  })
+  for (const pre of el.querySelectorAll('pre')) {
+    const code = pre.querySelector('code')
+    if (!code) continue
+    const lang = code.className.replace('language-', '')
+    code.innerHTML = highlight(code.textContent, lang)
+    const block = document.createElement('div')
+    block.className = 'codeblock'
+    block.innerHTML = `<div class="line"><small>${esc(lang) || 'Код'}</small><div class="spacer"></div>${btn('copyCode', 'Copy', 'Копировать код', '', 'Скопировать')}</div>`
+    pre.replaceWith(block)
+    block.appendChild(pre)
+  }
+}
+export const modes = {
+  agent: ['Box', 'Агент', 'Читает, предлагает правки и команды'],
+  plan: ['ListChecks', 'План', 'Изучает файлы и составляет план'],
+  chat: ['MessageSquare', 'Чат', 'Отвечает без доступа к проекту'],
+}
+const actions = {
+  specialist: ['Cpu', 'Рецензент'],
+  browser: ['Globe', 'Браузер'],
+  read: ['FileText', 'Чтение'],
+  list: ['Folder', 'Файлы'],
+  search: ['Search', 'Поиск'],
+  run: ['SquareTerminal', 'Команда'],
+  write: ['FilePenLine', 'Запись'],
+  edit: ['FilePenLine', 'Правка'],
+}
+export const difftxt = (s) =>
+  s
+    .split('\n')
+    .map(
+      (line) =>
+        `<span class="${line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : ''}">${esc(line)}</span>`,
+    )
+    .join('\n')
+export function stepCard(s) {
+  if (s.kind === 'plan' && s.items)
+    return `<details class="step taskPlan" open><summary>${icon('ListChecks', 16)}<span>План работы</span><small>${esc(s.title)}</small></summary>${s.items.map((title, i) => `<div class="planItem ${i < s.done ? 'done' : ''}">${i < s.done ? icon('Check', 15) : i + 1} <span>${esc(title)}</span></div>`).join('')}</details>`
+  const [ic, title] = Object.hasOwn(actions, s.kind) ? actions[s.kind] : ['File', 'Действие']
+  const state = s.blocked
+    ? 'Заблокировано'
+    : { ok: 'Готово', undone: 'Отменено', declined: 'Отклонено', error: 'Ошибка' }[s.state]
+  const evidence = s.lab?.after
+    ? `<div class="stepReport"><code>${esc(s.lab.command)}</code>${[
+        ['До правки', s.lab.before],
+        ['С правкой', s.lab.after],
+      ]
+        .filter(([, run]) => run)
+        .map(
+          ([label, run]) => `<details>
+         <summary>${label}<small class="${run.exit ? 'error' : ''}">exit ${esc(String(run.exit))} · ${esc(String(run.ms))} ms</small></summary>
+         <pre>${esc(run.output.trim() || 'Нет вывода')}</pre>
+       </details>`,
+        )
+        .join('')}</div>`
+    : s.diff && s.state === 'error'
+      ? `<pre>${esc(message(s.result))}</pre>`
+      : ''
+  return `<details class="step" ${s.blocked ? 'open' : ''} data-step="${esc(s.id)}"><summary>${icon(ic, 16)}<span class="truncate">${title} · ${esc((s.kind === 'browser' ? message(s.title) : s.title) || 'проект')}</span><small class="${s.state}">${s.automatic ? 'Авто · ' : ''}${state}</small>${icon('ChevronDown', 15)}</summary>${s.kind === 'run' ? `<pre>${esc(s.title)}</pre>` : ''}<pre>${s.diff ? difftxt(s.diff) : esc(s.kind === 'browser' || s.state === 'error' ? message(s.result) : s.result)}</pre>${evidence}${s.diff && s.state === 'ok' ? btn('undo', 'Undo2', 'Отменить изменение', s.id, 'Отменить правку') : ''}</details>`
+}
+export function reviewCard(s, remote = false) {
+  const web = s.kind === 'browser'
+  const run = s.kind === 'run'
+  return `<div class="review"><div class="line">${icon(web ? 'Globe' : run ? 'SquareTerminal' : 'FilePenLine', 16)}<b>${web ? 'Разрешить действие в браузере?' : run ? 'Запустить команду?' : 'Применить изменения?'}</b>${run || web ? '' : esc(s.title)}</div><pre>${run || web ? esc(web ? message(s.title) : s.title) : difftxt(s.diff)}</pre>
+  ${web ? '<small>Модель получит видимый текст и список элементов страницы. Проверьте адрес и само действие.</small>' : run ? '<small>' + esc(s.runtime) + ' · Копия проекта без сети. Изменения команды будут удалены.</small>' : remote ? '' : `<button class="labCompare" data-do="lab" data-value="${esc(s.id)}">${icon('FlaskConical', 15)} Проверить до применения</button><div class="labSummary" hidden></div>`}
+  <div class="line"><button class="secondary" data-do="deny" data-value="${s.id}">Отклонить</button><button class="solid" data-do="approve" ${s.required ? 'disabled' : ''} data-value="${s.id}">${web ? 'Разрешить' : run ? 'Запустить' : 'Применить'}</button></div></div>`
+}

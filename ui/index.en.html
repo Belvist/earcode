@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <title>EARAI</title>
+    <meta name="theme-color" content="#0c0c0c" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <link rel="icon" href="/icon-192.png" />
+    <link rel="apple-touch-icon" href="/icon-192.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <style>
+      #sourceHelp {position:fixed;inset:0;overflow:auto;background:#101010;color:#f6f6f6;font:15px/1.55 system-ui,sans-serif;color-scheme:dark}
+      #sourceHelp article {max-width:540px;margin:auto;padding:10vh 26px 36px}
+      #sourceHelp header {display:flex;align-items:center;justify-content:space-between;padding-bottom:44px}
+      #sourceHelp a {color:#bbb;text-underline-offset:4px}
+      #sourceHelp img {width:106px}
+      #sourceHelp h1 {font-size:clamp(27px,5vw,36px);font-weight:550;letter-spacing:-.04em;line-height:1.14}
+      #sourceHelp p {color:#b6b6b6;margin:10px 0 28px}
+      #sourceHelp h2 {border-top:1px solid #343434;padding-top:20px;font-size:16px;font-weight:560}
+      #sourceHelp code {color:white;font:14px/1.55 ui-monospace,monospace;overflow-wrap:anywhere}
+      #sourceHelp pre {padding:14px 17px;background:#1e1e1e;white-space:pre-wrap;border-radius:8px}
+      html[lang=ru] #sourceHelp .toRu, html[lang=en] #sourceHelp .toEn {display:none}
+    </style>
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.en.js"></script>
+  </head>
+  <body>
+    <!-- Direct file previews have no running Rust engine. The server stylesheet hides this guide. -->
+    <section id="sourceHelp">
+      <article>
+        <header>
+          <img src="EARAI.png" alt="EARAI" />
+          <a class="toEn" href="index.en.html" lang="en">English</a>
+          <a class="toRu" href="index.html" lang="ru">&#1056;&#1091;&#1089;&#1089;&#1082;&#1080;&#1081;</a>
+        </header>
+        <h1>How do I start EARAI?</h1>
+        <p>You opened an interface file. The editor, chat and browser require the EARAI engine.</p>
+        <h2>On a Mac</h2>
+        <p>Open the project folder and launch <code>EARAI.app</code>. To try it with a separate history, run <code>EARAI-Preview.command</code>.</p>
+        <h2>From source</h2>
+        <p>Run this command from the project root. Open the local URL printed in the terminal and keep it private.</p>
+        <pre><code>cargo run --release --locked -- --web</code></pre>
+        <a href="../README.md" class="toEn">User guide</a><a href="../README.en.md" class="toRu">User guide</a>
+      </article>
+    </section>
+    <div id="shell" hidden>
+      <header>
+        <div class="brandline">
+          <div class="brand"><img src="/EARAI.png" alt="EARAI" width="76" height="22" /></div>
+          <button
+            id="expand"
+            title="Show explorer (⌘B)"
+            data-do="sidebar"
+            data-icon="PanelLeft"
+          ></button>
+          <button
+            id="collapse"
+            title="Hide explorer (⌘B)"
+            data-do="sidebar"
+            data-icon="PanelLeft"
+          ></button>
+        </div>
+        <div class="titleTools">
+          <button id="back" data-do="back" data-icon="ArrowLeft" title="Back (⌥←)" disabled></button>
+          <button
+            id="forward"
+            data-do="forward"
+            data-icon="ArrowRight"
+            title="Forward (⌥→)"
+            disabled
+          ></button>
+          <button id="find" data-do="search" title="Search files and chats (⌘K)">
+            <i data-icon="Search"></i><span>Search project</span><kbd>⌘ K</kbd>
+          </button>
+        </div>
+        <nav id="surfaceMode" aria-label="Workspace">
+          <button data-surface="code" title="Code (⌘1)">
+            <i data-icon="CodeXml"></i><span>Code</span>
+          </button>
+          <button data-surface="canvas" title="Canvas (⌘2)">
+            <i data-icon="Columns2"></i><span>Canvas</span>
+          </button>
+          <button data-surface="web" title="Browser (⌘3)">
+            <i data-icon="Globe"></i><span>Web</span>
+          </button>
+        </nav>
+        <div class="spacer"></div>
+        <button id="labButton" class="ownerOnly" data-do="lab" title="Lab (⌘4)"><i data-icon="FlaskConical"></i><span>Lab</span></button>
+        <button id="status" data-do="status">Connect…</button>
+        <span class="divide"></span>
+        <button
+          data-do="terminal"
+          id="termButton"
+          title="Terminal (⌘J)"
+          data-icon="SquareTerminal"
+        ></button>
+        <button
+          data-do="changes"
+          id="changeButton"
+          title="Chat changes"
+          data-icon="GitCompare"
+        ></button>
+        <button data-do="panel" id="panelButton" title="Chat (⌘I)" data-icon="PanelRight"></button>
+      </header>
+      <main>
+        <aside id="side">
+          <div class="subhead explorerTitle">
+            <button id="project" data-do="project">
+              <i data-icon="FolderClosed"></i><span></span><i data-icon="ChevronDown"></i>
+            </button>
+            <div class="spacer"></div>
+            <button data-do="refresh" title="Refresh files" data-icon="RefreshCw"></button>
+            <button data-do="foldAll" title="Collapse folders" data-icon="ListCollapse"></button>
+            <button data-do="pick" title="Open folder (⌘O)" data-icon="FolderPlus"></button>
+            <button class="sheetClose" data-do="sidebar" title="Hide files" data-icon="X"></button>
+          </div>
+          <div class="ownerOnly" id="taskTools">
+            <button data-do="reviewers"><i data-icon="UsersRound"></i><span>Agents</span><b id="teamCount"></b></button>
+            <button data-do="recall"><i data-icon="History"></i>Memory</button>
+          </div>
+          <div id="tree" class="scroll"></div>
+          <section id="outline" hidden>
+            <div class="subhead">
+              <button data-do="outline" aria-expanded="true">
+                <i data-icon="ChevronDown"></i>Outline
+              </button>
+              <div class="spacer"></div>
+              <button data-do="symbols" title="Go to symbol (⌘⇧O)" data-icon="ListFilter"></button>
+            </div>
+            <div id="symbols" class="scroll"></div>
+          </section>
+        </aside>
+        <div id="shade" data-do="sidebar"></div>
+        <div
+          id="resizeFiles"
+          tabindex="0"
+          aria-label="Explorer width"
+          role="separator"
+          aria-orientation="vertical"
+          title="Drag to resize. Double-click to reset"
+        ></div>
+        <div id="workspace">
+          <div id="bench">
+            <div id="codeDeck">
+              <section id="drawer" hidden></section>
+              <section id="start">
+                <div class="fileStart">
+                  <div class="brand"><img src="/EARAI.png" width="152" height="44" alt="EARAI" /></div>
+                  <button data-do="search"><i data-icon="Search"></i>Find file<kbd>⌘ K</kbd></button>
+                  <button data-do="pick">
+                    <i data-icon="FolderOpen"></i>Open project<kbd>⌘ O</kbd>
+                  </button>
+                  <button data-do="focus">
+                    <i data-icon="MessageSquare"></i>Go to chat<kbd>⌘ L</kbd>
+                  </button>
+                </div>
+              </section>
+              <section id="terminal" hidden>
+                <div class="subhead">
+                  <i data-icon="SquareTerminal"></i>Command line
+                  <div class="spacer"></div>
+                  <button data-do="clearTerm" title="Clear" data-icon="Trash2"></button
+                  ><button data-do="terminal" title="Close" data-icon="X"></button>
+                </div>
+                <pre id="termLog" class="scroll"></pre>
+                <form id="termForm">
+                  <b>❯</b
+                  ><input
+                    id="command"
+                    spellcheck="false"
+                    placeholder="Command in project folder"
+                    autocomplete="off"
+                  /><button type="submit" data-icon="CornerDownLeft" title="Run"></button>
+                </form>
+              </section>
+            </div>
+            <div
+              id="webDivider"
+              tabindex="0"
+              role="separator"
+              aria-label="Browser width"
+              aria-orientation="vertical"
+              title="Resize browser"
+            ></div>
+            <section id="webDeck" aria-label="Browser EARAI"></section>
+          </div>
+          <div
+            id="split"
+            tabindex="0"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Chat width"
+            title="Drag to resize. Double-click to reset"
+          ></div>
+          <div id="room">
+            <div class="subhead chatHead">
+              <span class="mark"></span><button id="crumb" data-do="chatMenu">New chat</button>
+              <div class="spacer"></div>
+              <button id="autonomy" class="ownerOnly" data-do="autonomy" aria-pressed="false" title="Autonomous mode" data-icon="Zap"></button>
+              <button id="temporary" class="ownerOnly" data-do="private" title="Temporary chat" data-icon="LockKeyhole"></button>
+              <button data-do="zoom" title="Expand chat" id="zoom" data-icon="Maximize2"></button>
+              <button data-do="history" title="Chat history" data-icon="History"></button>
+              <button data-do="new" id="new" title="New chat (⌘N)" data-icon="SquarePen"></button>
+            </div>
+            <div id="conversation" class="empty">
+              <button type="button" id="privateNote" data-do="private" hidden>Temporary session · End</button>
+              <div id="messages" class="scroll"></div>
+              <div id="composeWrap">
+                <div id="composer">
+                  <button id="showThread" data-do="panel" title="Expand chat (⌘I)">
+                    <span class="mark"></span>
+                  </button>
+                  <div id="attachments"></div>
+                  <textarea
+                    id="prompt"
+                    placeholder="Ask EARAI or describe a task…"
+                    rows="1"
+                    aria-label="Task"
+                    maxlength="32000"
+                    spellcheck="false"
+                  ></textarea>
+                  <div id="bar">
+                    <button
+                      id="plus"
+                      title="Attach file (@)"
+                      data-do="attach"
+                      data-icon="Paperclip"
+                    ></button>
+                    <div id="quickAttach"></div>
+                    <button id="webAccess" hidden title="Remove browser access from the next prompt">
+                      <i data-icon="Globe"></i>Web<i data-icon="X"></i>
+                    </button>
+                    <button id="mode" data-do="mode"></button>
+                    <button id="model" data-do="model"></button>
+                    <button
+                      data-do="history"
+                      id="recent"
+                      data-icon="History"
+                      title="Chat history"
+                    ></button>
+                    <div class="spacer"></div>
+                    <button
+                      id="send"
+                      title="Send (Enter)"
+                      aria-label="Send"
+                      data-do="send"
+                      data-icon="ArrowUp"
+                    ></button>
+                  </div>
+                </div>
+              </div>
+              <div id="desk" class="scroll">
+                <section id="sources"></section>
+                <section id="shortcuts"></section>
+                <section id="history">
+                  <div class="deskHead">Recent chats<button data-do="history">All</button></div>
+                  <div id="chats"></div>
+                </section>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+      <footer>
+        <div class="railFoot">
+          <button id="devices" data-do="devices" title="Devices">
+            <i data-icon="MonitorSmartphone"></i><span id="connected"></span>
+          </button>
+          <button data-do="settings" title="Settings (⌘,)"><i data-icon="Settings"></i><span>Settings</span></button>
+          <button data-do="theme" id="theme" title="Toggle theme"></button>
+          <div class="spacer"></div>
+          <span id="filecount"></span>
+        </div>
+        <div class="info" id="fileInfo"></div>
+        <button id="versionLink" class="ownerOnly" data-do="guide"></button>
+        <button
+          id="context"
+          data-do="context"
+          title="Context and limits"
+          aria-label="Context and limits"
+        ></button>
+      </footer>
+    </div>
+    <section id="pairScreen" hidden></section>
+    <div id="popup" hidden></div>
+    <dialog id="modal"></dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

@@ -1,0 +1,4 @@
+"NSLocalNetworkUsageDescription" = "Pair approved devices with your EARAI project on the local network.";
+"NSDownloadsFolderUsageDescription" = "Open your selected project and save the changes you approve.";
+"NSDocumentsFolderUsageDescription" = "Read and edit files in your project.";
+"NSDesktopFolderUsageDescription" = "Read and edit files in your project.";

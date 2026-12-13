@@ -1,0 +1,864 @@
+mod agent;
+mod bridge;
+mod browser;
+mod devices;
+mod lab;
+mod model;
+mod product;
+mod quality;
+mod workspace;
+
+use agent::Project;
+use anyhow::{Context, Result, bail, ensure};
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+};
+use model::Settings;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    env, fs,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::{Mutex as AsyncMutex, oneshot};
+use uuid::Uuid;
+
+#[derive(Default, Serialize, Deserialize, Clone)]
+struct Preferences {
+    #[serde(default)]
+    onboarded: bool,
+    #[serde(default)]
+    lab_required: Vec<PathBuf>,
+    settings: Settings,
+    recent: Vec<PathBuf>,
+}
+struct Shared {
+    _profile: fs::File,
+    welcome: bool,
+    recovered: bool,
+    temporary: Mutex<Option<agent::PrivateChats>>,
+    token: String,
+    host: String,
+    home: PathBuf,
+    prefs: Mutex<Preferences>,
+    client: reqwest::Client,
+    review: Mutex<Option<agent::Review>>,
+    lab_cancel: Mutex<Option<oneshot::Sender<()>>>,
+    cancel: Mutex<Option<(String, oneshot::Sender<()>)>>,
+    network: Mutex<Option<devices::Network>>,
+    busy: Arc<AsyncMutex<()>>,
+    driver: AsyncMutex<()>,
+    bridge: Mutex<Option<bridge::Grant>>,
+    browser: Arc<browser::Browser>,
+}
+type App = Arc<Shared>;
+/// Release the slot on cancellation, request disconnect and errors too.
+struct LabLease(App);
+impl Drop for LabLease {
+    fn drop(&mut self) {
+        self.0.lab_cancel.lock().unwrap().take();
+    }
+}
+impl Shared {
+    fn project(&self) -> Project {
+        let root = self.prefs.lock().unwrap().recent[0].clone();
+        Project::new(root, self.home.join("chats"))
+    }
+    fn update(&self, change: impl FnOnce(&mut Preferences)) -> Result<()> {
+        let mut prefs = self.prefs.lock().unwrap();
+        let mut next = prefs.clone();
+        change(&mut next);
+        workspace::atomic_write(
+            &self.home.join("preferences.json"),
+            &serde_json::to_vec_pretty(&next)?,
+        )?;
+        *prefs = next;
+        Ok(())
+    }
+    fn select(&self, root: PathBuf) -> Result<()> {
+        let root = root.canonicalize().context("Не удалось открыть папку")?;
+        ensure!(
+            root.is_dir()
+                && root.parent().is_some()
+                && root != self.home
+                && !workspace::profile_dir(&root),
+            "Выберите папку проекта"
+        );
+        self.update(|p| {
+            p.recent.retain(|x| *x != root && x.exists());
+            p.recent.insert(0, root);
+            p.recent.truncate(10);
+        })
+    }
+    async fn snapshot(&self, defer_files: bool) -> Result<Value> {
+        let project = self.project();
+        let files = if defer_files {
+            Vec::new()
+        } else {
+            workspace::index(&project.root).await?
+        };
+        let prefs = self.prefs.lock().unwrap();
+        ensure!(
+            prefs.recent.first() == Some(&project.root),
+            "Проект изменился"
+        );
+        Ok(
+            json!({"version":env!("CARGO_PKG_VERSION"),"root":project.root,"files":files,"settings":prefs.settings,"recent":prefs.recent,
+            "chats":project.list()?,"driver":model::launcher().is_some()}),
+        )
+    }
+}
+fn param<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
+    v[key]
+        .as_str()
+        .with_context(|| format!("Нет параметра {key}"))
+}
+
+// Both owner and paired endpoints carry private responses, even when they fail.
+async fn private_headers(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let mut response = next.run(request).await;
+    let h = response.headers_mut();
+    for (name, value) in [
+        ("cache-control", "no-store"),
+        ("x-content-type-options", "nosniff"),
+        ("x-frame-options", "DENY"),
+        ("referrer-policy", "no-referrer"),
+        ("cross-origin-resource-policy", "same-origin"),
+        (
+            "permissions-policy",
+            "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+        ),
+    ] {
+        h.insert(name, axum::http::HeaderValue::from_static(value));
+    }
+    response
+}
+async fn api(
+    State(app): State<App>,
+    Path(op): Path<String>,
+    headers: HeaderMap,
+    Json(v): Json<Value>,
+) -> Response {
+    let origin = format!("http://{}", app.host);
+    if headers
+        .get("origin")
+        .is_some_and(|v| v.as_bytes() != origin.as_bytes())
+        || headers.get("host").and_then(|s| s.to_str().ok()) != Some(&app.host)
+        || headers.get("x-earai").and_then(|s| s.to_str().ok()) != Some(&app.token)
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if op == "devices" {
+        return api_result(
+            devices::manage(&app, &v)
+                .await
+                .map(|value| Json(value).into_response()),
+        );
+    }
+    api_result(perform(app, &op, v, None).await)
+}
+fn api_result(result: Result<Response>) -> Response {
+    match result {
+        Ok(res) => res,
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) -> Result<Response> {
+    let mut cfg = app.prefs.lock().unwrap().settings.clone();
+    cfg.allow_shell = cfg.permit_commands;
+    let idle = || {
+        app.busy
+            .clone()
+            .try_lock_owned()
+            .context("Дождитесь конца ответа или остановите генерацию")
+    };
+    let mut project = app.project();
+    if peer.is_none()
+        && matches!(
+            op,
+            "send" | "chat" | "list" | "undo" | "rename" | "delete" | "memory"
+        )
+    {
+        project.private = app.temporary.lock().unwrap().clone();
+        ensure!(
+            v["private"] != true || project.private.is_some(),
+            "Private session ended"
+        );
+        if project.private.is_some() {
+            if op == "memory" {
+                return Ok(Json(json!([])).into_response());
+            }
+            cfg.memory = false;
+        }
+    }
+    let actor = peer.as_ref().map(|p| p.id.clone()).unwrap_or_default();
+    if let Some(device) = &peer {
+        ensure!(
+            !cfg.cloud() || !matches!(op, "send" | "status"),
+            "Cloud access is disabled on paired devices"
+        );
+        ensure!(
+            device.root == project.root && devices::valid(&app, device),
+            "Сеанс завершён"
+        );
+        cfg.mode = match v["mode"].as_str() {
+            Some("agent") if device.edit => "agent",
+            Some("chat") => "chat",
+            _ => "plan",
+        }
+        .into();
+        cfg.allow_shell = false;
+    } else if let Some(root) = v["root"].as_str() {
+        ensure!(
+            std::path::Path::new(root) == project.root,
+            "Папка проекта изменилась. Обновите окно."
+        );
+    }
+    let browser = match &peer {
+        Some(device) => device.browser.clone(),
+        None => Some(app.browser.clone()),
+    };
+    let value = match op {
+        "doctor" if peer.is_none() => product::diagnose(&app).await,
+        "welcome" if peer.is_none() => {
+            app.update(|p| p.onboarded = true)?;
+            json!(true)
+        }
+        "private" if peer.is_none() => {
+            let _guard = idle()?;
+            let enable = v["enable"].as_bool().context("Expected session state")?;
+            let mut session = app.temporary.lock().unwrap();
+            if enable {
+                session.get_or_insert_with(Default::default);
+            } else {
+                session.take();
+            }
+            project.private = session.clone();
+            json!({"active":enable,"chats":project.list()?})
+        }
+        "lab_info" if peer.is_none() => {
+            let mut info = lab::info(&project.root).await;
+            info["required"] = json!(
+                app.prefs
+                    .lock()
+                    .unwrap()
+                    .lab_required
+                    .contains(&project.root)
+            );
+            info
+        }
+        "lab_require" if peer.is_none() => {
+            let _guard = idle()?;
+            let required = v["required"].as_bool().context("Missing policy")?;
+            app.update(|p| {
+                p.lab_required.retain(|path| path != &project.root);
+                if required {
+                    p.lab_required.push(project.root);
+                }
+            })?;
+            json!(true)
+        }
+        "lab_stop" if peer.is_none() => {
+            if let Some(sender) = app.lab_cancel.lock().unwrap().as_mut() {
+                let cancel = std::mem::replace(sender, oneshot::channel().0);
+                let _ = cancel.send(());
+            }
+            json!(true)
+        }
+        "lab_prepare" | "lab_pull" if peer.is_none() => {
+            let _guard = idle()?;
+            let runtime = param(&v, "runtime")?;
+            let ticket = v["ticket"].as_str().unwrap_or("");
+            let (tx, rx) = oneshot::channel();
+            *app.lab_cancel.lock().unwrap() = Some(tx);
+            let _lease = LabLease(app.clone());
+            tokio::select! {
+                _=rx=>bail!("Остановлено"),
+                data=async{if op=="lab_pull"{lab::pull(&project.root,runtime).await}else{lab::deps::prepare(&project.root,runtime,ticket).await}}=>data?,
+            }
+        }
+        "lab_run" if peer.is_none() => {
+            let id = v["id"].as_str().unwrap_or("");
+            let _guard = if id.is_empty() { Some(idle()?) } else { None };
+            let change = if id.is_empty() {
+                None
+            } else {
+                ensure!(
+                    app.cancel
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .is_some_and(|(actor, _)| actor.is_empty()),
+                    "Invalid review"
+                );
+                Some(
+                    app.review
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .filter(|r| r.id == id)
+                        .and_then(|r| r.change.clone())
+                        .context("No matching pending change")?,
+                )
+            };
+            let cmd = param(&v, "command")?;
+            let runtime = param(&v, "runtime")?;
+            let sample = id.is_empty() && v["sample"] == true;
+            let (tx, rx) = oneshot::channel();
+            {
+                let mut pending = app.lab_cancel.lock().unwrap();
+                ensure!(pending.is_none(), "Lab is busy");
+                *pending = Some(tx);
+            }
+            let _lease = LabLease(app.clone());
+            let result = tokio::select! {
+                _=rx=>Err(anyhow::anyhow!("Остановлено")),
+                r=async{ if sample {lab::sample().await} else {lab::run(&project.root,runtime,cmd,change).await} }=>r
+            };
+            let mut result = result?;
+            result["allowed"] = json!(
+                result["after"]["exit"] == 0
+                    && (!app
+                        .prefs
+                        .lock()
+                        .unwrap()
+                        .lab_required
+                        .contains(&project.root)
+                        || lab::verified(&project.root, &cfg.runtime, &result)?)
+            );
+            if !id.is_empty() {
+                let mut pending = app.review.lock().unwrap();
+                let review = pending
+                    .as_mut()
+                    .filter(|r| r.id == id)
+                    .context("Review expired")?;
+                review.report = Some(result.clone());
+            }
+            result
+        }
+        "memory" if peer.is_none() => {
+            let q = v["query"].as_str().unwrap_or_default().to_owned();
+            json!(tokio::task::spawn_blocking(move || project.recall("", &q, 30)).await?)
+        }
+        "bridge" if peer.is_none() => {
+            bridge::configure(&app, v["action"].as_str().unwrap_or("status"))
+        }
+        "init" => {
+            let mut data = app.snapshot(v["deferFiles"] == true).await?;
+            if peer.is_none() {
+                data["has_key"] = json!(cfg.key.is_some());
+                data["welcome"] = json!(app.welcome && !app.prefs.lock().unwrap().onboarded);
+                data["recovered"] = json!(app.recovered);
+                if let Some(session) = app.temporary.lock().unwrap().clone() {
+                    project.private = Some(session);
+                    data["private"] = json!(true);
+                    data["chats"] = json!(project.list()?);
+                }
+            }
+            if let Some(device) = &peer {
+                ensure!(
+                    device.root == app.project().root && devices::valid(&app, device),
+                    "Сеанс завершён"
+                );
+                data["root"] = json!(device.root.file_name().unwrap().to_string_lossy());
+                data["recent"] = json!([]);
+                data["driver"] = json!(false);
+                data["remote"] = json!(true);
+                data["session"] = json!(device.id);
+                data["browser"] = json!(device.browser.is_some());
+                data["edit"] = json!(device.edit);
+                data["settings"]["mode"] = json!(if device.edit { "agent" } else { "plan" });
+                data["settings"]["endpoint"] = json!("");
+            }
+            data
+        }
+        "open" => {
+            let _lock = idle()?;
+            devices::shutdown(&app);
+            app.bridge.lock().unwrap().take();
+            app.browser.reset().await;
+            app.select(PathBuf::from(param(&v, "path")?))?;
+            app.temporary.lock().unwrap().take();
+            app.snapshot(v["deferFiles"] == true).await?
+        }
+        "files" => {
+            let files = workspace::index(&project.root).await?;
+            ensure!(project.root == app.project().root, "Проект изменился");
+            if let Some(device) = &peer {
+                ensure!(devices::valid(&app, device), "Сеанс завершён");
+            }
+            json!(files)
+        }
+        "read" => json!({"content":workspace::read(&project.root,param(&v,"path")?)?}),
+        "save" => {
+            let _lock = idle()?;
+            let change = workspace::Change {
+                path: param(&v, "path")?.into(),
+                before: Some(param(&v, "before")?.into()),
+                after: param(&v, "after")?.into(),
+            };
+            ensure!(
+                change.after.len() <= 512 * 1024 && !change.after.contains('\0'),
+                "Нужен текст до 512 КБ"
+            );
+            if peer.is_some() {
+                quality::check(&change)?;
+            }
+            change.apply(&project.root, false)?;
+            json!(true)
+        }
+        "list" => json!(project.list()?),
+        "chat" => project.get(param(&v, "id")?)?.public(),
+        "rename" => {
+            let _lock = idle()?;
+            let mut c = project.get(param(&v, "id")?)?;
+            c.title = param(&v, "title")?.trim().chars().take(90).collect();
+            ensure!(!c.title.is_empty(), "Введите название");
+            project.save(&c)?;
+            c.public()
+        }
+        "delete" => {
+            let _lock = idle()?;
+            project.remove(param(&v, "id")?)?;
+            json!(true)
+        }
+        "undo" => {
+            let _lock = idle()?;
+            project.undo(param(&v, "id")?, param(&v, "step")?)?
+        }
+        "settings" => {
+            let _lock = idle()?;
+            let mut s: Settings = serde_json::from_value(v["settings"].clone())?;
+            s.check()?;
+            s.set_key(&cfg, &v)?;
+            if s.endpoint != cfg.endpoint
+                || s.model != cfg.model
+                || v.get("api_key").is_some()
+                || v["forget_key"] == true
+            {
+                app.bridge.lock().unwrap().take();
+            }
+            if s.cloud() && s.endpoint != cfg.endpoint {
+                devices::shutdown(&app);
+            }
+            app.update(|p| p.settings = s.clone())?;
+            json!(s)
+        }
+        "status" => {
+            let mut s = cfg.clone();
+            if peer.is_none()
+                && let Some(url) = v["endpoint"].as_str()
+            {
+                s.endpoint = url.into();
+                s.check()?;
+                s.set_key(&cfg, &v)?;
+            }
+            match s.models(&app.client).await {
+                Ok(models) => {
+                    json!({"online":true,"models":models,"context":s.active_context(&app.client).await})
+                }
+                Err(e) => json!({"online":false,"models":[],"message":e.to_string()}),
+            }
+        }
+        "up" | "down" => {
+            let _guard = app.driver.try_lock().context("Драйвер уже занят")?;
+            let _lock = idle()?;
+            ensure!(cfg.qwen(), "Выберите профиль Qwen4");
+            if op == "up" && cfg.models(&app.client).await.is_ok() {
+                bail!("Сервер уже запущен");
+            }
+            model::driver(op).await?;
+            json!(true)
+        }
+        "frames" => {
+            let mut frames = browser
+                .context("Доступ к браузеру отключён")?
+                .subscribe()
+                .await?;
+            let (tx, rx) = tokio::sync::mpsc::channel::<
+                std::result::Result<axum::body::Bytes, std::convert::Infallible>,
+            >(1);
+            tokio::spawn(async move {
+                let end = async {
+                    if let Some(device) = peer {
+                        device.ended().await
+                    } else {
+                        std::future::pending::<()>().await
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    _=end=>(),
+                    _=tx.closed()=>(),
+                    _=async{
+                        while frames.changed().await.is_ok(){
+                            let Ok(slot)=tx.reserve().await else {break};
+                            slot.send(Ok(frames.borrow_and_update().clone()));
+                        }
+                    }=>()
+                }
+            });
+            return Ok((
+                [
+                    ("content-type", "application/octet-stream"),
+                    ("x-accel-buffering", "no"),
+                ],
+                Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx)),
+            )
+                .into_response());
+        }
+        "browser" => {
+            let view = browser
+                .context("Доступ к браузеру отключён")?
+                .human(&app.host, &v)
+                .await?;
+            ensure!(
+                peer.as_ref().is_none_or(|p| devices::valid(&app, p))
+                    && project.root == app.project().root,
+                "Сеанс завершён"
+            );
+            view
+        }
+        "terminal" => {
+            let _lock = idle()?;
+            let (tx, rx) = oneshot::channel();
+            *app.cancel.lock().unwrap() = Some((actor, tx));
+            let result = tokio::select! {
+                _=rx=>Err(anyhow::anyhow!("Остановлено")),
+                r=workspace::shell(&project.root,param(&v,"command")?,cfg.language=="en")=>r
+            };
+            app.cancel.lock().unwrap().take();
+            json!({"output":result?})
+        }
+        "stop" => {
+            let mut cancel = app.cancel.lock().unwrap();
+            ensure!(
+                peer.is_none() || cancel.as_ref().is_some_and(|(id, _)| id == &actor),
+                "Другой сеанс"
+            );
+            if let Some((_, tx)) = cancel.take() {
+                let _ = tx.send(());
+            }
+            json!(true)
+        }
+        "review" => {
+            ensure!(
+                app.cancel
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &actor),
+                "Другой сеанс"
+            );
+            let mut pending = app.review.lock().unwrap();
+            ensure!(
+                pending.as_ref().is_some_and(|r| v["id"] == r.id),
+                "Запрос больше не активен"
+            );
+            ensure!(app.lab_cancel.lock().unwrap().is_none(), "Lab is busy");
+            let report = pending.as_ref().and_then(|r| r.report.clone());
+            let decision = if v["revise"] == true {
+                agent::Decision::Revise(report.context("Run a comparison first")?)
+            } else if v["approve"] == true {
+                if pending.as_ref().is_some_and(|r| r.change.is_some())
+                    && app
+                        .prefs
+                        .lock()
+                        .unwrap()
+                        .lab_required
+                        .contains(&project.root)
+                {
+                    ensure!(
+                        report.as_ref().is_some_and(|r| r["allowed"] == true),
+                        "This project requires passing tests in the agent environment"
+                    );
+                }
+                ensure!(
+                    report.as_ref().is_none_or(|r| r["after"]["exit"] == 0),
+                    "Check failed. Send the results back for revision."
+                );
+                agent::Decision::Approve(report)
+            } else {
+                agent::Decision::Decline
+            };
+            let _ = pending.take().unwrap().response.send(decision);
+            json!(true)
+        }
+        "send" => {
+            let lock = idle()?;
+            ensure!(
+                cfg.endpoint == app.prefs.lock().unwrap().settings.endpoint,
+                "Provider changed. Try again."
+            );
+            ensure!(
+                !cfg.cloud() || (peer.is_none() && v["confirm_endpoint"] == cfg.endpoint),
+                "Confirm the cloud provider for this request."
+            );
+            cfg.memory &= !cfg.cloud() && peer.is_none();
+            if v["autonomous"] == true {
+                ensure!(
+                    peer.is_none()
+                        && !cfg.cloud()
+                        && cfg.mode == "agent"
+                        && v["root"]
+                            .as_str()
+                            .is_some_and(|r| std::path::Path::new(r) == project.root),
+                    "Autonomy requires a local project and model"
+                );
+                cfg.autonomous = true;
+                cfg.protect_tests = true;
+            }
+            if cfg.mode == "agent" && v["browser"] == true {
+                if cfg.autonomous
+                    && let Some(b) = &browser
+                {
+                    cfg.web_scope = b.request(&app.host, "scope", &json!({})).await?["scope"]
+                        .as_str()
+                        .map(str::to_owned);
+                }
+                cfg.browser = browser;
+            }
+            let request: agent::Request = serde_json::from_value(v)?;
+            ensure!(
+                request.team == 0 || peer.is_none(),
+                "Reviewers are local only"
+            );
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let (stop, signal) = oneshot::channel();
+            *app.cancel.lock().unwrap() = Some((actor, stop));
+            if peer.as_ref().is_some_and(|p| !devices::valid(&app, p)) {
+                app.cancel.lock().unwrap().take();
+                bail!("Сеанс завершён");
+            }
+            tokio::spawn(async move {
+                let signal = async move {
+                    if let Some(device) = peer {
+                        tokio::select! { _=signal=>(), _=device.ended()=>() }
+                    } else {
+                        let _ = signal.await;
+                    }
+                };
+                if let Err(e) =
+                    agent::run(app.clone(), project, cfg, request, tx.clone(), signal).await
+                {
+                    agent::emit(&tx, json!({"event":"error","message":e.to_string()}));
+                }
+                app.cancel.lock().unwrap().take();
+                drop(lock);
+            });
+            let stream = tokio_stream::wrappers::UnboundedReceiverStream::new(rx);
+            return Ok((
+                [
+                    ("content-type", "application/x-ndjson; charset=utf-8"),
+                    ("x-content-type-options", "nosniff"),
+                    ("x-accel-buffering", "no"),
+                    ("cache-control", "no-store"),
+                ],
+                Body::from_stream(stream),
+            )
+                .into_response());
+        }
+        _ => bail!("Неизвестная операция"),
+    };
+    Ok(([("cache-control", "no-store")], Json(value)).into_response())
+}
+
+fn surface() -> Router<App> {
+    Router::new()
+        .route("/",get(|State(app):State<App>|async move{
+            ([("content-security-policy","default-src 'self'; frame-ancestors 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'"),("referrer-policy","no-referrer"),("cache-control","no-store")],Html(if app.prefs.lock().unwrap().settings.language=="en"{include_str!("../ui/index.en.html")}else{include_str!("../ui/index.html")}))
+        }))
+        .route("/style.css",get(||async{([("content-type","text/css")],concat!(include_str!("../ui/style.css"),"\n",include_str!("../ui/studio.css")))}))
+        .route("/app.js",get(||async{([("content-type","text/javascript")],include_str!("../ui/bundle.js"))}))
+        .route("/app.en.js",get(||async{([("content-type","text/javascript")],include_str!("../ui/bundle.en.js"))}))
+        .route("/EARAI.png",get(||async{([("content-type","image/png")],include_bytes!("../ui/EARAI.png").as_slice())}))
+        .route("/cyrillic.woff2",get(||async{([("content-type","font/woff2")],include_bytes!("../ui/cyrillic.woff2").as_slice())}))
+        .route("/latin.woff2",get(||async{([("content-type","font/woff2")],include_bytes!("../ui/latin.woff2").as_slice())}))
+        .route("/mono-latin.woff2",get(||async{([("content-type","font/woff2")],include_bytes!("../ui/mono-latin.woff2").as_slice())}))
+        .route("/mono-cyrillic.woff2",get(||async{([("content-type","font/woff2")],include_bytes!("../ui/mono-cyrillic.woff2").as_slice())}))
+        .route("/icon-192.png",get(||async{([("content-type","image/png")],include_bytes!("../ui/icon-192.png").as_slice())}))
+        .route("/icon-512.png",get(||async{([("content-type","image/png")],include_bytes!("../ui/icon-512.png").as_slice())}))
+        .route("/manifest.webmanifest",get(||async{([("content-type","application/manifest+json")],include_str!("../ui/manifest.webmanifest"))}))
+}
+
+async fn start() -> Result<(String, bool)> {
+    let mut web = false;
+    let mut show_lab = false;
+    let mut path = None;
+    let mut port = 0;
+    let mut args = env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--web" => web = true,
+            "--lab" => show_lab = true,
+            "--port" => port = args.next().context("Укажите порт")?.parse::<u16>()?,
+            "-h" | "--help" => {
+                println!(
+                    "earai [--web] [--lab] [--port PORT] [ПАПКА]\nearai --check-change < change.json"
+                );
+                std::process::exit(0)
+            }
+            other if other.starts_with("-psn_") => (),
+            other => path = Some(PathBuf::from(other)),
+        }
+    }
+    let home = env::var_os("EARAI_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(
+                env::var_os("HOME")
+                    .or_else(|| env::var_os("USERPROFILE"))
+                    .unwrap_or_else(|| ".".into()),
+            )
+            .join(if cfg!(target_os = "macos") {
+                "Library/Application Support/EARAI"
+            } else {
+                ".local/share/earai"
+            })
+        });
+    let fresh = !home.exists();
+    fs::create_dir_all(&home)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if fresh {
+            fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    let home = home.canonicalize()?;
+    let profile = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(home.join(".session.lock"))?;
+    profile
+        .try_lock()
+        .context("EARAI is already using this profile. Open its existing window.")?;
+    let (mut prefs, recovered) = product::load(&home)?;
+    prefs.settings.check()?;
+    let exe = env::current_exe()?;
+    let bundle = exe
+        .ancestors()
+        .find(|p| p.extension().is_some_and(|s| s == "app"));
+    let explicit = path.is_some();
+    let previous = prefs
+        .recent
+        .iter()
+        .find(|p| p.is_dir() && p.parent().is_some() && !workspace::profile_dir(p))
+        .cloned();
+    let welcome = !explicit
+        && (recovered
+            || previous.is_none()
+            || !prefs.onboarded && bundle.is_some() && home.join("Playground").is_dir());
+    let root = match path.or(previous) {
+        Some(root) => root,
+        None => product::starter(&home)?,
+    };
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    let host = listener.local_addr()?.to_string();
+    let token = Uuid::new_v4().to_string();
+    let url = format!(
+        "http://{host}/{}#{token}",
+        if show_lab { "?lab" } else { "" }
+    );
+    let app = Arc::new(Shared {
+        _profile: profile,
+        recovered,
+        welcome,
+        temporary: Mutex::default(),
+        token,
+        host,
+        home,
+        prefs: Mutex::new(prefs),
+        client: reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(4))
+            .timeout(Duration::from_secs(900))
+            .build()?,
+        review: Mutex::default(),
+        lab_cancel: Mutex::default(),
+        cancel: Mutex::default(),
+        network: Mutex::default(),
+        busy: Arc::default(),
+        driver: AsyncMutex::default(),
+        bridge: Mutex::default(),
+        browser: Arc::default(),
+    });
+    app.select(root)?;
+    let monitor = Arc::downgrade(&app);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let Some(app) = monitor.upgrade() else { break };
+            devices::maintain(&app);
+        }
+    });
+    let router = surface()
+        .route("/api/{op}", post(api))
+        .route("/v1/models", get(bridge::models))
+        .route("/v1/chat/completions", post(bridge::chat))
+        .layer(axum::middleware::from_fn(private_headers))
+        .with_state(app);
+    tokio::spawn(async move {
+        if let Err(e) = axum::serve(listener, router).await {
+            eprintln!("{e}")
+        }
+    });
+    Ok((url, web))
+}
+
+fn main() -> Result<()> {
+    if env::args().nth(1).as_deref() == Some("--check-change") {
+        return quality::check_input();
+    }
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    #[cfg(target_os = "macos")]
+    {
+        // Apps opened from Finder have a minimal PATH. Include user toolchains for commands.
+        let home = env::var("HOME")?;
+        let path = env::var("PATH").unwrap_or_default();
+        unsafe {
+            env::set_var(
+                "PATH",
+                format!(
+                    "{path}:/opt/homebrew/bin:/usr/local/bin:{home}/.cargo/bin:{home}/.local/bin"
+                ),
+            )
+        };
+    }
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(3)
+        .enable_all()
+        .build()?;
+    let (url, _web) = rt.block_on(start())?;
+    #[cfg(target_os = "macos")]
+    if !_web {
+        unsafe extern "C" {
+            fn earai_window(url: *const std::ffi::c_char);
+        }
+        let target = std::ffi::CString::new(url)?;
+        unsafe {
+            earai_window(target.as_ptr());
+        }
+        rt.shutdown_timeout(Duration::from_secs(1));
+        return Ok(());
+    }
+    println!("{url}");
+    rt.block_on(std::future::pending())
+}

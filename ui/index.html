@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="ru" class="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <title>EARAI</title>
+    <meta name="theme-color" content="#0c0c0c" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <link rel="icon" href="/icon-192.png" />
+    <link rel="apple-touch-icon" href="/icon-192.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <style>
+      #sourceHelp {position:fixed;inset:0;overflow:auto;background:#101010;color:#f6f6f6;font:15px/1.55 system-ui,sans-serif;color-scheme:dark}
+      #sourceHelp article {max-width:540px;margin:auto;padding:10vh 26px 36px}
+      #sourceHelp header {display:flex;align-items:center;justify-content:space-between;padding-bottom:44px}
+      #sourceHelp a {color:#bbb;text-underline-offset:4px}
+      #sourceHelp img {width:106px}
+      #sourceHelp h1 {font-size:clamp(27px,5vw,36px);font-weight:550;letter-spacing:-.04em;line-height:1.14}
+      #sourceHelp p {color:#b6b6b6;margin:10px 0 28px}
+      #sourceHelp h2 {border-top:1px solid #343434;padding-top:20px;font-size:16px;font-weight:560}
+      #sourceHelp code {color:white;font:14px/1.55 ui-monospace,monospace;overflow-wrap:anywhere}
+      #sourceHelp pre {padding:14px 17px;background:#1e1e1e;white-space:pre-wrap;border-radius:8px}
+      html[lang=ru] #sourceHelp .toRu, html[lang=en] #sourceHelp .toEn {display:none}
+    </style>
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <!-- Direct file previews have no running Rust engine. The server stylesheet hides this guide. -->
+    <section id="sourceHelp">
+      <article>
+        <header>
+          <img src="EARAI.png" alt="EARAI" />
+          <a class="toEn" href="index.en.html" lang="en">English</a>
+          <a class="toRu" href="index.html" lang="ru">&#1056;&#1091;&#1089;&#1089;&#1082;&#1080;&#1081;</a>
+        </header>
+        <h1>Как запустить EARAI?</h1>
+        <p>Вы открыли файл интерфейса. Для редактора, чата и браузера нужен работающий движок.</p>
+        <h2>На компьютере Mac</h2>
+        <p>Вернитесь в папку проекта и откройте <code>EARAI.app</code>. Для пробного запуска с отдельной историей выберите <code>EARAI-Preview.command</code>.</p>
+        <h2>Из исходного кода</h2>
+        <p>Запустите команду в корне проекта. Откройте локальную ссылку из терминала и не передавайте её другим людям.</p>
+        <pre><code>cargo run --release --locked -- --web</code></pre>
+        <a href="../README.md" class="toEn">Руководство</a><a href="../README.en.md" class="toRu">User guide</a>
+      </article>
+    </section>
+    <div id="shell" hidden>
+      <header>
+        <div class="brandline">
+          <div class="brand"><img src="/EARAI.png" alt="EARAI" width="76" height="22" /></div>
+          <button
+            id="expand"
+            title="Открыть проводник (⌘B)"
+            data-do="sidebar"
+            data-icon="PanelLeft"
+          ></button>
+          <button
+            id="collapse"
+            title="Скрыть проводник (⌘B)"
+            data-do="sidebar"
+            data-icon="PanelLeft"
+          ></button>
+        </div>
+        <div class="titleTools">
+          <button id="back" data-do="back" data-icon="ArrowLeft" title="Назад (⌥←)" disabled></button>
+          <button
+            id="forward"
+            data-do="forward"
+            data-icon="ArrowRight"
+            title="Вперёд (⌥→)"
+            disabled
+          ></button>
+          <button id="find" data-do="search" title="Поиск файлов и чатов (⌘K)">
+            <i data-icon="Search"></i><span>Поиск в проекте</span><kbd>⌘ K</kbd>
+          </button>
+        </div>
+        <nav id="surfaceMode" aria-label="Рабочее пространство">
+          <button data-surface="code" title="Код (⌘1)">
+            <i data-icon="CodeXml"></i><span>Код</span>
+          </button>
+          <button data-surface="canvas" title="Холст (⌘2)">
+            <i data-icon="Columns2"></i><span>Холст</span>
+          </button>
+          <button data-surface="web" title="Браузер (⌘3)">
+            <i data-icon="Globe"></i><span>Веб</span>
+          </button>
+        </nav>
+        <div class="spacer"></div>
+        <button id="labButton" class="ownerOnly" data-do="lab" title="Лаборатория (⌘4)"><i data-icon="FlaskConical"></i><span>Лаборатория</span></button>
+        <button id="status" data-do="status">Подключение…</button>
+        <span class="divide"></span>
+        <button
+          data-do="terminal"
+          id="termButton"
+          title="Терминал (⌘J)"
+          data-icon="SquareTerminal"
+        ></button>
+        <button
+          data-do="changes"
+          id="changeButton"
+          title="Изменения в чате"
+          data-icon="GitCompare"
+        ></button>
+        <button data-do="panel" id="panelButton" title="Чат (⌘I)" data-icon="PanelRight"></button>
+      </header>
+      <main>
+        <aside id="side">
+          <div class="subhead explorerTitle">
+            <button id="project" data-do="project">
+              <i data-icon="FolderClosed"></i><span></span><i data-icon="ChevronDown"></i>
+            </button>
+            <div class="spacer"></div>
+            <button data-do="refresh" title="Обновить файлы" data-icon="RefreshCw"></button>
+            <button data-do="foldAll" title="Свернуть папки" data-icon="ListCollapse"></button>
+            <button data-do="pick" title="Открыть папку (⌘O)" data-icon="FolderPlus"></button>
+            <button class="sheetClose" data-do="sidebar" title="Скрыть файлы" data-icon="X"></button>
+          </div>
+          <div class="ownerOnly" id="taskTools">
+            <button data-do="reviewers"><i data-icon="UsersRound"></i><span>Агенты</span><b id="teamCount"></b></button>
+            <button data-do="recall"><i data-icon="History"></i>Память</button>
+          </div>
+          <div id="tree" class="scroll"></div>
+          <section id="outline" hidden>
+            <div class="subhead">
+              <button data-do="outline" aria-expanded="true">
+                <i data-icon="ChevronDown"></i>Структура
+              </button>
+              <div class="spacer"></div>
+              <button data-do="symbols" title="Перейти к символу (⌘⇧O)" data-icon="ListFilter"></button>
+            </div>
+            <div id="symbols" class="scroll"></div>
+          </section>
+        </aside>
+        <div id="shade" data-do="sidebar"></div>
+        <div
+          id="resizeFiles"
+          tabindex="0"
+          aria-label="Ширина проводника"
+          role="separator"
+          aria-orientation="vertical"
+          title="Потяните, чтобы изменить ширину. Двойной щелчок для сброса"
+        ></div>
+        <div id="workspace">
+          <div id="bench">
+            <div id="codeDeck">
+              <section id="drawer" hidden></section>
+              <section id="start">
+                <div class="fileStart">
+                  <div class="brand"><img src="/EARAI.png" width="152" height="44" alt="EARAI" /></div>
+                  <button data-do="search"><i data-icon="Search"></i>Найти файл<kbd>⌘ K</kbd></button>
+                  <button data-do="pick">
+                    <i data-icon="FolderOpen"></i>Открыть проект<kbd>⌘ O</kbd>
+                  </button>
+                  <button data-do="focus">
+                    <i data-icon="MessageSquare"></i>Перейти в чат<kbd>⌘ L</kbd>
+                  </button>
+                </div>
+              </section>
+              <section id="terminal" hidden>
+                <div class="subhead">
+                  <i data-icon="SquareTerminal"></i>Командная строка
+                  <div class="spacer"></div>
+                  <button data-do="clearTerm" title="Очистить" data-icon="Trash2"></button
+                  ><button data-do="terminal" title="Закрыть" data-icon="X"></button>
+                </div>
+                <pre id="termLog" class="scroll"></pre>
+                <form id="termForm">
+                  <b>❯</b
+                  ><input
+                    id="command"
+                    spellcheck="false"
+                    placeholder="Команда в папке проекта"
+                    autocomplete="off"
+                  /><button type="submit" data-icon="CornerDownLeft" title="Выполнить"></button>
+                </form>
+              </section>
+            </div>
+            <div
+              id="webDivider"
+              tabindex="0"
+              role="separator"
+              aria-label="Ширина браузера"
+              aria-orientation="vertical"
+              title="Изменить ширину браузера"
+            ></div>
+            <section id="webDeck" aria-label="Браузер EARAI"></section>
+          </div>
+          <div
+            id="split"
+            tabindex="0"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Ширина чата"
+            title="Потяните, чтобы изменить ширину. Двойной щелчок для сброса"
+          ></div>
+          <div id="room">
+            <div class="subhead chatHead">
+              <span class="mark"></span><button id="crumb" data-do="chatMenu">Новый чат</button>
+              <div class="spacer"></div>
+              <button id="autonomy" class="ownerOnly" data-do="autonomy" aria-pressed="false" title="Автономный режим" data-icon="Zap"></button>
+              <button id="temporary" class="ownerOnly" data-do="private" title="Временный чат" data-icon="LockKeyhole"></button>
+              <button data-do="zoom" title="Развернуть чат" id="zoom" data-icon="Maximize2"></button>
+              <button data-do="history" title="История чатов" data-icon="History"></button>
+              <button data-do="new" id="new" title="Новый чат (⌘N)" data-icon="SquarePen"></button>
+            </div>
+            <div id="conversation" class="empty">
+              <button type="button" id="privateNote" data-do="private" hidden>Временный сеанс · Завершить</button>
+              <div id="messages" class="scroll"></div>
+              <div id="composeWrap">
+                <div id="composer">
+                  <button id="showThread" data-do="panel" title="Развернуть чат (⌘I)">
+                    <span class="mark"></span>
+                  </button>
+                  <div id="attachments"></div>
+                  <textarea
+                    id="prompt"
+                    placeholder="Спросить EARAI или описать задачу…"
+                    rows="1"
+                    aria-label="Задача"
+                    maxlength="32000"
+                    spellcheck="false"
+                  ></textarea>
+                  <div id="bar">
+                    <button
+                      id="plus"
+                      title="Прикрепить файл (@)"
+                      data-do="attach"
+                      data-icon="Paperclip"
+                    ></button>
+                    <div id="quickAttach"></div>
+                    <button id="webAccess" hidden title="Отключить браузер для следующего запроса">
+                      <i data-icon="Globe"></i>Веб<i data-icon="X"></i>
+                    </button>
+                    <button id="mode" data-do="mode"></button>
+                    <button id="model" data-do="model"></button>
+                    <button
+                      data-do="history"
+                      id="recent"
+                      data-icon="History"
+                      title="История чатов"
+                    ></button>
+                    <div class="spacer"></div>
+                    <button
+                      id="send"
+                      title="Отправить (Enter)"
+                      aria-label="Отправить"
+                      data-do="send"
+                      data-icon="ArrowUp"
+                    ></button>
+                  </div>
+                </div>
+              </div>
+              <div id="desk" class="scroll">
+                <section id="sources"></section>
+                <section id="shortcuts"></section>
+                <section id="history">
+                  <div class="deskHead">Недавние чаты<button data-do="history">Все</button></div>
+                  <div id="chats"></div>
+                </section>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+      <footer>
+        <div class="railFoot">
+          <button id="devices" data-do="devices" title="Устройства">
+            <i data-icon="MonitorSmartphone"></i><span id="connected"></span>
+          </button>
+          <button data-do="settings" title="Настройки (⌘,)"><i data-icon="Settings"></i><span>Настройки</span></button>
+          <button data-do="theme" id="theme" title="Сменить тему"></button>
+          <div class="spacer"></div>
+          <span id="filecount"></span>
+        </div>
+        <div class="info" id="fileInfo"></div>
+        <button id="versionLink" class="ownerOnly" data-do="guide"></button>
+        <button
+          id="context"
+          data-do="context"
+          title="Контекст и лимиты"
+          aria-label="Контекст и лимиты"
+        ></button>
+      </footer>
+    </div>
+    <section id="pairScreen" hidden></section>
+    <div id="popup" hidden></div>
+    <dialog id="modal"></dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

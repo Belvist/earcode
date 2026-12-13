@@ -1,0 +1,22 @@
+#!/bin/bash
+# Bundle a portable GNU/Linux server. Only the matching Playwright client is included.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+binary="${EARAI_LINUX_OUT:-target/linux}/earai"
+version=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
+case "$(file "$binary")" in
+  *ELF*aarch64*) arch=arm64 ;;
+  *ELF*x86-64*) arch=x86_64 ;;
+  *) echo "Run scripts/linux.sh first" >&2; exit 1 ;;
+esac
+mkdir -p dist
+stage=$(mktemp -d "$PWD/target/linux-export-XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+pw="$stage/node_modules/playwright-core"
+mkdir -p "$pw"
+cp -R node_modules/playwright-core/{lib,LICENSE,NOTICE,ThirdPartyNotices.txt,index.js,package.json,browsers.json} "$pw/"
+cp "$binary" README.md README.en.md LAB.md RELEASE.md THIRD_PARTY.txt RUST_NOTICES.txt "$stage/"
+archive="dist/EARAI-$version-linux-$arch.tar.gz"
+COPYFILE_DISABLE=1 tar -czf "$archive" -C "$stage" earai node_modules README.md README.en.md LAB.md RELEASE.md THIRD_PARTY.txt RUST_NOTICES.txt
+tar -tzf "$archive" >/dev/null
+echo "$archive"

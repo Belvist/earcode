@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>EARAI</string>
+  <key>CFBundleDisplayName</key><string>EARAI</string>
+  <key>CFBundleExecutable</key><string>earai</string>
+  <key>CFBundleIdentifier</key><string>local.earflow.earai</string>
+  <key>CFBundleVersion</key><string>4</string>
+  <key>CFBundleShortVersionString</key><string>0.3.0</string>
+  <key>CFBundleDevelopmentRegion</key><string>ru</string>
+  <key>CFBundleLocalizations</key><array><string>ru</string><string>en</string></array>
+  <key>CFBundleIconFile</key><string>EARAI.icns</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>LSMinimumSystemVersion</key><string>13.5</string>
+  <key>NSLocalNetworkUsageDescription</key><string>Подключение подтверждённых устройств к проекту EARAI по локальной сети.</string>
+  <key>NSAppTransportSecurity</key>
+  <dict><key>NSAllowsLocalNetworking</key><true/></dict>
+  <key>NSDownloadsFolderUsageDescription</key><string>Открытие выбранного проекта и сохранение подтверждённых изменений.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>Чтение и редактирование файлов вашего проекта.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>Чтение и редактирование файлов вашего проекта.</string>
+</dict>
+</plist>

@@ -1,0 +1,4 @@
+"NSLocalNetworkUsageDescription" = "Подключение подтверждённых устройств к проекту EARAI по локальной сети.";
+"NSDownloadsFolderUsageDescription" = "Открытие выбранного проекта и сохранение подтверждённых изменений.";
+"NSDocumentsFolderUsageDescription" = "Чтение и редактирование файлов вашего проекта.";
+"NSDesktopFolderUsageDescription" = "Чтение и редактирование файлов вашего проекта.";

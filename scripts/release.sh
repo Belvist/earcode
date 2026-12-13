@@ -1,0 +1,41 @@
+#!/bin/bash
+# Export the tested bundle. No uploads, credentials or model calls.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+app="$PWD/EARAI.app"
+codesign --verify --deep --strict "$app"
+version=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
+[[ -n "$version" && "$version" == "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")"* ]]
+mkdir -p target dist
+stage=$(mktemp -d "$PWD/target/export-XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+disk="$stage/image"
+mkdir "$disk"
+ditto "$app" "$disk/EARAI.app"
+ln -s /Applications "$disk/Applications"
+cp README.md README.en.md LAB.md RELEASE.md "$disk/"
+dmg="EARAI-$version-macOS-arm64-local.dmg"
+binary=EARAI-macOS-arm64-local.zip
+source=EARAI-source.zip
+hdiutil create -quiet -volname EARAI -srcfolder "$disk" -format UDZO -o "$stage/$dmg"
+hdiutil verify -quiet "$stage/$dmg"
+ditto -c -k --sequesterRsrc --keepParent "$app" "$stage/$binary"
+# Only reproducible sources and manuals. Never export profiles, caches, Git or recordings.
+COPYFILE_DISABLE=1 /usr/bin/zip -X -q -r "$stage/$source" Cargo.toml Cargo.lock build.rs package.json package-lock.json .gitignore \
+    README.md README.en.md RELEASE.md LAB.md EARAI-Lab.command EARAI-Preview.command THIRD_PARTY.txt RUST_NOTICES.txt src ui native scripts tests \
+    -x '*.DS_Store' '*/__pycache__/*' '*.pyc' '*.log' '*/.env*'
+for name in "$binary" "$source"; do unzip -tq "$stage/$name"; done
+ditto -x -k "$stage/$binary" "$stage/unpacked"
+codesign --verify --deep --strict "$stage/unpacked/EARAI.app"
+cmp "$stage/unpacked/EARAI.app/Contents/MacOS/earai" "$app/Contents/MacOS/earai"
+for name in "$dmg" "$binary" "$source"; do mv "$stage/$name" "dist/$name"; done
+files=("dist/$dmg" "dist/$binary" "dist/$source")
+for f in dist/EARAI-"$version"-linux-*.tar.gz; do if [[ -f "$f" ]]; then files+=("$f"); fi; done
+if [[ -f promo/flight/EARAI-12A.mp4 ]]; then cp promo/flight/EARAI-12A.mp4 dist/; files+=("dist/EARAI-12A.mp4"); fi
+(
+  cd dist
+  artifacts=()
+  for f in "${files[@]}"; do artifacts+=("${f##*/}"); done
+  shasum -a 256 "${artifacts[@]}" >SHA256SUMS
+  shasum -a 256 -c SHA256SUMS
+)

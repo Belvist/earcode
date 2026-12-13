@@ -1,0 +1,124 @@
+"""A deliberately wrong patch, retry, offline test command, local browser and undo."""
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from pathlib import Path
+import json,os,subprocess,tempfile,threading
+from playwright.sync_api import sync_playwright
+
+calls=[]
+original="def total(a,b):\n    return a - b\n"
+suite="import unittest\nfrom total import total\nclass T(unittest.TestCase):\n    def test_add(self):self.assertEqual(total(6,3),9)\n"
+class FakeProvider(BaseHTTPRequestHandler):
+    def log_message(self,*args):pass
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type","text/html" if self.path=="/demo" else "application/json")
+        self.end_headers()
+        if self.path=="/demo":
+            self.wfile.write(b"""<title>Start</title><button onclick="document.title='Clicked';document.body.innerText='Local result'">Change</button>""")
+        else:self.wfile.write(b'{"data":[{"id":"demo"}]}')
+    def do_POST(self):
+        messages=json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"]
+        calls.append(messages[-1]["content"])
+        step=len(calls)
+        reply={
+            1:{"tool":"edit","path":"total.py","old":"a - b","new":"a * b"},
+            2:{"tool":"edit","path":"total.py","old":"a - b","new":"a + b"},
+            3:{"tool":"run","command":"python3 -m unittest"},
+            4:"Task complete.",
+            5:{"tool":"browser","action":"read"},
+            6:{"tool":"browser","action":"click","id":1},
+            7:"Browser complete.",
+            8:{"tool":"edit","path":"test_total.py","old":"6,3","new":"5,4"},
+            9:"Protected.",
+            10:{"tool":"run","command":"python3 -m unittest"},
+        }.get(step,"Done.")
+        if not isinstance(reply,str):reply=json.dumps(reply)
+        self.send_response(200)
+        self.send_header('Content-Type','text/event-stream')
+        self.end_headers()
+        self.wfile.write(('data: '+json.dumps({'choices':[{'delta':{'content':reply}}]})+'\n\ndata: [DONE]\n').encode())
+
+with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),FakeProvider) as server:
+    threading.Thread(target=server.serve_forever,daemon=True).start()
+    project=Path(tmp)/'sample'
+    profile=Path(tmp)/'profile'
+    project.mkdir()
+    profile.mkdir()
+    origin=f'http://127.0.0.1:{server.server_port}'
+    (project/'total.py').write_text(original)
+    (project/'test_total.py').write_text(suite)
+    prefs={"settings":{"endpoint":origin+"/v1","model":"demo","language":os.getenv("TEST_LANG","ru"),"protect_tests":False},"recent":[],"lab_required":[str(project.resolve())]}
+    (profile/'preferences.json').write_text(json.dumps(prefs))
+    app=subprocess.Popen([os.getenv('EARAI_EXE','target/release/earai'),'--web',project],
+        env={**os.environ,'EARAI_HOME':str(profile)},stdout=subprocess.PIPE,text=True)
+    try:
+        url=app.stdout.readline().strip()
+        base,token=url.split('#')
+        with sync_playwright() as pw:
+            b=(pw.chromium if os.getenv("CHROMIUM") else pw.webkit).launch()
+            p=b.new_page(viewport={"width":1392,"height":825})
+            errors=[]
+            p.on('pageerror',lambda e:errors.append(e.message))
+            p.set_default_timeout(25000)
+            def api(op,**data):
+                r=p.request.post(base+'api/'+op,headers={'X-EARAI':token},data=data,timeout=20000)
+                assert r.ok,(op,r.status,r.text()[:200])
+                if op=='send':
+                    events=[json.loads(line) for line in r.text().splitlines() if line.strip()]
+                    assert events[-1]['event']=='end' and not any(e['event']=='review' for e in events)
+                    return events[-1]['chat']['turns'][-1]
+                return r.json()
+            try:
+                p.goto(url)
+                p.wait_for_selector('#status.online')
+                p.click('#mode')
+                p.click('[data-do=autonomy]:visible')
+                p.click('#modal .solid')
+                assert p.get_attribute('#autonomy','aria-pressed')=='true'
+                p.fill('#prompt','Fix total and test it.')
+                p.press('#prompt','Enter')
+                p.wait_for_selector('.prose:has-text("Task complete.")')
+                assert '18 != 9' in calls[1]
+                first=api('list')[0]['id']
+                turn=api('chat',id=first)['turns'][-1]
+                assert not turn['error'],turn['error']
+                assert [s['state'] for s in turn['steps']]==['error','ok','ok'],turn['steps']
+                assert all(s['automatic'] for s in turn['steps'])
+                assert turn['steps'][1]['lab']['after']['evidence']['passed']==1
+                assert turn['steps'][2]['evidence']['passed']==1
+                assert 'a + b' in (project/'total.py').read_text()
+                failed=p.locator('#messages .step').filter(has=p.locator('.stepReport')).first
+                failed.locator(':scope > summary').click()
+                logs=failed.locator('.stepReport details').last
+                logs.locator('summary').click()
+                assert '18 != 9' in logs.locator('pre').inner_text()
+                failed.locator(':scope > summary').click()
+                p.screenshot(path='.preview/autonomy.png')
+                api('browser',action='new',url=origin+'/demo')
+                args={'autonomous':True,'root':str(project.resolve())}
+                t=api('send',prompt='Try the local button',browser=True,**args)
+                assert len(t['steps'])==2 and all(s['automatic'] for s in t['steps']), t['steps']
+                assert api('browser',action='frame')['tabs'][0]['title']=='Clicked'
+                assert 'Local result' in calls[6]
+                t=api('send',prompt='Modify existing test',**args)
+                assert t['steps'][0]['state']=='error' and (project/'test_total.py').read_text()==suite
+                api('undo',id=first,step=turn['steps'][1]['id'])
+                assert (project/'total.py').read_text()==original
+                p.reload()
+                p.wait_for_selector('#status.online')
+                assert p.get_attribute('#autonomy','aria-pressed')=='false'
+                p.fill('#prompt','Check again')
+                p.press('#prompt','Enter')
+                p.wait_for_selector('.review')
+                p.click('[data-do=deny]')
+                assert not errors,errors
+                print('AUTONOMY PASS: deliberate failure, automatic correction, local browser, protected tests, command, undo, reset')
+            except Exception:
+                print('errors',errors,'calls',len(calls),flush=True)
+                p.screenshot(path='.preview/auto-fail.png')
+                raise
+            finally:b.close()
+    finally:
+        app.terminate()
+        app.wait(timeout=5)
+        server.shutdown()

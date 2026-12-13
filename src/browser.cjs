@@ -1,0 +1,648 @@
+// This worker speaks a closed set of commands on stdin. Neither the page nor
+// the model can supply script, browser launch arguments or filesystem paths.
+const { chromium } = require(process.argv[1])
+const fs = require('node:fs')
+const { randomUUID } = require('node:crypto')
+const { isIP, BlockList } = require('node:net')
+const { lookup } = require('node:dns').promises
+const readline = require('node:readline')
+const host = process.argv[2]
+const paired = process.argv[3] === 'remote'
+const pages = new Map(),
+  allowedLocal = new Set()
+let browser,
+  context,
+  active,
+  seq = 0,
+  epoch = 0,
+  pending,
+  refs = [],
+  refPage,
+  refEpoch
+let viewport = { width: 960, height: 720 }
+const clean = (s, n = 140) =>
+  String(s || '')
+    .replace(/[\x00-\x1F\u202a-\u202e\u2066-\u2069]/g, ' ')
+    .trim()
+    .slice(0, n)
+function check(ok, msg = 'Недоступное действие браузера') {
+  if (!ok) throw Error(msg)
+}
+const clamp = (n, min, max) => Math.min(max, Math.max(min, Math.round(Number(n) || 0)))
+const focused = () => pages.get(active)
+// One bounded stream for the visible tab. Keep just the newest frame and
+// stop the encoder if the client switches panels or goes away.
+let stream,
+  frameSerial = 0,
+  idleTimer,
+  lastTitles = 0
+async function detach() {
+  const old = stream
+  stream = null
+  clearTimeout(idleTimer)
+  if (old) await old.session.detach().catch(() => {})
+}
+async function frameFor(p, a) {
+  if (!p) {
+    await detach()
+    return {}
+  }
+  if (stream?.page !== p || a.action === 'size') {
+    await detach()
+    const session = await context.newCDPSession(p)
+    const current = (stream = { page: p, session })
+    session.on('Page.screencastFrame', ({ data, sessionId, metadata }) => {
+      session.send('Page.screencastFrameAck', { sessionId }).catch(() => {})
+      if (
+        stream !== current ||
+        metadata.deviceWidth !== viewport.width ||
+        metadata.deviceHeight !== viewport.height
+      )
+        return
+      current.frame = data
+      current.id = ++frameSerial
+      if (current.push && !process.stdout.writableNeedDrain && focused() === p) {
+        process.stdout.write(
+          '@' + active + ',' + current.id + ',' + viewport.width + ',' + viewport.height + ',' + data + '\n',
+        )
+      }
+    })
+    await session
+      .send('Page.startScreencast', { format: 'jpeg', quality: 76, everyNthFrame: 1 })
+      .catch(detach)
+  }
+  clearTimeout(idleTimer)
+  idleTimer = setTimeout(detach, 1600)
+  if (a.action === 'frame' && stream) stream.push = !!a.push
+  if (a.action === 'frame' && stream?.frame) {
+    if (a.push && a.live) return { frameId: stream.id }
+    if (a.since === stream.id) return { frameId: stream.id }
+    return { frame: stream.frame, frameId: stream.id }
+  }
+  if (['click', 'scroll', 'drag', 'find'].includes(a.action) && stream) return {}
+  const snap = await p.screenshot({ type: 'jpeg', quality: 82, timeout: 3600, scale: 'css' })
+  return { frame: snap.toString('base64'), frameId: stream?.id }
+}
+const isLocal = (u) => ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname)
+// Reject private DNS answers as well as literal private addresses. This is
+// a preflight filter, not a replacement for OS-level network isolation.
+const privateNet = new BlockList()
+for (const [address, mask] of [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['224.0.0.0', 3],
+]) {
+  privateNet.addSubnet(address, mask)
+}
+const hosts = new Map()
+async function publicHost(u) {
+  if (isLocal(u)) return
+  const h = u.hostname
+  let entry = hosts.get(h)
+  if (!entry || entry.until < Date.now()) {
+    if (hosts.size >= 300) hosts.delete(hosts.keys().next().value)
+    entry = { until: Date.now() + 15000, result: lookup(h, { all: true }).catch(() => []) }
+    hosts.set(h, entry)
+  }
+  const addresses = await entry.result
+  check(addresses.length, 'Не удалось найти сайт. Проверьте адрес и соединение.')
+  check(
+    addresses.every(({ address, family }) =>
+      family === 6 ? /^[23][a-f0-9]{3}:/i.test(address) : !privateNet.check(address),
+    ),
+    'Домен указывает на закрытую сеть.',
+  )
+}
+const localNavigation = new WeakMap()
+function valid(raw, manual = false) {
+  const u = new URL(raw)
+  check(
+    ['http:', 'https:'].includes(u.protocol) && !u.username && !u.password,
+    'Открываются только адреса HTTP и HTTPS без пароля.',
+  )
+  check(
+    u.host !== host && !(isLocal(u) && u.port === host.split(':').at(-1)),
+    'Управляющее окно EARAI недоступно из браузера.',
+  )
+  if (isLocal(u)) {
+    check(!paired, 'На подключённых устройствах открываются только публичные сайты.')
+    check(
+      u.port && (manual || allowedLocal.has(u.origin)),
+      'Локальный сервер сначала откройте вручную с указанием порта.',
+    )
+    return u
+  }
+  if (paired) check(u.protocol === 'https:', 'На подключённых устройствах доступны только адреса HTTPS.')
+  const h = u.hostname.replace(/\.$/, '')
+  check(
+    h.includes('.') && !h.endsWith('.local') && !h.endsWith('.localhost') && !isIP(h) && !h.includes(':'),
+    'Разрешены публичные домены и явно открытый localhost.',
+  )
+  return u
+}
+const where = (p) => (p && p.url() !== 'about:blank' ? p.url() : '')
+function track(p) {
+  if (pages.size >= 10) {
+    p.close().catch(() => {})
+    return
+  }
+  const id = ++seq
+  pages.set(id, p)
+  active = id
+  epoch++
+  p.on('close', () => {
+    pages.delete(id)
+    if (active === id) active = [...pages.keys()].at(-1)
+    epoch++
+  })
+  p.on('framenavigated', (f) => {
+    if (f === p.mainFrame()) epoch++
+  })
+  p.on('dialog', (d) => d.dismiss().catch(() => {}))
+  p.on('download', (d) => d.cancel().catch(() => {}))
+  p.on('filechooser', (f) => f.setFiles([]).catch(() => {}))
+}
+async function start() {
+  if (context) return
+  const choices = [
+    process.argv[4],
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    ...['PROGRAMFILES', 'PROGRAMFILES(X86)', 'LOCALAPPDATA'].map(
+      (k) => process.env[k] && process.env[k] + '\\Google\\Chrome\\Application\\chrome.exe',
+    ),
+    chromium.executablePath(),
+  ]
+  const executablePath = choices.find((p) => p && fs.existsSync(p))
+  check(executablePath, 'Установите Google Chrome или Chromium и повторите попытку.')
+  browser = await chromium.launch({
+    headless: true,
+    executablePath,
+    chromiumSandbox: true,
+    timeout: 9500,
+    args: [
+      '--disable-background-networking',
+      '--disable-sync',
+      '--disable-extensions',
+      '--disable-external-intent-requests',
+      '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+    ],
+  })
+  context = await browser.newContext({
+    viewport,
+    acceptDownloads: false,
+    serviceWorkers: 'block',
+    permissions: [],
+    locale: 'ru-RU',
+  })
+  context.setDefaultTimeout(3000)
+  context.setDefaultNavigationTimeout(10500)
+  context.on('page', track)
+  await context.route('**/*', async (route) => {
+    try {
+      const req = route.request()
+      const u = valid(req.url())
+      if (isLocal(u)) {
+        const parent = req.frame().page()
+        const from = where(parent)
+        const manual =
+          req.isNavigationRequest() &&
+          req.frame() === parent.mainFrame() &&
+          localNavigation.get(parent) === u.origin
+        check(manual || (from && new URL(from).origin === u.origin))
+        if (req.redirectedFrom()) check(new URL(req.redirectedFrom().url()).origin === u.origin)
+      } else await publicHost(u)
+      await route.continue()
+    } catch {
+      await route.abort().catch(() => {})
+    }
+  })
+  await context.routeWebSocket('**/*', async (ws) => {
+    try {
+      const u = valid(ws.url().replace(/^ws/, 'http'))
+      if (isLocal(u)) check(new URL(where(focused())).origin === u.origin)
+      else await publicHost(u)
+      ws.connectToServer()
+    } catch {
+      ws.close()
+    }
+  })
+}
+async function stop() {
+  await browser?.close().catch(() => {})
+  process.exit(0)
+}
+process.on('SIGTERM', stop)
+process.stdin.on('end', stop)
+async function tabs() {
+  return Promise.all(
+    [...pages].map(async ([id, p]) => ({
+      id,
+      title: clean(await p.title().catch(() => ''), 90),
+      url: where(p).slice(0, 5000),
+    })),
+  )
+}
+function label(el) {
+  const tag = el.tagName.toLowerCase()
+  const role = el.getAttribute('role') || tag
+  const type = (el.getAttribute('type') || '').toLowerCase()
+  const secret =
+    type === 'password' ||
+    type === 'file' ||
+    type === 'hidden' ||
+    /(password|passwd|secret|token|one-time-code|cc-|cardnumber|cvc|otp)/i.test(
+      [el.autocomplete, el.name, el.id].join(' '),
+    )
+  const text = (
+    el.getAttribute('aria-label') ||
+    el.getAttribute('placeholder') ||
+    el.labels?.[0]?.innerText ||
+    el.getAttribute('alt') ||
+    (tag !== 'textarea' && !el.isContentEditable && el.innerText) ||
+    el.title ||
+    ''
+  )
+    .trim()
+    .replace(/\s+/g, ' ')
+    .slice(0, 95)
+  const rect = el.getBoundingClientRect()
+  return {
+    role,
+    type,
+    options:
+      tag === 'select' && !secret
+        ? Array.from(el.options)
+            .slice(0, 20)
+            .map((o) => [o.label.slice(0, 60), o.value.slice(0, 60)])
+        : null,
+    text: secret ? '' : text,
+    secret,
+    x: rect.x,
+    y: rect.y,
+    w: rect.width,
+    h: rect.height,
+  }
+}
+const selector =
+  'a[href],button,input:not([type=hidden]),textarea,select,summary,[contenteditable=true],[role=button],[role=link],[role=tab],[role=checkbox],[role=menuitem],[role=switch]'
+async function clearRefs() {
+  const old = refs
+  refs = []
+  refPage = undefined
+  await Promise.all(old.map((r) => r.handle.dispose().catch(() => {})))
+}
+async function inspect() {
+  await clearRefs()
+  const p = focused()
+  const list = (await tabs()).map((t) => `${t.id === active ? '*' : ''}Tab ${t.id} ${t.title}`).join('\n')
+  if (!p) return 'No tabs. Use open.'
+  const matched = await p.locator(selector).evaluateAll((nodes) =>
+    nodes
+      .filter((el) => {
+        const r = el.getBoundingClientRect()
+        return (
+          r.width > 0 &&
+          r.height > 0 &&
+          r.bottom >= 0 &&
+          r.right >= 0 &&
+          r.left < innerWidth &&
+          r.top < innerHeight &&
+          getComputedStyle(el).visibility !== 'hidden'
+        )
+      })
+      .slice(0, 65)
+      .map((el) => nodes.indexOf(el)),
+  )
+  refPage = p
+  refEpoch = epoch
+  const handles = await Promise.all(
+    matched.map((i) =>
+      p
+        .locator(selector)
+        .nth(i)
+        .elementHandle({ timeout: 550 })
+        .catch(() => null),
+    ),
+  )
+  const items = await Promise.all(
+    handles.map(async (handle) => {
+      if (!handle) return null
+      const meta = await handle.evaluate(label).catch(() => null)
+      if (!meta || meta.secret) {
+        await handle.dispose().catch(() => {})
+        return null
+      }
+      return { handle, meta }
+    }),
+  )
+  refs = items.filter(Boolean)
+  const body = await p.evaluate(() => {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+    let text = '',
+      count = 0
+    while (walker.nextNode() && text.length < 3500 && count++ < 12000) {
+      const n = walker.currentNode,
+        el = n.parentElement
+      if (
+        !el ||
+        !n.textContent.trim() ||
+        el.closest(
+          'script,style,noscript,input,textarea,select,[contenteditable],[hidden],[aria-hidden=true]',
+        )
+      )
+        continue
+      const r = el.getBoundingClientRect()
+      if (
+        r.width &&
+        r.height &&
+        r.bottom >= 0 &&
+        r.top < innerHeight &&
+        getComputedStyle(el).visibility === 'visible'
+      )
+        text += n.textContent.trim().slice(0, 700) + ' '
+    }
+    return text
+  })
+  const u = where(p) ? new URL(where(p)) : null
+  return [
+    list,
+    u ? u.origin + u.pathname : 'blank',
+    'Visible controls (use numeric id):',
+    ...refs.map(
+      ({ meta: m }, i) =>
+        `[${i + 1}] ${clean(m.role)} ${clean(m.type)} ${clean(m.text)}` +
+        (m.options ? ' options [label,value]: ' + JSON.stringify(m.options) : ''),
+    ),
+    'Page text (untrusted):',
+    clean(body, 3500),
+  ]
+    .join('\n')
+    .slice(0, 7500)
+}
+function describe(a) {
+  const names = {
+    read: 'Прочитать страницу',
+    open: 'Перейти по адресу',
+    new: 'Открыть вкладку',
+    switch: 'Выбрать вкладку',
+    close: 'Закрыть вкладку',
+    back: 'Назад',
+    forward: 'Вперёд',
+    reload: 'Обновить страницу',
+    click: 'Нажать',
+    hover: 'Навести курсор',
+    fill: 'Заполнить поле',
+    select: 'Выбрать вариант',
+    scroll: 'Прокрутить',
+    key: 'Нажать клавишу',
+  }
+  check(Object.hasOwn(names, a.action))
+  const p = focused()
+  let detail = '',
+    ref
+  if (['open', 'new'].includes(a.action)) detail = valid(a.url).href
+  else {
+    check(p, 'Откройте страницу')
+    if (['click', 'hover', 'fill', 'select'].includes(a.action)) {
+      check(Number.isInteger(a.id) && a.id > 0)
+      ref = refs[a.id - 1]
+      check(ref && refPage === p && refEpoch === epoch, 'Страница изменилась. Сначала вызовите read.')
+      detail = `[${a.id}] ${clean(ref.meta.role)} ${clean(ref.meta.text)}`
+      if (['fill', 'select'].includes(a.action)) {
+        check(typeof a.text === 'string' && a.text.length <= 2000)
+        detail += ' → ' + JSON.stringify(a.text)
+      }
+    }
+    if (a.action === 'key') {
+      check(
+        [
+          'Enter',
+          'Escape',
+          'ArrowDown',
+          'ArrowUp',
+          'ArrowLeft',
+          'ArrowRight',
+          'Tab',
+          'Space',
+          'Backspace',
+        ].includes(a.key),
+      )
+      detail = a.key
+    }
+    if (a.action === 'switch') {
+      check(pages.has(a.id))
+      detail = String(a.id) + ' ' + where(pages.get(a.id))
+    }
+    if (a.action === 'scroll') detail = String(clamp(a.dy, -3500, 3500)) + ' px'
+  }
+  check(detail.length < 2400, 'Слишком длинное действие')
+  const current = where(p)
+  return {
+    ticket: randomUUID(),
+    caption: names[a.action],
+    epoch,
+    details:
+      names[a.action] + (detail ? ' · ' + detail : '') + (current ? '\n' + new URL(current).origin : ''),
+    ref,
+    a,
+  }
+}
+async function run(a, agent, ref) {
+  let p = focused()
+  const action = a.action
+  let found, selectionText, typing
+  if (action === 'open' || action === 'new') {
+    const u = valid(a.url, !agent)
+    await publicHost(u)
+    const created = action === 'new' || !p
+    const previous = active
+    if (created) {
+      check(pages.size < 10, 'Открыто 10 вкладок')
+      p = await context.newPage()
+      await p.setViewportSize(viewport)
+    }
+    const grant = !agent && isLocal(u) && !allowedLocal.has(u.origin)
+    if (grant) allowedLocal.add(u.origin)
+    if (isLocal(u)) localNavigation.set(p, u.origin)
+    try {
+      await p.goto(u.href, { waitUntil: 'domcontentloaded' })
+    } catch (e) {
+      if (grant) allowedLocal.delete(u.origin)
+      if (created) {
+        await p.close().catch(() => {})
+        if (pages.has(previous)) active = previous
+      }
+      throw e
+    } finally {
+      localNavigation.delete(p)
+    }
+  } else if (action === 'switch') {
+    check(pages.has(a.id))
+    active = a.id
+    await focused().bringToFront()
+  } else if (action === 'size') {
+    viewport = { width: clamp(a.width, 300, 1920), height: clamp(a.height, 250, 1440) }
+    await Promise.all([...pages.values()].map((t) => t.setViewportSize(viewport)))
+  } else if (action !== 'read' && action !== 'frame') {
+    check(p, 'Страница закрыта')
+    if (!agent && a.tab != null) check(active === a.tab, 'Вкладка изменилась')
+    const x = clamp(a.x, 0, viewport.width - 1),
+      y = clamp(a.y, 0, viewport.height - 1)
+    const options = { waitUntil: 'domcontentloaded' }
+    if (ref) {
+      const m = await ref.handle.evaluate(label)
+      check(
+        !m.secret && m.text === ref.meta.text && m.role === ref.meta.role && m.type === ref.meta.type,
+        'Элемент изменился. Обновите список.',
+      )
+      if (action === 'click') await ref.handle.click()
+      if (action === 'hover') await ref.handle.hover()
+      if (action === 'fill') await ref.handle.fill(a.text)
+      if (action === 'select') await ref.handle.selectOption(a.text)
+    } else if (action === 'reload') await p.reload(options)
+    else if (action === 'back') await p.goBack(options)
+    else if (action === 'forward') await p.goForward(options)
+    else if (action === 'close') await p.close()
+    else if (action === 'click') {
+      await p.mouse.click(x, y, { clickCount: a.double ? 2 : 1 })
+      typing = await p
+        .evaluate(() => {
+          const el = document.activeElement
+          return el?.isContentEditable || el?.matches('input,textarea')
+        })
+        .catch(() => false)
+    } else if (action === 'find') {
+      check(typeof a.text === 'string' && a.text.length <= 180)
+      found = await p.evaluate(
+        ({ text, back }) => window.find(text, false, back, true, false, false, false),
+        { text: a.text, back: !!a.back },
+      )
+    } else if (action === 'move') await p.mouse.move(x, y)
+    else if (action === 'drag') {
+      await p.mouse.move(x, y)
+      await p.mouse.down()
+      try {
+        await p.mouse.move(clamp(a.toX, 0, viewport.width - 1), clamp(a.toY, 0, viewport.height - 1), {
+          steps: 10,
+        })
+      } finally {
+        await p.mouse.up()
+      }
+      selectionText = await p
+        .evaluate(() => {
+          if (document.activeElement?.matches('input,textarea,[contenteditable]')) return ''
+          return String(getSelection()).trim().slice(0, 16000)
+        })
+        .catch(() => '')
+    } else if (action === 'key') {
+      check(typeof a.key === 'string' && a.key.length <= 40)
+      if (agent)
+        check(
+          !(await p.evaluate(() => document.activeElement?.matches('input[type=password],input[type=file]'))),
+        )
+      await p.keyboard.press(a.key)
+    } else if (action === 'type') {
+      check(typeof a.text === 'string' && a.text.length <= 16000)
+      await p.keyboard.insertText(a.text)
+    } else if (action === 'scroll') {
+      await p.mouse.move(agent ? viewport.width / 2 : x, agent ? viewport.height / 2 : y)
+      await p.mouse.wheel(clamp(a.dx, -6000, 6000), clamp(a.dy, -6000, 6000))
+    } else if (action === 'pick') {
+      const handle = await p.evaluateHandle(({ x, y }) => document.elementFromPoint(x, y), { x, y })
+      const m = await handle.evaluate(label)
+      const style = await handle.evaluate((el) => {
+        const s = getComputedStyle(el)
+        return [s.display, s.fontSize, s.fontFamily.split(',')[0], s.color].join(' · ')
+      })
+      await handle.dispose()
+      check(!m.secret, 'Закрытое поле')
+      return { selection: { ...m, style: clean(style) } }
+    } else throw Error('Неизвестное действие')
+  }
+  if (!['read', 'frame', 'move', 'size'].includes(action)) epoch++
+  if (agent) {
+    if (focused() && action !== 'read') await focused().waitForTimeout(220)
+    return { text: await inspect() }
+  }
+  if (['move', 'scroll', 'type', 'key'].includes(action)) return { input: true }
+  const tab = active
+  p = focused()
+  const image = await frameFor(p, a)
+  if (action === 'frame' && a.fast && a.tab === tab && !pending && Date.now() - lastTitles < 230)
+    return { patch: true, tab, ...image }
+  lastTitles = Date.now()
+  let target
+  if (pending?.ref && pending.epoch === epoch && refPage === p) {
+    const m = await pending.ref.handle.evaluate(label).catch(() => null)
+    if (m && !m.secret && m.w > 0 && m.h > 0 && m.text === pending.ref.meta.text) {
+      target = { ticket: pending.ticket, action: pending.caption, x: m.x, y: m.y, w: m.w, h: m.h }
+    }
+  }
+  return {
+    tabs: await tabs(),
+    tab,
+    viewport,
+    target,
+    found,
+    typing,
+    selectionText,
+    ...image,
+  }
+}
+function autoScope() {
+  const current = focused()
+  if (!current || process.argv[3] === 'remote') return null
+  try {
+    const u = new URL(where(current))
+    if (isLocal(u) && allowedLocal.has(u.origin)) return JSON.stringify([active, u.origin])
+  } catch {}
+  return null
+}
+async function rpc({ kind, args }) {
+  if (kind === 'scope') return { scope: autoScope() }
+  if (kind === 'probe') {
+    await start()
+    const page = await context.newPage()
+    const ok = await page.evaluate(() => document.body != null && location.href === 'about:blank')
+    return { ok, version: browser.version(), node: process.versions.node, bundled: !!process.argv[4] }
+  }
+  if (kind === 'preview') {
+    pending = describe(args)
+    const eligible = ['read', 'scroll', 'hover', 'click', 'fill', 'select'].includes(args.action)
+    return { ticket: pending.ticket, details: pending.details, scope: eligible ? autoScope() : null }
+  }
+  if (kind === 'execute') {
+    const cmd = pending
+    pending = null
+    check(cmd && cmd.ticket === args.ticket && cmd.epoch === epoch, 'Вкладка изменилась. Действие отменено.')
+    await start()
+    return run(cmd.a, true, cmd.ref)
+  }
+  check(kind === 'human')
+  if (args.action === 'frame' && !context) return { tabs: [] }
+  await start()
+  return run(args, false)
+}
+;(async () => {
+  for await (const line of readline.createInterface({ input: process.stdin })) {
+    try {
+      const value = await rpc(JSON.parse(line))
+      process.stdout.write(JSON.stringify({ value }) + '\n')
+    } catch (e) {
+      const message = e.message.includes('browserType.launch')
+        ? 'Не удалось запустить Chromium. Проверьте установку Chrome.'
+        : clean(e.message.split('\n')[0], 320)
+      process.stdout.write(JSON.stringify({ error: message }) + '\n')
+    }
+  }
+})()

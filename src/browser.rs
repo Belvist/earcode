@@ -1,0 +1,213 @@
+//! One ephemeral Chromium context per local workspace. No listening debug port.
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+use std::{env, path::PathBuf, process::Stdio, time::Duration};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::{Child, Command},
+    sync::{Mutex, mpsc, watch},
+    time::timeout,
+};
+
+#[derive(Debug, Default)]
+pub struct Browser {
+    worker: Mutex<Option<Worker>>,
+    remote: bool,
+}
+#[derive(Debug)]
+struct Worker {
+    process: Child,
+    replies: mpsc::Receiver<String>,
+    frames: watch::Receiver<axum::body::Bytes>,
+}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        // A revoked device loses its last owner here. Give Chromium time to
+        // close the temporary profile before kill_on_drop becomes necessary.
+        if let Some(mut worker) = self.worker.get_mut().take() {
+            worker.process.stdin.take();
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                runtime.spawn(async move {
+                    let _ = timeout(Duration::from_secs(2), worker.process.wait()).await;
+                });
+            }
+        }
+    }
+}
+
+fn library() -> Result<PathBuf> {
+    let exe = env::current_exe()?;
+    let path = if let Some(bundle) = exe
+        .ancestors()
+        .find(|a| a.extension().is_some_and(|x| x == "app"))
+    {
+        bundle.join("Contents/Resources/playwright-core")
+    } else if option_env!("EARAI_PORTABLE").is_some() {
+        exe.parent()
+            .context("EARAI installation directory")?
+            .join("node_modules/playwright-core")
+    } else {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("node_modules/playwright-core")
+    };
+    ensure!(
+        path.join("index.js").is_file(),
+        "Нет Playwright. Для сборки из исходников выполните npm ci."
+    );
+    Ok(path)
+}
+impl Worker {
+    fn launch(owner: &str, remote: bool) -> Result<Self> {
+        let module = library()?;
+        let contents = module
+            .parent()
+            .and_then(|p| p.parent())
+            .context("Invalid runtime location")?;
+        let bundled = contents.file_name().is_some_and(|name| name == "Contents")
+            && contents
+                .parent()
+                .is_some_and(|parent| parent.extension().is_some_and(|ext| ext == "app"));
+        let packaged = contents.join("Helpers/node");
+        let shell = contents.join("Resources/runtime/Chromium/chrome-headless-shell");
+        let node = if bundled {
+            ensure!(
+                packaged.is_file() && shell.is_file(),
+                "Incomplete EARAI browser runtime"
+            );
+            packaged
+        } else {
+            [
+                "/opt/homebrew/bin/node",
+                "/usr/local/bin/node",
+                "/usr/bin/node",
+            ]
+            .into_iter()
+            .find(|n| std::path::Path::new(n).is_file())
+            .unwrap_or("node")
+            .into()
+        };
+        let mut cmd = Command::new(node);
+        // Do not inherit API keys, Node startup hooks or a project working directory.
+        cmd.env_clear().current_dir(&module);
+        for key in [
+            "PATH",
+            "HOME",
+            "TMPDIR",
+            "TEMP",
+            "TMP",
+            "USERPROFILE",
+            "SystemRoot",
+            "LOCALAPPDATA",
+            "PROGRAMFILES",
+            "PROGRAMFILES(X86)",
+            "LANG",
+            "XDG_RUNTIME_DIR",
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+        ] {
+            if let Some(v) = env::var_os(key) {
+                cmd.env(key, v);
+            }
+        }
+        let mut process = cmd
+            .args(["-e", include_str!("browser.cjs")])
+            .arg(&module)
+            .arg(owner)
+            .arg(if remote { "remote" } else { "owner" })
+            .arg(if bundled { shell } else { PathBuf::new() })
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .context("Браузеру нужен Node.js 20 или новее.")?;
+        // Replies stay ordered. Frames can be replaced without waiting for a
+        // slow client, a wheel event, page navigation or a model inspection.
+        let mut lines = BufReader::with_capacity(131072, process.stdout.take().unwrap()).lines();
+        let (answers, replies) = mpsc::channel(1);
+        let (push, frames) = watch::channel(axum::body::Bytes::new());
+        tokio::spawn(async move {
+            while let Ok(Some(mut line)) = lines.next_line().await {
+                if line.starts_with('@') {
+                    if push.receiver_count() > 1 && line.len() < 6 * 1024 * 1024 {
+                        line.push('\n');
+                        push.send_replace(line.into());
+                    }
+                } else if answers.send(line).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            process,
+            replies,
+            frames,
+        })
+    }
+    async fn exchange(&mut self, request: &Value) -> Result<Value> {
+        let mut line = serde_json::to_vec(request)?;
+        ensure!(line.len() < 96_000, "Слишком большой ввод");
+        line.push(b'\n');
+        self.process
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(&line)
+            .await?;
+        let reply = self
+            .replies
+            .recv()
+            .await
+            .context("Браузер закрылся. Откройте страницу ещё раз.")?;
+        Ok(serde_json::from_str(&reply)?)
+    }
+}
+impl Browser {
+    pub fn for_device() -> Self {
+        Self {
+            remote: true,
+            worker: Mutex::default(),
+        }
+    }
+    pub async fn reset(&self) {
+        let old = self.worker.lock().await.take();
+        if let Some(mut worker) = old {
+            worker.process.stdin.take();
+            let _ = timeout(Duration::from_secs(2), worker.process.wait()).await;
+        }
+    }
+    pub async fn request(&self, host: &str, kind: &str, args: &Value) -> Result<Value> {
+        let mut guard = self.worker.lock().await;
+        // Taking the worker makes cancellation safe. An interrupted read can
+        // never become the following request's reply.
+        let mut worker = match guard.take() {
+            Some(w) => w,
+            None if kind == "execute" => {
+                bail!("Сеанс браузера изменился. Запросите действие ещё раз.")
+            }
+            None if kind == "human" && args["action"] == "frame" => return Ok(json!({"tabs":[]})),
+            None => Worker::launch(host, self.remote)?,
+        };
+        let cmd = json!({"kind":kind,"args":args});
+        let mut reply = timeout(Duration::from_secs(24), worker.exchange(&cmd))
+            .await
+            .context("Браузер не ответил. Откройте страницу заново.")??;
+        *guard = Some(worker);
+        if let Some(error) = reply["error"].as_str() {
+            bail!("{error}");
+        }
+        Ok(reply["value"].take())
+    }
+    pub async fn subscribe(&self) -> Result<watch::Receiver<axum::body::Bytes>> {
+        let guard = self.worker.lock().await;
+        let worker = guard.as_ref().context("Browser not running")?;
+        Ok(worker.frames.clone())
+    }
+    pub async fn human(&self, host: &str, args: &Value) -> Result<Value> {
+        if args["action"] == "reset" {
+            self.reset().await;
+            return Ok(json!({"tabs":[]}));
+        }
+        self.request(host, "human", args).await
+    }
+}

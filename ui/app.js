@@ -1,0 +1,2214 @@
+import { message } from './messages.js'
+import { doctor, introduction } from './start.js'
+import { openLab, guide } from './lab.js'
+import { preferences, cloud, provider, applyFont } from './settings.js'
+let autonomous = false
+let team = 0
+applyFont()
+import { studio } from './studio.js'
+import { symbolRow } from './navigator.js'
+import { mountEditor, languageFor } from './editor.js'
+import { devices, remote, connect, locked, watchAccess } from './devices.js'
+import {
+  icon,
+  esc,
+  btn,
+  modes,
+  modelName,
+  modelIcon,
+  stepCard,
+  reviewCard,
+  prose,
+  fileIcon,
+  nameOf,
+} from './render.js'
+const $ = (s) => document.querySelector(s),
+  $$ = (s) => [...document.querySelectorAll(s)]
+const popup = $('#popup'),
+  modal = $('#modal'),
+  input = $('#prompt'),
+  messages = $('#messages'),
+  side = $('#shell'),
+  drawer = $('#drawer')
+const native = window.webkit?.messageHandlers?.earai
+const launchLab = location.search === '?lab'
+const token = remote ? 'paired' : location.hash.slice(1) || sessionStorage.getItem('earai')
+if (token && !remote) {
+  sessionStorage.setItem('earai', token)
+  history.replaceState(null, '', '/')
+}
+const local = 'http://127.0.0.1:8080/v1',
+  narrow = () => innerWidth <= 960,
+  compact = () => innerWidth <= 740
+const state = { files: [], root: '', settings: {}, chats: [], recent: [], driver: false }
+let waitingSince = 0,
+  chat,
+  attachments = [],
+  folders = new Set(),
+  busy = false,
+  driverBusy = false,
+  connection = { online: false, models: [] },
+  currentFile = null,
+  menuKind = '',
+  toastTimer,
+  driverError = '',
+  cmdHistory = [],
+  cmdIndex = 0
+function toast(msg) {
+  const t = $('#toast')
+  t.textContent = msg
+  t.hidden = false
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => (t.hidden = true), 3400)
+}
+function error(msg) {
+  if (modal.open) {
+    const el = $('#modalError')
+    el.hidden = false
+    el.textContent = msg
+  } else toast(msg)
+}
+const safe =
+  (fn) =>
+  (...args) =>
+    Promise.resolve()
+      .then(() => fn(...args))
+      .catch((e) => error(e.message))
+async function api(op, args = {}, stream = false, signal) {
+  const timeout = remote && op === 'access' ? new AbortController() : null
+  const timer = timeout && setTimeout(() => timeout.abort(), 6000)
+  const res = await fetch('/api/' + op, {
+    signal: signal || timeout?.signal,
+    cache: 'no-store',
+    method: 'POST',
+    headers: { 'X-EARAI': token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      root: state.root || undefined,
+      private: state.private === true,
+      session: remote ? state.session : undefined,
+      ...args,
+    }),
+  }).finally(() => clearTimeout(timer))
+  if (!res.ok) {
+    if (remote && res.status === 403 && state.session && op !== 'pair') locked()
+    const msg = await res.text()
+    let parsed
+    try {
+      parsed = JSON.parse(msg)
+    } catch {}
+    throw Error(
+      message(parsed?.error) ||
+        (res.status === 403 ? 'Ссылка устарела. Откройте EARAI заново.' : msg || 'Ошибка соединения'),
+    )
+  }
+  if (stream) return res
+  const data = await res.json()
+  if (op === 'status') data.message = message(data.message)
+  return data
+}
+function idle() {
+  if (busy || driverBusy) throw Error('Дождитесь завершения текущей операции')
+}
+function closeMenu() {
+  popup.hidden = true
+  menuKind = ''
+}
+function menu(anchor, html, kind = '', width = '') {
+  if (menuKind === kind && !popup.hidden) return closeMenu()
+  menuKind = kind
+  popup.className = width
+  popup.innerHTML = html
+  popup.hidden = false
+  const r = anchor.getBoundingClientRect(),
+    w = popup.offsetWidth,
+    h = popup.offsetHeight
+  popup.style.left = Math.max(8, Math.min(r.left, innerWidth - w - 10)) + 'px'
+  popup.style.top = Math.max(8, r.bottom + h + 12 <= innerHeight ? r.bottom + 5 : r.top - h - 5) + 'px'
+}
+function item(op, label, ic, val = '', desc = '', chosen = false) {
+  return `<button type="button" class="menuitem ${op === 'delete' ? 'danger' : ''}" data-do="${op}" data-value="${esc(val)}">${icon(ic, 16)}<span>${esc(label)}${desc ? `<small>${esc(desc)}</small>` : ''}</span>${chosen ? icon('Check', 15, 'tick') : ''}</button>`
+}
+function dialog(title, html, onSubmit) {
+  closeMenu()
+  modal.innerHTML = `<div class="line"><h2>${esc(title)}</h2><div class="spacer"></div>${btn('close', 'X', 'Закрыть')}</div><form>${html}<div id="modalError" class="notice" hidden></div></form>`
+  if (!modal.open) modal.showModal()
+  modal.querySelector('form').onsubmit = safeSubmit(onSubmit)
+}
+function safeSubmit(fn) {
+  return (e) => {
+    e.preventDefault()
+    if (fn) safe(fn)(e.target)
+  }
+}
+const bottom = (label, red = false) =>
+  `<div class="line bottom"><button type="button" data-do="close" class="secondary">Отмена</button><button class="solid ${red ? 'red' : ''}" type="submit">${esc(label)}</button></div>`
+function confirmAction(title, text, label, fn, danger = false) {
+  dialog(title, `<p>${esc(text)}</p>${bottom(label, danger)}`, async () => {
+    modal.close()
+    await fn()
+  })
+}
+const isQwen = () => state.driver && state.settings.endpoint === local && state.settings.model === 'qwen4-35b'
+function applyTheme() {
+  const dark =
+    state.settings.theme === 'dark' ||
+    (state.settings.theme === 'system' && matchMedia('(prefers-color-scheme:dark)').matches)
+  document.documentElement.classList.toggle('dark', dark)
+  $('meta[name=theme-color]').content = dark ? '#151515' : '#f7f7f7'
+  editor?.navigation.repaint()
+  native?.postMessage(dark ? 'dark' : 'light')
+  $('#theme').innerHTML = icon(dark ? 'Sun' : 'Moon', 18)
+}
+async function saveSettings(change, credentials = {}) {
+  idle()
+  if (remote) {
+    Object.assign(state.settings, change)
+    applyTheme()
+    renderControls()
+    return
+  }
+  const old = state.settings.endpoint
+  const oldModel = state.settings.model
+  state.settings = await api('settings', { settings: { ...state.settings, ...change }, ...credentials })
+  if (old !== state.settings.endpoint || oldModel !== state.settings.model || state.settings.mode !== 'agent')
+    autonomous = false
+  state.has_key =
+    !!credentials.api_key || (!credentials.forget_key && old === state.settings.endpoint && state.has_key)
+  if (old !== state.settings.endpoint || credentials.api_key || credentials.forget_key)
+    connection = { online: false, models: [] }
+
+  applyTheme()
+  renderControls()
+}
+function usageInfo() {
+  const cfg = state.settings,
+    lastTurn = chat?.turns.at(-1)
+  const usage = lastTurn?.model === cfg.model ? lastTurn.usage : null
+  const total = connection.context || cfg.context_limit || 16384
+  const prompt = usage?.prompt || 0,
+    output = usage?.output || 0
+  const count = prompt + output
+  const pct = Math.min(100, (100 * count) / total)
+  const label = (usage?.estimated ? '≈ ' : '') + (pct && pct < 1 ? '<1' : Math.round(pct)) + '%'
+  return { cfg, usage, total, prompt, output, count, pct, label }
+}
+const level = (v) => (v >= 90 ? 'high' : v >= 70 ? 'medium' : 'low')
+const pretty = (n) => Number(n).toLocaleString('ru-RU')
+function meter() {
+  const { pct, label, total, count, usage } = usageInfo()
+  $('#context').innerHTML = `<span>Контекст</span>
+    <span class="capacity ${level(pct)}"><i style="width:${pct}%"></i></span>
+    <span class="tokens">${usage?.estimated ? '≈ ' : ''}${pretty(count)} / ${pretty(total)}</span>
+    <span class="percent ${level(pct)}">${esc(label)}</span>`
+  if (menuKind === 'context') popup.innerHTML = usageDetails()
+}
+function usageDetails() {
+  const { cfg, usage, total, prompt, output, count, pct } = usageInfo()
+  const task = chat?.turns.at(-1)
+  const outPct = Math.min(100, (output * 100) / cfg.max_tokens)
+  const bar = (v) => `<div class="measure ${level(v)}"><span style="width:${v}%"></span></div>`
+  const amount = (a, b) => `<span>${pretty(a)} / ${pretty(b)}</span>`
+  return `<div class="metrics">
+    ${
+      task?.calls
+        ? `<div class="line"><b>За всю задачу</b><span>${task.totals.estimated ? '≈ ' : ''}${pretty(task.totals.prompt + task.totals.output)}</span></div>
+      <small>Вызовов модели · ${task.calls} · ↑${pretty(task.totals.prompt)} ↓${pretty(task.totals.output)}</small>`
+        : ''
+    }
+    <div class="line"><b>Контекст</b>${amount(count, total)}</div>${bar(pct)}
+    <small>Свободно ${pretty(Math.max(0, total - count))} токенов</small>
+    <div class="line"><b>Ответ</b>${amount(output, cfg.max_tokens)}</div>${bar(outPct)}
+    <small>Вход · ${pretty(prompt)} токенов</small>
+    <p>${usage ? (usage.estimated ? 'Приблизительная оценка текущего шага.' : 'Данные сервера за последний шаг.') : 'Счётчик обновится при запросе к модели.'} ${connection.context ? 'Размер окна получен от сервера.' : 'Размер окна указан в настройках.'}</p>
+    </div>${remote ? '' : item('settings', 'Изменить лимиты', 'SlidersHorizontal')}`
+}
+function renderControls() {
+  const automation = $('#autonomy')
+  automation.hidden = remote || cloud(state.settings) || state.settings.mode !== 'agent'
+  automation.setAttribute('aria-pressed', String(autonomous))
+  automation.title = autonomous ? 'Остановить автономный режим' : 'Автономный режим'
+  automation.setAttribute('aria-label', automation.title)
+  $('#temporary').setAttribute('aria-pressed', String(!!state.private))
+  $('#temporary').title = state.private ? 'Завершить временный сеанс' : 'Временный чат'
+  $('#privateNote').hidden = !state.private
+  $('#taskTools [data-do=recall]').disabled = !!state.private
+  $('#teamCount').textContent = String(team + 1)
+  $('#versionLink').textContent = 'EARAI ' + state.version
+  meter()
+  const { mode, model } = state.settings,
+    [ic, text] = modes[mode]
+  $('#mode').innerHTML =
+    icon(autonomous ? 'Zap' : ic, 17) +
+    (autonomous ? 'Авто' : text) +
+    (team && mode !== 'chat' ? ' +' + team : '') +
+    icon('ChevronDown', 14)
+  $('#model').innerHTML =
+    modelIcon(model) + `<span class="truncate">${esc(modelName(model))}</span>` + icon('ChevronDown', 14)
+  $('#model').title = model
+  web.syncMode(mode)
+  const button = $('#send')
+  button.innerHTML = icon(busy ? 'Square' : 'ArrowUp')
+  button.title = busy ? 'Остановить (Esc)' : 'Отправить (Enter)'
+  button.setAttribute('aria-label', button.title)
+  const status = $('#status')
+  status.className = driverBusy ? 'busy' : connection.online ? 'online' : ''
+  status.innerHTML = `${driverBusy || connection.online || !isQwen() ? '<span class="point"></span>' : icon('Play', 12)}${driverBusy ? 'Загрузка…' : connection.online ? (remote ? 'На связи' : cloud(state.settings) ? provider(state.settings) : 'Локально') : isQwen() ? 'Запустить Qwen' : 'Нет связи'}`
+  status.title = connection.online ? state.settings.endpoint : connection.message || 'Настройки подключения'
+  for (const id of ['#mode', '#model', '#new', '#project', '#plus']) $(id).disabled = busy || driverBusy
+  $('#send').disabled = driverBusy
+  if (remote) $('#model').disabled = $('#project').disabled = true
+}
+async function check() {
+  const endpoint = state.settings.endpoint
+  const result = await api('status')
+  if (endpoint === state.settings.endpoint) {
+    connection = result
+    renderControls()
+  }
+  return result.online
+}
+async function driver(op, then) {
+  idle()
+  waitingSince = Date.now()
+  driverBusy = true
+  driverError = ''
+  renderControls()
+  try {
+    await api(op)
+    await check()
+    if (op === 'up' && !connection.online)
+      throw Error('Драйвер запущен, но сервер ещё не отвечает. Повторите проверку.')
+  } catch (e) {
+    driverError = e.message
+    dialog(
+      'Подключение Qwen4',
+      `<p style="white-space:pre-wrap">${esc(driverError)}</p><div class="line bottom"><button type="button" class="secondary" data-do="settings">Настройки</button><button class="solid" type="button" data-do="up">Повторить</button></div>`,
+    )
+    return
+  } finally {
+    driverBusy = false
+    renderControls()
+  }
+  toast(op === 'up' ? 'Qwen4 подключена' : 'Сервер остановлен')
+  if (then) await then()
+}
+function settings(initial = 0) {
+  if (remote) return
+  idle()
+  preferences({
+    state,
+    api,
+    dialog,
+    bottom,
+    loadChat,
+    copy,
+    safe,
+    check,
+    save: saveSettings,
+    team,
+    setTeam: (n) => {
+      team = n
+      renderControls()
+    },
+    initial: typeof initial === 'number' ? initial : 0,
+    canReload: () =>
+      !dirtyFiles.size &&
+      !input.value.trim() &&
+      !attachments.length &&
+      ![...pendingPrompts.values()].some((x) => x?.text || x?.prompt || x?.files?.length),
+  })
+}
+function renderChats() {
+  $('#project span').textContent = nameOf(state.root)
+  $('#project').title = state.root
+  $('#find span').textContent = nameOf(state.root) || 'Поиск в проекте'
+  $('#crumb').textContent = chat?.title || 'Новый чат'
+  $('#crumb').title = chat && !remote ? 'Действия с чатом' : 'История чатов'
+  $('#history').hidden = !state.chats.length
+  $('#chats').innerHTML = state.chats
+    .slice(0, 6)
+    .map((c) => {
+      const time = c.updated ? new Date(c.updated) : null
+      const label = time
+        ? time.toDateString() === new Date().toDateString()
+          ? time.toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' })
+          : time.toLocaleDateString('ru', { day: 'numeric', month: 'short' })
+        : ''
+      return `<div class="row" role="button" tabindex="0" data-do="chat" data-value="${esc(c.id)}">${icon('MessageSquare', 15)}<span title="${esc(c.title)}">${esc(c.title)}</span><time>${esc(label)}</time>${remote ? '' : btn('chatMenu', 'Ellipsis', 'Действия', c.id)}</div>`
+    })
+    .join('')
+}
+function formatPath(path) {
+  const name = nameOf(path),
+    dir = path.slice(0, -name.length - 1)
+  return `${fileIcon(path)}<span class="truncate">${esc(name)}</span>${dir ? `<small class="truncate">${esc(dir)}</small>` : ''}`
+}
+function entryFile() {
+  const candidates = [
+    'src/main.rs',
+    'src/lib.rs',
+    'src/main.tsx',
+    'src/app.tsx',
+    'src/app/page.tsx',
+    'src/app.jsx',
+    'src/main.ts',
+    'src/main.js',
+    'src/index.ts',
+    'src/index.js',
+    'app/page.tsx',
+    'main.py',
+    'app.py',
+    'index.ts',
+    'index.js',
+    'index.html',
+    'main.go',
+    'main.rs',
+    'main.cpp',
+    'readme.md',
+  ]
+  const names = new Map(state.files.map((p) => [p.toLowerCase(), p]))
+  return (
+    names.get(candidates.find((p) => names.has(p))) ||
+    state.files.find((p) => languageFor(p)[1] !== 'Текст' && !p.endsWith('.min.js'))
+  )
+}
+const tasks = [
+  ['BookOpen', 'Объяснить код', 'Объясни, что делает этот код и как связаны его части.'],
+  [
+    'FileSearch',
+    'Проверить на ошибки',
+    'Проверь код на ошибки. Для каждой укажи строку и пример, на котором она проявится.',
+  ],
+  [
+    'ListChecks',
+    'Подобрать тесты',
+    'Предложи тесты для этого кода. Включи граничные случаи и ожидаемые результаты.',
+  ],
+]
+function renderShortcuts() {
+  const parent = $('#shortcuts')
+  const path = currentFile?.path
+  const selected = editor?.selected()
+  if (
+    !path ||
+    chat?.turns.length ||
+    compact() ||
+    side.classList.contains('chat-only') ||
+    side.classList.contains('code-only') ||
+    (dirtyFiles.has(path) && !selected?.text)
+  ) {
+    parent.replaceChildren()
+    return
+  }
+  const range = selected?.text
+    ? ` · ${selected.start}${selected.start === selected.end ? '' : '–' + selected.end}`
+    : ''
+  parent.innerHTML =
+    `<div class="deskHead">${fileIcon(path)}<span class="truncate">${esc(nameOf(path))}${range}</span></div>` +
+    tasks
+      .map(
+        ([ic, label], i) =>
+          `<button class="row" data-do="task" data-value="${i}">${icon(ic, 15)}${label}${icon('ArrowRight', 14)}</button>`,
+      )
+      .join('')
+}
+function prepareTask(index) {
+  const prompt = tasks[index][2]
+  if (!currentFile || input.value) return
+  if (editor?.selected().text) {
+    quote()
+    setPrompt(input.value + '\n' + prompt)
+  } else {
+    add(currentFile.path)
+    setPrompt(prompt)
+  }
+}
+function renderSources() {
+  renderShortcuts()
+  const first = currentFile?.path
+  const inRequest = attachments.includes(first)
+  $('#quickAttach').innerHTML =
+    first && !inRequest && !dirtyFiles.has(first) && (!compact() || chat?.turns.length)
+      ? `<button class="row" data-do="add" data-value="${esc(first)}" title="Прикрепить ${esc(first)}">${fileIcon(first)}<span>${esc(nameOf(first))}</span>${icon('Plus', 13)}</button>`
+      : ''
+  $('#sources').innerHTML = ''
+  if (!compact() && !side.classList.contains('chat-only') && !drawer.hidden) return
+  if (state.loadMessage && !state.files.length) {
+    $('#sources').innerHTML = `<div class="empty-note">${esc(state.loadMessage)}</div>`
+    return
+  }
+  const choices = [
+    ...new Set(
+      [
+        first,
+        ...[...tabs].reverse(),
+        entryFile(),
+        ...state.files.filter((p) => languageFor(p)[1] !== 'Текст'),
+      ].filter(Boolean),
+    ),
+  ].slice(0, 5)
+  if (!choices.length) return
+  $('#sources').innerHTML =
+    `<div class="deskHead">Файлы проекта${btn('search', 'Search', 'Найти файл')}</div>` +
+    choices
+      .map(
+        (p) =>
+          `<div class="row file" role="button" tabindex="0" data-do="file" data-value="${esc(p)}">${formatPath(p)}<div class="spacer"></div>${attachments.includes(p) ? btn('remove', 'Check', 'Убрать из запроса', p) : btn('add', 'Plus', 'Прикрепить файл', p)}</div>`,
+      )
+      .join('')
+}
+function toggleFolder(path) {
+  folders.has(path) ? folders.delete(path) : folders.add(path)
+  renderFiles()
+}
+function renderFiles() {
+  renderSources()
+  if (state.loadMessage && !state.files.length) {
+    $('#filecount').textContent = ''
+    $('#tree').innerHTML = `<div class="empty-note">${esc(state.loadMessage)}</div>`
+    return
+  }
+  const n = state.files.length
+  const noun =
+    n % 100 >= 11 && n % 100 <= 14
+      ? 'файлов'
+      : n % 10 === 1
+        ? 'файл'
+        : n % 10 >= 2 && n % 10 <= 4
+          ? 'файла'
+          : 'файлов'
+  $('#filecount').textContent = `${n}${n === 5000 ? '+' : ''} ${noun}`
+  const tree = new Map()
+  for (const path of state.files) {
+    const parts = path.split('/')
+    let node = tree
+    parts.forEach((s, i) => {
+      if (i === parts.length - 1) node.set(s, null)
+      else {
+        if (!node.has(s)) node.set(s, new Map())
+        node = node.get(s)
+      }
+    })
+  }
+  const walk = (node, prefix = '', depth = 0) =>
+    [...node]
+      .sort((a, b) => Number(!!b[1]) - Number(!!a[1]))
+      .map(([name, children]) => {
+        const path = prefix + name,
+          open = folders.has(path),
+          p = esc(path)
+        return children
+          ? `<button class="row" aria-expanded="${open}" style="--depth:${depth}" data-do="folder" data-value="${p}">${icon(open ? 'ChevronDown' : 'ChevronRight', 14, 'tree-arrow')}${icon(open ? 'FolderOpen' : 'Folder', 16, 'folder')}<span>${esc(name)}</span></button>${open ? walk(children, path + '/', depth + 1) : ''}`
+          : `<div class="row file ${currentFile?.path === path ? 'selected' : ''}" role="button" tabindex="0" style="--depth:${depth}" data-do="file" data-value="${p}" title="${p}">${fileIcon(name)}<span>${esc(name)}</span><button class="attach" data-do="add" data-value="${p}" title="Добавить в запрос">${icon('Plus', 15)}</button></div>`
+      })
+      .join('')
+  $('#tree').innerHTML = walk(tree) || '<div class="empty-note">В проекте пока нет файлов</div>'
+}
+let scanID = 0
+async function refresh(initial = false) {
+  const id = ++scanID
+  const before = readID
+  const button = $('[data-do=refresh]')
+  button.disabled = true
+  button.querySelector('svg').classList.add('spin')
+  state.loadMessage = 'Читаю файлы…'
+  if (!state.files.length) renderFiles()
+  const pending = setTimeout(() => {
+    if (id !== scanID || state.files.length) return
+    state.loadMessage = 'Ожидаю доступ к папке. Можно открыть другой проект.'
+    renderFiles()
+  }, 2100)
+  try {
+    const files = await api('files')
+    if (id !== scanID) return false
+    state.files = files
+    state.loadMessage = ''
+    renderFiles()
+    if (initial && before === readID && !remote && !compact() && drawer.hidden) {
+      const path = entryFile()
+      if (path) openFile(path, true).catch(() => {})
+    }
+    return true
+  } catch (e) {
+    if (id !== scanID) return false
+    state.loadMessage = e.message
+    renderFiles()
+    throw e
+  } finally {
+    clearTimeout(pending)
+    if (id === scanID) {
+      button.disabled = false
+      button.querySelector('svg').classList.remove('spin')
+    }
+  }
+}
+function openSearch(onlyFiles = false, outline = false) {
+  const title = outline ? 'Перейти к символу' : onlyFiles ? 'Прикрепить файл' : 'Быстрый переход'
+  const placeholder = outline ? currentFile?.path : onlyFiles ? 'Имя файла' : 'Файлы и чаты проекта'
+  dialog(
+    title,
+    `<div class="queryBar">${icon(outline ? 'ListTree' : 'Search', 18)}<input id="query" autofocus autocomplete="off" placeholder="${esc(placeholder)}"><button type="button" data-do="close" title="Закрыть (Esc)"><kbd>esc</kbd>${icon('X', 16)}</button></div>
+    <div id="results" class="scroll"></div>`,
+    () => $('#results .picked')?.click(),
+  )
+  const field = $('#query')
+  const results = $('#results')
+  const filter = () => {
+    const term = field.value.trim().toLowerCase()
+    if (outline) {
+      results.innerHTML = (editor?.navigation.items() || [])
+        .filter((s) => s.name.toLowerCase().includes(term))
+        .map(symbolRow)
+        .join('')
+    } else {
+      const chats = onlyFiles
+        ? []
+        : state.chats.filter((c) => c.title.toLowerCase().includes(term)).slice(0, 8)
+      const files = state.files.filter((p) => p.toLowerCase().includes(term))
+      if (term)
+        files.sort(
+          (a, b) =>
+            Number(nameOf(b).toLowerCase().startsWith(term)) -
+            Number(nameOf(a).toLowerCase().startsWith(term)),
+        )
+      results.innerHTML =
+        (chats.length
+          ? '<div class="menuhead">Чаты</div>' +
+            chats.map((c) => item('chat', c.title, 'MessageSquare', c.id)).join('')
+          : '') +
+        (files.length
+          ? '<div class="menuhead">Файлы</div>' +
+            files
+              .slice(0, 80)
+              .map(
+                (p) =>
+                  `<button type="button" class="menuitem" data-do="${onlyFiles ? 'add' : 'file'}" data-value="${esc(p)}">${formatPath(p)}${onlyFiles && attachments.includes(p) ? icon('Check', 15) : ''}</button>`,
+              )
+              .join('')
+          : '')
+    }
+    if (!results.children.length) results.innerHTML = '<div class="empty-note">Ничего не найдено</div>'
+    results.querySelector('button')?.classList.add('picked')
+    results.scrollTop = 0
+  }
+  field.onkeydown = (e) => {
+    if (!['ArrowUp', 'ArrowDown'].includes(e.key)) return
+    e.preventDefault()
+    const rows = [...results.querySelectorAll('button')]
+    if (!rows.length) return
+    const active = results.querySelector('.picked')
+    const index = (rows.indexOf(active) + (e.key === 'ArrowUp' ? -1 : 1) + rows.length) % rows.length
+    active?.classList.remove('picked')
+    rows[index].classList.add('picked')
+    rows[index].scrollIntoView({ block: 'nearest' })
+  }
+  field.oninput = filter
+  filter()
+  field.focus()
+}
+function tags() {
+  renderSources()
+  $('#attachments').innerHTML = attachments
+    .map(
+      (p) =>
+        `<button data-do="remove" data-value="${esc(p)}" title="${esc(p)}" class="tag">${fileIcon(p)}<span class="truncate">${esc(nameOf(p))}</span>${icon('X', 13)}</button>`,
+    )
+    .join('')
+}
+function add(path) {
+  if (!attachments.includes(path)) {
+    if (attachments.length >= 10) throw Error('Можно добавить до 10 файлов')
+    attachments.push(path)
+  }
+  tags()
+  fit()
+  input.focus()
+}
+function fit() {
+  $('#composer').classList.toggle('hasText', !!input.value.trim() || !!busy)
+  $('#shortcuts').hidden = !!input.value || !!attachments.length
+  input.style.height = '0px'
+  input.style.height = input.scrollHeight + 'px'
+}
+function setPrompt(text) {
+  input.value = text
+  fit()
+  if (text || (!narrow() && !remote)) input.focus()
+  input.setSelectionRange(text.length, text.length)
+}
+const pendingPrompts = new Map()
+let chatRequest = 0
+function switchChat(next) {
+  const key = chat?.id || ''
+  if (input.value || attachments.length)
+    pendingPrompts.set(key, { text: input.value, files: attachments.slice() })
+  else pendingPrompts.delete(key)
+  chat = next
+  const draft = pendingPrompts.get(chat?.id || '')
+  attachments = draft?.files || []
+  showChat()
+  tags()
+  renderChats()
+  renderMessages()
+  setPrompt(draft?.text || '')
+  if (!drawer.hidden && !currentFile) changes()
+}
+function newChat() {
+  idle()
+  ++chatRequest
+  switchChat(null)
+}
+async function loadChat(id) {
+  idle()
+  if (!id) return newChat()
+  const req = ++chatRequest
+  const next = await api('chat', { id })
+  if (req === chatRequest && !busy && !switchingProject) switchChat(next)
+}
+function init(data) {
+  web.resetView()
+  autonomous = false
+  state.private = false
+  Object.assign(state, data)
+  team = remote || cloud(state.settings) ? 0 : state.settings.reviewers || 0
+  side.hidden = false
+  $('#connected').textContent = ''
+  setZoom(false)
+  if (remote) {
+    document.body.classList.add('paired-device')
+    document.body.classList.toggle('readonly', !data.edit)
+    $('#devices').innerHTML = icon('LogOut') + '<span id="connected"></span>'
+    $('#devices').title = 'Завершить сеанс'
+    $('#devices').dataset.do = 'logout'
+    $('#model').disabled = true
+    $('#project').disabled = true
+    $('#project').dataset.do = 'noop'
+  }
+  ++readID
+  unmount()
+  tabs = []
+  resetBuffers()
+  drawer.replaceChildren()
+  folders.clear()
+  currentFile = null
+  drawer.hidden = true
+  $('#terminal').hidden = true
+  $('#termLog').textContent = ''
+  $('#command').value = ''
+  cmdHistory = []
+  cmdIndex = 0
+  $('#termButton').classList.remove('active')
+  $('#changeButton').classList.remove('active')
+  chat = null
+  input.value = ''
+  attachments = []
+  applyTheme()
+  renderFiles()
+  renderControls()
+  newChat()
+  navigation = []
+  historyIndex = -1
+  updateNav()
+  if (!compact()) side.classList.add('code-only')
+  panelLabel()
+  fit()
+  safe(refresh)(true)
+  safe(check)()
+}
+async function openFolder(path) {
+  idle()
+  if (state.private) throw Error('Сначала завершите временный сеанс через значок замка в чате.')
+  if (saving || switchingProject) return
+  if (dirtyFiles.size) {
+    const path = dirtyFiles.values().next().value
+    await openFile(path)
+    toast('Сохраните или отмените правки перед сменой проекта')
+    return
+  }
+  switchingProject = true
+  try {
+    init(await api('open', { path, deferFiles: true }))
+  } finally {
+    switchingProject = false
+  }
+}
+window.earaiFolder = safe(openFolder)
+function pick() {
+  if (remote) return
+  idle()
+  if (native) return native.postMessage('folder')
+  dialog(
+    'Открыть проект',
+    `<label for="path">Полный путь к папке</label><input id="path" autofocus value="${esc(state.root)}" required>${bottom('Открыть')}`,
+    async () => {
+      await openFolder($('#path').value)
+      modal.close()
+    },
+  )
+  $('#path').select()
+}
+
+let editor = null,
+  tabs = [],
+  readID = 0,
+  saving = false,
+  switchingProject = false,
+  wrap = compact()
+const positions = new Map()
+// Keep edited buffers in memory only, scoped to this project and device session.
+const drafts = new Map()
+const dirtyFiles = new Set()
+function markDirty(path, changed) {
+  if (dirtyFiles.has(path) === changed) return
+  if (changed) dirtyFiles.add(path)
+  else {
+    dirtyFiles.delete(path)
+    drafts.delete(path)
+  }
+  native?.postMessage(dirtyFiles.size ? 'dirty' : 'clean')
+  if (currentFile?.path === path) {
+    $('#tabs .current')?.classList.toggle('modified', changed)
+    renderSources()
+  }
+}
+function resetBuffers() {
+  ++chatRequest
+  pendingPrompts.clear()
+  positions.clear()
+  drafts.clear()
+  dirtyFiles.clear()
+  native?.postMessage('clean')
+}
+window.addEventListener('beforeunload', (event) => {
+  if (dirtyFiles.size && !native) {
+    event.preventDefault()
+    event.returnValue = true
+  }
+})
+function unmount() {
+  $('#fileInfo').replaceChildren()
+  if (!editor) return
+  const { path, content } = currentFile
+  positions.set(path, editor.position())
+  if (dirtyFiles.has(path)) drafts.set(path, { content, state: editor.snapshot() })
+  editor.close()
+  editor = null
+}
+function setZoom(expanded) {
+  side.classList.toggle('chat-only', expanded)
+  const b = $('#zoom')
+  b.title = expanded ? 'Вернуть редактор' : 'Развернуть чат'
+  b.innerHTML = icon(expanded ? 'Minimize2' : 'Maximize2', 16)
+  renderSources()
+  fit()
+}
+function mobilePane(code) {
+  if (code) setZoom(false)
+  side.classList.toggle('mobile-code', code)
+  if (narrow()) side.classList.add('collapsed')
+  panelLabel()
+}
+function panelLabel() {
+  const code = side.classList.contains('mobile-code')
+  const browser = side.dataset.surface === 'web'
+  const text = compact()
+    ? code
+      ? 'К чату'
+      : browser
+        ? 'К браузеру'
+        : 'К файлам'
+    : side.classList.contains('code-only')
+      ? 'Показать чат (⌘I)'
+      : 'Скрыть чат (⌘I)'
+  const toggle = $('#panelButton')
+  toggle.title = text
+  toggle.setAttribute('aria-label', text)
+  toggle.innerHTML = compact()
+    ? icon(code ? 'MessageSquare' : browser ? 'Globe' : 'CodeXml', 18) +
+      (code ? 'Чат' : browser ? 'Веб' : 'Код')
+    : icon('PanelRight')
+  toggle.classList.toggle('active', !compact() && !side.classList.contains('code-only'))
+  toggle.setAttribute('aria-expanded', String(compact() ? !code : !side.classList.contains('code-only')))
+}
+function showChat() {
+  side.classList.remove('code-only')
+  mobilePane(false)
+  renderSources()
+  fit()
+}
+function panel() {
+  if (compact()) {
+    if (side.classList.contains('mobile-code')) return showChat()
+    if (side.dataset.surface === 'web') {
+      mobilePane(true)
+      return
+    }
+    if (drawer.hidden && $('#terminal').hidden) {
+      const first = entryFile()
+      if (first) return openFile(first)
+      side.classList.remove('collapsed')
+      return
+    }
+    mobilePane(true)
+  } else {
+    setZoom(false)
+    side.classList.toggle('code-only')
+    panelLabel()
+    renderSources()
+    scrollEnd()
+  }
+  fit()
+}
+function hideDrawer() {
+  if (saving || switchingProject) return
+  ++readID
+  unmount()
+  currentFile = null
+  drawer.hidden = true
+  drawer.replaceChildren()
+  $('#changeButton').classList.remove('active')
+  showChat()
+  renderFiles()
+}
+function renderTabs() {
+  const strip = $('#tabs')
+  if (!strip) return
+  strip.innerHTML = tabs
+    .map((path) => {
+      const active = currentFile?.path === path
+      const label = tabs.some((p) => p !== path && nameOf(p) === nameOf(path)) ? path : nameOf(path)
+      return `<div class="fileTab ${active ? 'current' : ''} ${dirtyFiles.has(path) ? 'modified' : ''}"><button data-do="tab" data-value="${esc(path)}" aria-pressed="${active}" title="${esc(path)}">${fileIcon(path)}<span class="truncate">${esc(label)}</span></button>${btn('closeTab', 'X', 'Закрыть ' + nameOf(path), path)}</div>`
+    })
+    .join('')
+  if (!currentFile)
+    strip.insertAdjacentHTML(
+      'beforeend',
+      `<div class="fileTab current changesTab">${btn('hideDrawer', 'GitCompare', 'Вернуться к коду', '', 'Изменения')}${btn('hideDrawer', 'X', 'Закрыть изменения')}</div>`,
+    )
+  const active = strip.querySelector('.current')
+  if (active) active.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+}
+async function closeTab(path) {
+  const index = tabs.indexOf(path)
+  if (index < 0 || saving || switchingProject) return
+  if (dirtyFiles.has(path)) {
+    if (currentFile?.path !== path) await openFile(path)
+    if (currentFile?.path !== path) return
+    dialog(
+      'Сохранить изменения?',
+      `<p>${esc(path)}</p>
+      <div class="line bottom">
+      <button type="button" class="danger" id="discardTab">Не сохранять</button>
+      <button type="button" data-do="close" class="secondary">Отмена</button>
+      <button class="solid" type="submit">Сохранить</button></div>`,
+      async () => {
+        await saveFile()
+        modal.close()
+        if (!dirtyFiles.has(path)) await closeTab(path)
+      },
+    )
+    $('#discardTab').onclick = safe(async () => {
+      modal.close()
+      markDirty(path, false)
+      showFile(false)
+      await closeTab(path)
+    })
+    return
+  }
+  if (currentFile?.path !== path) {
+    tabs.splice(index, 1)
+    positions.delete(path)
+    renderTabs()
+    renderSources()
+    return
+  }
+  const next = tabs[index + 1] || tabs[index - 1]
+  if (next) await openFile(next)
+  else hideDrawer()
+  if (currentFile?.path === path) return
+  tabs = tabs.filter((p) => p !== path)
+  positions.delete(path)
+  renderTabs()
+  renderSources()
+}
+function reveal(path) {
+  let folder = ''
+  for (const part of path.split('/').slice(0, -1)) {
+    folder += (folder ? '/' : '') + part
+    folders.add(folder)
+  }
+}
+function showFile(edit = false, draft = null) {
+  ++readID
+  unmount()
+  const { path, content } = currentFile
+  const crumb = path.split('/').map(esc).join(icon('ChevronRight', 11))
+  $('#changeButton').classList.remove('active')
+  drawer.hidden = false
+  drawer.innerHTML = `<div class="tabBar"><div id="tabs"></div>
+    ${btn('search', 'Plus', 'Быстрый переход (⌘K)')}<div class="spacer"></div>
+    ${btn('findCode', 'Search', 'Найти в файле (⌘F)')}
+    ${btn('map', 'MapIcon', 'Миникарта')}
+    ${btn('wrap', 'WrapText', 'Перенос строк')}
+    ${edit ? btn('save', 'Save', 'Сохранить (⌘S)', '', 'Сохранить') + btn('cancelEdit', 'X', 'Отменить редактирование') : btn('edit', 'Pencil', 'Редактировать')}
+    </div>
+    <div class="trail">
+      <div class="path" title="${esc(path)}"><button data-do="search" title="Быстрый переход (⌘K)">${crumb}</button><button data-do="symbols" title="Структура файла (⌘⇧O)" id="pathSymbol"></button></div>
+      <div class="spacer"></div>
+      ${btn('quote', 'TextSelect', 'Добавить выделение в запрос (⌘L)', '', 'В чат')}
+      ${btn('add', 'Paperclip', 'Прикрепить файл', path)}
+    </div>
+    <div id="codePane"><div id="sourceCode"></div>
+      <div id="mini" title="Перейти к строке" tabindex="0" role="navigation" aria-label="Миникарта файла"><canvas aria-hidden="true"></canvas><span></span></div>
+    </div>`
+  $('#fileInfo').innerHTML = `<button id="coordinates" data-do="line" title="Перейти к строке (⌃G)"></button>
+    <div class="spacer"></div><span class="encoding">UTF-8</span><span class="encoding">${content.includes('\r\n') ? 'CRLF' : 'LF'}</span>
+    <button data-do="symbols" title="Перейти к символу (⌘⇧O)">${fileIcon(path)}${languageFor(path)[1]}</button>`
+  drawer
+    .querySelector('[data-do=map]')
+    .setAttribute('aria-pressed', String(!side.classList.contains('no-map')))
+  renderTabs()
+  drawer.querySelector('[data-do=wrap]').classList.toggle('active', wrap)
+  const original = edit ? content.replace(/\r\n?/g, '\n') : ''
+  editor = mountEditor(
+    $('#sourceCode'),
+    currentFile,
+    edit,
+    wrap,
+    positions.get(path),
+    (s, changed) => {
+      const pos = s.selection.main
+      const line = s.doc.lineAt(pos.head)
+      $('#coordinates').textContent = `Стр. ${line.number}, столб. ${pos.head - line.from + 1}`
+      if (changed) markDirty(path, edit && s.doc.toString() !== original)
+      drawer.querySelector('[data-do=quote]').hidden = pos.empty
+      if (!changed && !side.classList.contains('code-only')) renderShortcuts()
+    },
+    draft,
+  )
+  drafts.delete(path)
+  reveal(path)
+  renderFiles()
+  $('#tree .selected')?.scrollIntoView({ block: 'nearest' })
+  fit()
+}
+let navigation = [],
+  historyIndex = -1
+function updateNav() {
+  $('#back').disabled = historyIndex <= 0
+  $('#forward').disabled = historyIndex >= navigation.length - 1
+}
+function visit(offset) {
+  const index = historyIndex + offset
+  if (navigation[index]) return openFile(navigation[index], false, index)
+}
+async function openFile(path, background = false, targetIndex = -1) {
+  if (saving || switchingProject) return
+  const id = ++readID
+  if (path === currentFile?.path && editor?.edit) {
+    if (!background) mobilePane(true)
+    return
+  }
+  const draft = drafts.get(path)
+  if (remote && draft) await api('access')
+  const { content } = draft || (await api('read', { path }))
+  if (id !== readID || saving || switchingProject) return
+  unmount()
+  currentFile = { path, content }
+  if (!tabs.includes(path)) tabs.push(path)
+  if (targetIndex >= 0) historyIndex = targetIndex
+  else if (navigation[historyIndex] !== path) {
+    navigation.splice(historyIndex + 1)
+    navigation.push(path)
+    if (navigation.length > 80) navigation.shift()
+    historyIndex = navigation.length - 1
+  }
+  updateNav()
+  if (!background) {
+    web.revealCode()
+    mobilePane(true)
+  }
+  showFile(!!draft, draft?.state)
+}
+async function saveFile() {
+  idle()
+  if (!editor?.edit || saving || switchingProject) return
+  const after = editor.text()
+  saving = true
+  try {
+    if (after !== currentFile.content) {
+      await api('save', { path: currentFile.path, before: currentFile.content, after })
+      currentFile.content = after
+    }
+    if (editor.text() === after) {
+      markDirty(currentFile.path, false)
+      showFile()
+    } else {
+      // Input that arrived while awaiting the write is still unsaved.
+      const pending = editor.snapshot()
+      markDirty(currentFile.path, true)
+      showFile(true, pending)
+    }
+    toast('Файл сохранён')
+  } finally {
+    saving = false
+  }
+}
+function quote() {
+  const { text, start, end } = editor.selected()
+  if (!text) return
+  const fence = '`'.repeat(
+    Math.max(3, 1 + (text.match(/`+/g) || []).reduce((a, s) => Math.max(a, s.length), 0)),
+  )
+  const block =
+    currentFile.path +
+    ' L' +
+    start +
+    (end === start ? '' : '–' + end) +
+    '\n' +
+    fence +
+    currentFile.path.split('.').pop().replace(/\W/g, '') +
+    '\n' +
+    text +
+    '\n' +
+    fence +
+    '\n'
+  if (input.value.length + block.length + 1 > input.maxLength) throw Error('Выберите фрагмент поменьше')
+  showChat()
+  setPrompt(input.value + (input.value ? '\n' : '') + block)
+}
+function changes(foreground = false) {
+  if (saving || switchingProject) return
+  ++readID
+  unmount()
+  currentFile = null
+  if (foreground) {
+    web.revealCode()
+    mobilePane(true)
+  }
+  drawer.hidden = false
+  $('#changeButton').classList.add('active')
+  const edits = chat?.turns.flatMap((t) => t.steps.filter((s) => s.diff)) || []
+  drawer.innerHTML = `<div class="tabBar"><div id="tabs"></div>${btn('search', 'Plus', 'Быстрый переход (⌘K)')}</div>
+    <div class="changes scroll">${edits.length ? [...edits].reverse().map(stepCard).join('') : '<div class="empty-note">В этом чате пока нет правок.</div>'}</div>`
+  renderTabs()
+  renderFiles()
+  fit()
+}
+
+async function updateChanged() {
+  if (!(await refresh()) || drawer.hidden) return
+  if (!currentFile) changes()
+  else if (!editor?.edit) {
+    if (state.files.includes(currentFile.path)) await openFile(currentFile.path, true)
+    else {
+      tabs = tabs.filter((p) => p !== currentFile.path)
+      hideDrawer()
+    }
+  }
+}
+async function undo(step) {
+  idle()
+  chat = await api('undo', { id: chat.id, step })
+  renderMessages()
+  await updateChanged()
+  toast('Правка отменена')
+}
+function showTerminal() {
+  if (remote) return
+  const term = $('#terminal')
+  term.hidden = !term.hidden
+  $('#termButton').classList.toggle('active', !term.hidden)
+  if (term.hidden && drawer.hidden) showChat()
+  if (!term.hidden) {
+    web.revealCode()
+    mobilePane(true)
+    $('#command').focus()
+    $('#termLog').scrollTop = $('#termLog').scrollHeight
+  }
+  fit()
+  scrollEnd()
+}
+async function command() {
+  if (busy === 'terminal') {
+    await api('stop')
+    return
+  }
+  idle()
+  const field = $('#command'),
+    log = $('#termLog'),
+    line = field.value
+  if (!line.trim()) return
+  cmdHistory.push(line)
+  cmdIndex = cmdHistory.length
+  field.value = ''
+  log.textContent += '❯ ' + line + '\n'
+  log.scrollTop = log.scrollHeight
+  busy = 'terminal'
+  renderControls()
+  $('#termForm button').innerHTML = icon('Square', 16)
+  try {
+    const { output } = await api('terminal', { command: line })
+    log.textContent += output + '\n'
+  } catch (e) {
+    log.textContent += e.message + '\n'
+  } finally {
+    log.scrollTop = log.scrollHeight
+    busy = false
+    renderControls()
+    $('#termForm button').innerHTML = icon('CornerDownLeft')
+  }
+  await updateChanged()
+}
+function scrollEnd() {
+  messages.scrollTop = messages.scrollHeight
+}
+function isAtEnd() {
+  return messages.scrollHeight - messages.scrollTop - messages.clientHeight < 110
+}
+function proof(t) {
+  const lastWrite = t.steps.findLastIndex((s) => s.diff && s.state === 'ok')
+  const preview = t.steps[lastWrite]?.lab?.after
+  const lastCheck = t.steps.slice(lastWrite + 1).findLast((s) => s.evidence) || preview
+  const count = lastCheck?.evidence.passed
+  const rows = []
+  if (t.memory) rows.push('Записей из памяти · ' + t.memory)
+  if (lastWrite >= 0 || lastCheck)
+    rows.push(
+      !lastCheck
+        ? 'После правки проверок нет'
+        : lastCheck === preview
+          ? 'Проверено на копии · ' + (count || 'exit 0')
+          : lastCheck.evidence.exit !== 0
+            ? 'Ошибка команды · ' + lastCheck.evidence.exit
+            : count
+              ? 'Пройдено по отчёту тестов · ' + count
+              : 'Команда выполнена · количество тестов неизвестно',
+    )
+  return rows.length ? `<div class="proof">${icon('ListChecks', 15)}${esc(rows.join(' · '))}</div>` : ''
+}
+function renderMessages() {
+  meter()
+  const empty = !chat?.turns.length
+  $('#conversation').classList.toggle('empty', empty)
+  messages.innerHTML = ''
+  if (empty) {
+    fit()
+    return
+  }
+  chat.turns.forEach((t, i) => {
+    const node = document.createElement('article')
+    node.className = 'turn'
+    node.innerHTML = `<div class="user"><div>${esc(t.prompt)}</div>${t.files.length ? `<div class="tags">${t.files.map((f) => `<button class="tag" data-do="file" data-value="${esc(f)}">${fileIcon(f)}<span class="truncate">${esc(nameOf(f))}</span></button>`).join('')}</div>` : ''}</div>
+      <div class="byline line"><span class="mark"></span>EARAI<button data-do="responseInfo" data-value="${i}" title="Сведения о модели"><span class="truncate">${esc(modelName(t.reported_model || t.model))}</span>${icon('ChevronDown', 12)}</button></div>
+      <div class="steps">${t.steps.map(stepCard).join('')}</div>${proof(t)}
+      <div class="prose"></div><div class="progress"></div>
+      ${t.error ? `<div class="notice">${esc(message(t.error))}${btn('retry', 'RotateCcw', 'Вернуть запрос в поле ввода', i, 'Повторить')}</div>` : ''}
+      ${t.elapsed ? `<div class="turnActions line">${t.answer ? btn('copy', 'Copy', 'Скопировать ответ', i) : ''}${t.error ? '' : btn('retry', 'RotateCcw', 'Вернуть запрос в поле ввода', i)}<small>${(t.elapsed / 1000).toFixed(1)} с</small></div>` : ''}`
+    prose(
+      node.querySelector('.prose'),
+      t.steps.some((s) => s.state === 'declined') ? message(t.answer) : t.answer,
+    )
+    messages.appendChild(node)
+  })
+  fit()
+  scrollEnd()
+}
+const last = (sel) => messages.lastElementChild.querySelector(sel)
+function waiting(text) {
+  waitingSince = Date.now()
+  last('.progress').innerHTML =
+    `<div class="line waiting">${icon('LoaderCircle', 15, 'spin')}${esc(text)} <small id="waitTime"></small></div>`
+}
+setInterval(() => {
+  const sec = Math.floor((Date.now() - waitingSince) / 1000)
+  const clock = $('#waitTime')
+  if (clock && sec > 0) clock.textContent = sec + ' с'
+  if (driverBusy) $('#status').innerHTML = `<span class="point"></span> Загрузка · ${sec} с`
+}, 1000)
+async function send(confirmed = '') {
+  if (busy) {
+    await api('stop')
+    return
+  }
+  idle()
+  const prompt = input.value.trim()
+  if (!prompt) {
+    input.focus()
+    toast('Сначала опишите задачу')
+    return
+  }
+  if (attachments.some((path) => dirtyFiles.has(path))) {
+    toast('Во вложениях есть несохранённый файл. Сохраните его или вставьте выделенный код.')
+    return
+  }
+  // A slow model start must never send a draft the user changed in the meantime.
+  const requestChat = chat,
+    requestFiles = attachments.slice(),
+    root = state.root
+  const changed = () =>
+    chat !== requestChat ||
+    input.value.trim() !== prompt ||
+    state.root !== root ||
+    requestFiles.length !== attachments.length ||
+    requestFiles.some((p, i) => p !== attachments[i] || dirtyFiles.has(p))
+  if (!connection.online && !(await check())) {
+    if (changed()) return
+    if (remote) {
+      toast('Запустите модель на основном компьютере')
+      return
+    }
+    if (isQwen())
+      return driver('up', () =>
+        changed() ? toast('Запрос изменился. Проверьте его перед отправкой.') : send(),
+      )
+    settings()
+    $('#testResult').textContent = 'Сервер не отвечает. Запустите его или проверьте адрес.'
+    return
+  }
+  idle()
+  if (changed()) return
+  const target = state.settings.endpoint
+  if (cloud(state.settings) && confirmed !== target)
+    return confirmAction(
+      'Отправить в облако?',
+      provider(state.settings) +
+        ' · ' +
+        target +
+        ' · ' +
+        state.settings.model +
+        '\n' +
+        'Провайдер получит текущий запрос, контекст чата, вложения и результаты инструментов. Возможна плата за использование.',
+      'Отправить',
+      () => (changed() ? toast('Запрос изменился. Проверьте его перед отправкой.') : send(target)),
+    )
+  ++chatRequest
+  pendingPrompts.delete(chat?.id || '')
+  showChat()
+  busy = 'send'
+  renderControls()
+  closeMenu()
+  const t = {
+    prompt,
+    files: attachments,
+    model: state.settings.model,
+    mode: state.settings.mode,
+    steps: [],
+    answer: '',
+  }
+  if (!chat) chat = { id: '', title: 'Новый чат', turns: [] }
+  chat.turns.push(t)
+  attachments = []
+  tags()
+  setPrompt('')
+  renderMessages()
+  waiting('Отправляю запрос…')
+  let finished = false,
+    partial = '',
+    nextPaint = 0
+  try {
+    const res = await api(
+      'send',
+      {
+        id: chat.id,
+        prompt,
+        files: t.files,
+        mode: t.mode,
+        team: t.mode === 'chat' || remote || cloud(state.settings) ? 0 : team,
+        autonomous: autonomous && !remote && !cloud(state.settings) && t.mode === 'agent',
+        confirm_endpoint: confirmed,
+        browser: web.consume(t.mode),
+      },
+      true,
+    )
+    const reader = res.body.getReader(),
+      decoder = new TextDecoder()
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      partial += decoder.decode(value, { stream: true })
+      const lines = partial.split('\n')
+      partial = lines.pop()
+      for (const line of lines) {
+        if (!line.trim()) continue
+        const e = JSON.parse(line),
+          stick = isAtEnd()
+        switch (e.event) {
+          case 'begin':
+            chat.id = e.id
+            chat.title = e.title
+            state.chats = [
+              { id: e.id, title: e.title, updated: Date.now() },
+              ...state.chats.filter((c) => c.id !== e.id),
+            ]
+            renderChats()
+            break
+          case 'usage':
+            t.usage = e.usage
+            if (e.calls) {
+              t.calls = e.calls
+              t.totals = e.totals
+            }
+            meter()
+            break
+          case 'retry':
+            t.answer = ''
+            last('.prose').replaceChildren()
+            waiting('Уточняю формат действия…')
+            break
+          case 'thinking':
+            waiting('Модель думает…')
+            break
+          case 'text':
+            last('.progress').innerHTML = ''
+            t.answer += e.delta
+            if (performance.now() > nextPaint) {
+              prose(last('.prose'), t.answer)
+              nextPaint = performance.now() + 55
+            }
+            break
+          case 'review':
+            if (e.step.kind === 'browser') web.review(e.ticket)
+            if (side.classList.contains('code-only')) showChat()
+            last('.prose').innerHTML = ''
+            last('.progress').innerHTML = reviewCard(e.step, remote)
+            scrollEnd()
+            break
+          case 'checking':
+            waiting('Проверяю правку в лаборатории…')
+            break
+          case 'executing':
+            web.clearReview()
+            waiting(
+              e.step.kind === 'browser'
+                ? 'Работаю со страницей…'
+                : e.step.kind === 'run'
+                  ? 'Выполняю команду…'
+                  : 'Сохраняю файл…',
+            )
+            break
+          case 'step':
+            if (e.step.kind === 'browser') web.refresh()
+            t.steps.push(e.step)
+            t.answer = ''
+            last('.prose').innerHTML = ''
+            last('.progress').innerHTML = ''
+            last('.steps').insertAdjacentHTML('beforeend', stepCard(e.step))
+            if (e.step.diff || e.step.kind === 'run') safe(updateChanged)()
+            break
+          case 'error':
+            throw Error(e.message)
+          case 'end':
+            chat = e.chat
+            finished = true
+            break
+        }
+        if (stick) scrollEnd()
+      }
+    }
+    if (!finished) throw Error('Соединение прервано')
+  } catch (e) {
+    t.error = e.message
+  } finally {
+    web.clearReview()
+    busy = false
+    renderControls()
+    renderMessages()
+    renderChats()
+    safe(check)()
+    if (!drawer.hidden && !currentFile) changes()
+  }
+}
+function nextChatMenu(anchor, id) {
+  const c = state.chats.find((c) => c.id === id)
+  if (!c || remote) return openSearch()
+  menu(
+    anchor,
+    item('rename', 'Переименовать', 'Pencil', id) + item('delete', 'Удалить чат', 'Trash2', id),
+    'chatAction:' + id,
+    'narrow',
+  )
+}
+async function chatAction(op, id) {
+  idle()
+  const c = state.chats.find((c) => c.id === id)
+  if (op === 'rename') {
+    dialog(
+      'Название чата',
+      `<input id="name" value="${esc(c.title)}" maxlength="90" required>${bottom('Сохранить')}`,
+      async () => {
+        const updated = await api('rename', { id, title: $('#name').value })
+        c.title = updated.title
+        if (chat?.id === id) chat = updated
+        renderChats()
+        modal.close()
+      },
+    )
+    $('#name').select()
+  } else
+    confirmAction(
+      'Удалить чат?',
+      `История «${c.title}» и возможность отменить правки будут удалены. Файлы проекта останутся на месте.`,
+      'Удалить',
+      async () => {
+        await api('delete', { id })
+        state.chats = state.chats.filter((x) => x.id !== id)
+        if (chat?.id === id) newChat()
+        else renderChats()
+        pendingPrompts.delete(id)
+      },
+      true,
+    )
+}
+
+async function copy(text) {
+  try {
+    await navigator.clipboard.writeText(text)
+  } catch {
+    const area = document.createElement('textarea')
+    document.body.append(area)
+    area.value = text
+    area.select()
+    const ok = document.execCommand('copy')
+    area.remove()
+    if (!ok) throw Error('Скопируйте текст вручную')
+  }
+  toast('Скопировано')
+}
+async function act(el) {
+  const op = el.dataset.do,
+    v = el.dataset.value ?? ''
+  if (['chat', 'add', 'file', 'close', 'up', 'settings'].includes(op)) modal.close()
+  if (popup.contains(el)) closeMenu()
+  switch (op) {
+    case 'doctor':
+      if (!remote) return doctor({ state, api, dialog, modal, online: connection.online })
+      return
+    case 'autonomy': {
+      if (remote || cloud(state.settings) || state.settings.mode !== 'agent') return
+      if (autonomous) {
+        autonomous = false
+        renderControls()
+        if (busy) await api('stop')
+        return
+      }
+      idle()
+      return confirmAction(
+        'Включить автономный режим?',
+        nameOf(state.root) +
+          ' · ' +
+          'Агент сможет изменять файлы проекта и выполнять разрешённые команды в изолированной среде без отдельных запросов. Проверки проекта сохраняются. Если вы подключите веб, автоматические действия доступны на открытой локальной странице. Только для доверенных проектов. До смены проекта, модели или перезапуска.',
+        'Включить',
+        () => {
+          autonomous = true
+          renderControls()
+          input.focus()
+        },
+      )
+    }
+    case 'private': {
+      if (remote) return
+      idle()
+      if (input.value.trim() || attachments.length || pendingPrompts.size)
+        throw Error('Сначала отправьте или очистите черновики сообщений.')
+      const current = !!state.private
+      return confirmAction(
+        current ? 'Завершить временный сеанс?' : 'Временный чат',
+        current
+          ? 'Временные чаты и история их откатов будут удалены. Изменения файлов останутся.'
+          : 'История и откаты хранятся в памяти до выхода. Прошлые чаты не используются. Файлы проекта и передача данных провайдеру работают как обычно.',
+        current ? 'Завершить' : 'Начать',
+        async () => {
+          const result = await api('private', { enable: !current })
+          autonomous = false
+          state.private = result.active
+          state.chats = result.chats
+          chat = null
+          renderControls()
+          newChat()
+          showChat()
+        },
+        current,
+      )
+    }
+    case 'lab': {
+      if (remote) return
+      const id = v || $('.labCompare')?.dataset.value || ''
+      if (!id) idle()
+      return openLab({ id, state, api, dialog, safe, saveSettings, modal })
+    }
+    case 'guide':
+      if (!remote) guide({ dialog, state })
+      return
+    case 'reviewers':
+    case 'recall':
+    case 'integrations':
+      if (modal.open) modal.close()
+      return settings({ reviewers: 2, recall: 3, integrations: 5 }[op])
+    case 'devices':
+      return devices({ api, dialog, state, safe })
+    case 'logout':
+      return confirmAction(
+        'Завершить сеанс?',
+        'Для повторного подключения потребуется новый код.',
+        'Выйти',
+        async () => {
+          await api('logout')
+          locked()
+        },
+      )
+    case 'close':
+      return
+    case 'back':
+      return visit(-1)
+    case 'forward':
+      return visit(1)
+    case 'foldAll':
+      folders.clear()
+      renderFiles()
+      return
+    case 'symbols':
+      if (editor) return openSearch(false, true)
+      return
+    case 'map':
+      el.setAttribute('aria-pressed', String(!side.classList.toggle('no-map')))
+      return
+    case 'outline':
+      el.setAttribute('aria-expanded', String(!$('#outline').classList.toggle('folded')))
+      return
+    case 'jump':
+      modal.close()
+      mobilePane(true)
+      web.revealCode()
+      editor?.navigation.go(+v)
+      return
+    case 'line': {
+      if (!editor) return
+      const total = editor.navigation.lines()
+      return dialog(
+        'Перейти к строке',
+        `<input id="lineNo" type="number" autofocus min="1" max="${total}" required placeholder="1 – ${total}">${bottom('Перейти')}`,
+        () => {
+          const number = +$('#lineNo').value
+          modal.close()
+          mobilePane(true)
+          web.revealCode()
+          editor?.navigation.go(number)
+        },
+      )
+    }
+    case 'sidebar':
+      side.classList.toggle('collapsed')
+      fit()
+      return
+    case 'zoom':
+      setZoom(!side.classList.contains('chat-only'))
+      return
+    case 'panel':
+      return panel()
+    case 'focus':
+      showChat()
+      input.focus()
+      return
+    case 'history':
+      return menu(
+        el,
+        state.chats
+          .map((c) => item('chat', c.title, 'MessageSquare', c.id, '', chat?.id === c.id))
+          .join('') || '<div class="empty-note">Пока нет сохранённых чатов</div>',
+        'history',
+      )
+    case 'findCode':
+      return editor?.search()
+    case 'quote':
+      return quote()
+    case 'wrap':
+      manualWrap = true
+      wrap = !wrap
+      editor.wrap(wrap)
+      el.classList.toggle('active', wrap)
+      return
+    case 'tab':
+      if (v !== currentFile?.path) return openFile(v)
+      return
+    case 'closeTab':
+      return closeTab(v)
+    case 'new':
+      return newChat()
+    case 'chat':
+      return loadChat(v)
+    case 'chatMenu':
+      if (!v && (remote || !chat?.id)) return act($('[data-do=history]'))
+      return nextChatMenu(el, v || chat?.id)
+    case 'rename':
+    case 'delete':
+      return chatAction(op, v)
+    case 'search':
+      return openSearch()
+    case 'task':
+      return prepareTask(+v)
+    case 'attach':
+      return openSearch(true)
+    case 'project':
+      return menu(
+        el,
+        item('pick', 'Открыть папку…', 'FolderOpen') +
+          '<hr><div class="menuhead">Недавние проекты</div>' +
+          state.recent.map((p) => item('open', nameOf(p), 'Folder', p, p, p === state.root)).join(''),
+        'project',
+      )
+    case 'pick':
+      return pick()
+    case 'open':
+      return openFolder(v)
+    case 'refresh':
+      if (await refresh(drawer.hidden)) toast('Файлы обновлены')
+      return
+    case 'folder':
+      toggleFolder(v)
+      return
+    case 'file':
+      return openFile(v)
+    case 'add':
+      if (menuBefore === 'mention') removeMention()
+      if (compact()) showChat()
+      add(v)
+      if (narrow()) side.classList.add('collapsed')
+      return
+    case 'remove':
+      attachments = attachments.filter((x) => x !== v)
+      tags()
+      fit()
+      return
+    case 'edit':
+      if (switchingProject) return
+      idle()
+      return showFile(true)
+    case 'cancelEdit':
+      if (saving) return
+      if (editor.text() !== currentFile.content)
+        return confirmAction(
+          'Отменить правки?',
+          'Изменения в этом файле не сохранятся.',
+          'Отменить правки',
+          () => {
+            markDirty(currentFile.path, false)
+            showFile(false)
+          },
+          true,
+        )
+      return showFile(false)
+    case 'save':
+      return saveFile()
+    case 'hideDrawer':
+      return returnToTab()
+    case 'terminal':
+      return showTerminal()
+    case 'clearTerm':
+      $('#termLog').textContent = ''
+      return
+    case 'changes':
+      return !drawer.hidden && !currentFile ? returnToTab() : changes(true)
+    case 'settings':
+      return settings()
+    case 'theme':
+      return saveSettings({
+        theme: document.documentElement.classList.contains('dark') ? 'light' : 'dark',
+      })
+    case 'mode':
+      return menu(
+        el,
+        Object.entries(modes)
+          .filter(([k]) => !remote || state.edit || k !== 'agent')
+          .map(([k, [ic, l, d]]) => item('chooseMode', l, ic, k, d, k === state.settings.mode))
+          .join('') +
+          ($('#autonomy').hidden
+            ? ''
+            : '<hr>' + item('autonomy', $('#autonomy').title, 'Zap', '', '', autonomous)),
+        'mode',
+      )
+    case 'chooseMode':
+      await saveSettings({ mode: v })
+      input.focus()
+      return
+    case 'model':
+      return menu(
+        el,
+        `<div class="menuhead">Локальные модели</div>` +
+          [...new Set([state.settings.model, ...connection.models])]
+            .map((m) => item('chooseModel', modelName(m), 'Cpu', m, '', m === state.settings.model))
+            .join('') +
+          '<hr>' +
+          item('settings', 'Настроить подключение', 'SlidersHorizontal'),
+        'model',
+      )
+    case 'chooseModel':
+      await saveSettings({ model: v })
+      return check()
+    case 'responseInfo': {
+      const turn = chat.turns[v]
+      const info = `<div class="metrics modelInfo">
+        <b>Модель ответа</b>
+        <p>Выбрана в EARAI</p><code>${esc(turn.model)}</code>
+        <p>Идентификатор от сервера</p><code>${esc(turn.reported_model || 'Нет данных')}</code>
+        <p>Сервер может использовать псевдоним модели. Проверить загруженные веса по этому имени нельзя.</p>
+      </div>`
+      return menu(el, info, 'responseInfo')
+    }
+    case 'context':
+      return menu(el, usageDetails(), 'context')
+    case 'status':
+      if (remote) {
+        toast((await check()) ? 'Модель доступна' : 'Запустите модель на основном компьютере')
+        return
+      }
+      if (driverBusy) return
+      if (!connection.online && isQwen()) return driver('up')
+      return menu(
+        el,
+        `<div class="menuhead">${esc(state.settings.endpoint)}</div>` +
+          item('check', 'Проверить связь', 'RefreshCw') +
+          item('settings', 'Настройки модели', 'SlidersHorizontal') +
+          (isQwen() && connection.online ? item('down', 'Остановить Qwen4', 'Square') : ''),
+        'status',
+      )
+    case 'check':
+      toast((await check()) ? 'Сервер доступен' : 'Сервер не отвечает')
+      return
+    case 'down':
+      return confirmAction(
+        'Остановить Qwen4?',
+        'Другие клиенты этого локального сервера тоже потеряют соединение.',
+        'Остановить',
+        () => driver('down'),
+      )
+    case 'up':
+      return driver('up')
+    case 'send':
+      return send()
+    case 'approve':
+    case 'deny':
+    case 'revise':
+      $$('.review button').forEach((b) => (b.disabled = true))
+      try {
+        await api('review', { id: v, approve: op === 'approve', revise: op === 'revise' })
+      } catch (e) {
+        $$('.review button').forEach((b) => (b.disabled = false))
+        throw e
+      }
+      return
+    case 'undo':
+      return confirmAction(
+        'Отменить правку?',
+        'Вернётся содержимое файла до этой правки. Созданный файл будет удалён.',
+        'Отменить правку',
+        () => undo(v),
+      )
+    case 'retry':
+      idle()
+      {
+        const turn = chat.turns[v]
+        const restore = () => {
+          attachments = turn.files.slice()
+          tags()
+          setPrompt(turn.prompt)
+        }
+        if (input.value || attachments.length)
+          return confirmAction(
+            'Заменить черновик?',
+            'Текст и вложения в поле ввода заменятся предыдущим запросом.',
+            'Заменить',
+            restore,
+          )
+        return restore()
+      }
+    case 'copyCode':
+      return copy(el.closest('.codeblock').querySelector('code').textContent)
+    case 'copy':
+      return copy(chat.turns[v].answer)
+  }
+}
+function mention() {
+  return input.value.slice(0, input.selectionStart).match(/(?:^|\s)@([^\s@]*)$/)
+}
+function removeMention() {
+  const m = mention()
+  if (m) {
+    const i = input.selectionStart
+    input.setRangeText('', i - m[1].length - 1, i, 'end')
+    fit()
+  }
+}
+function typing() {
+  fit()
+  const m = mention()
+  if (m) {
+    const paths = state.files.filter((p) => p.toLowerCase().includes(m[1].toLowerCase())).slice(0, 6)
+    closeMenu()
+    menu(
+      input,
+      paths.map((p) => item('add', p, 'FileCode', p)).join('') ||
+        '<div class="empty-note">Нет подходящих файлов</div>',
+      'mention',
+      'wide',
+    )
+    $('#popup button')?.classList.add('active')
+  } else closeMenu()
+}
+let menuBefore = ''
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-do]')
+  menuBefore = menuKind
+  if (!popup.contains(e.target) && (!el || el.dataset.do !== menuKind)) closeMenu()
+  if (el && !el.disabled) safe(act)(el)
+  if (e.target === modal) {
+    const b = modal.getBoundingClientRect()
+    if (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom) modal.close()
+  }
+})
+document.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.defaultPrevented || side.hidden) return
+  const key =
+    (e.ctrlKey || e.metaKey) && /^Key[A-Z]$/.test(e.code)
+      ? e.code.slice(3).toLowerCase()
+      : e.key.toLowerCase()
+  if (!popup.hidden && key === 'escape') {
+    e.preventDefault()
+    closeMenu()
+    return
+  }
+  if (modal.open) return
+  if (!remote && (e.metaKey || e.ctrlKey) && key === '4') {
+    e.preventDefault()
+    $('#labButton').click()
+    return
+  }
+  if (!remote && (e.metaKey || e.ctrlKey) && ['1', '2', '3'].includes(key)) {
+    e.preventDefault()
+    web.mode(['code', 'canvas', 'web'][+key - 1])
+    return
+  }
+  const treeRow = e.target.closest('#tree .row')
+  if (
+    treeRow &&
+    e.target === treeRow &&
+    ['arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'home', 'end', ' '].includes(key)
+  ) {
+    e.preventDefault()
+    const rows = $$('#tree .row')
+    const index = rows.indexOf(treeRow)
+    const path = treeRow.dataset.value
+    const folder = treeRow.dataset.do === 'folder'
+    if (key === ' ') return treeRow.click()
+    if (
+      folder &&
+      ((key === 'arrowright' && !folders.has(path)) || (key === 'arrowleft' && folders.has(path)))
+    ) {
+      toggleFolder(path)
+      $('#tree .row[data-value="' + CSS.escape(path) + '"]')?.focus()
+      return
+    }
+    const parent = path.slice(0, path.lastIndexOf('/'))
+    const target =
+      key === 'home'
+        ? rows[0]
+        : key === 'end'
+          ? rows.at(-1)
+          : key === 'arrowleft'
+            ? rows.find((row) => row.dataset.value === parent && path.includes('/'))
+            : key === 'arrowright'
+              ? rows[index + 1]?.dataset.value.startsWith(path + '/') && rows[index + 1]
+              : rows[index + (key === 'arrowup' ? -1 : 1)]
+    if (target) target.focus()
+    return
+  }
+  if (
+    e.altKey &&
+    ['arrowleft', 'arrowright'].includes(key) &&
+    !e.target.closest('input,textarea,[contenteditable=true]')
+  ) {
+    e.preventDefault()
+    safe(visit)(key === 'arrowleft' ? -1 : 1)
+    return
+  }
+  if (e.ctrlKey && key === 'tab' && currentFile && tabs.length > 1) {
+    e.preventDefault()
+    const idx = tabs.indexOf(currentFile.path) + (e.shiftKey ? -1 : 1)
+    safe(openFile)(tabs[(idx + tabs.length) % tabs.length])
+    return
+  }
+  if (e.ctrlKey && key === 'g' && editor) {
+    e.preventDefault()
+    $('#coordinates').click()
+    return
+  }
+  if (e.metaKey || e.ctrlKey) {
+    const action = {
+      n: newChat,
+      k: () => openSearch(),
+      b: () => {
+        side.classList.toggle('collapsed')
+        fit()
+      },
+      j: showTerminal,
+      o: e.shiftKey && editor ? () => openSearch(false, true) : pick,
+      p: () => openSearch(),
+      f: () => editor?.search(),
+      ',': settings,
+      s: () => editor?.edit && saveFile(),
+      i: panel,
+      l: () => {
+        if (e.target !== input && editor?.selected().text) return quote()
+        showChat()
+        input.focus()
+      },
+    }[key]
+    if (action) {
+      e.preventDefault()
+      safe(action)()
+      return
+    }
+  }
+  if (key === 'escape') {
+    if (busy) safe(() => api('stop'))()
+    else if (narrow() && !side.classList.contains('collapsed')) side.classList.add('collapsed')
+    else if (side.classList.contains('chat-only')) setZoom(false)
+    else if (!$('#terminal').hidden) showTerminal()
+    else if (!drawer.hidden && !currentFile) safe(returnToTab)()
+    else if (!editor?.edit && compact()) showChat()
+    return
+  }
+  if (
+    e.target === input &&
+    menuKind === 'mention' &&
+    ['arrowup', 'arrowdown', 'enter', 'tab'].includes(key)
+  ) {
+    const list = $$('#popup button')
+    if (!list.length) return
+    e.preventDefault()
+    const ix = list.findIndex((b) => b.classList.contains('active'))
+    if (key === 'enter' || key === 'tab') return list[ix]?.click()
+    list[ix]?.classList.remove('active')
+    list[(ix + (key === 'arrowup' ? -1 : 1) + list.length) % list.length].classList.add('active')
+    return
+  }
+  if (
+    e.target === input &&
+    key === 'enter' &&
+    !e.shiftKey &&
+    (!matchMedia('(pointer: coarse)').matches || e.metaKey || e.ctrlKey)
+  ) {
+    e.preventDefault()
+    if (!busy && !driverBusy) safe(send)()
+  }
+  if (e.target.matches('[role=button]') && key === 'enter') e.target.click()
+  if (e.target.id === 'command' && ['arrowup', 'arrowdown'].includes(key)) {
+    e.preventDefault()
+    cmdIndex = Math.min(cmdHistory.length, Math.max(0, cmdIndex + (key === 'arrowup' ? -1 : 1)))
+    e.target.value = cmdHistory[cmdIndex] || ''
+  }
+})
+input.addEventListener('input', typing)
+$('#termForm').onsubmit = safeSubmit(command)
+document.addEventListener('earai:locked', () => {
+  ++chatRequest
+  pendingPrompts.clear()
+  state.session = undefined
+  state.root = ''
+  $('#popup').replaceChildren()
+  $('#modal').replaceChildren()
+  $('#toast').hidden = true
+  $('#toast').textContent = ''
+  $('#project span').textContent = ''
+  $('#project').title = ''
+  $('#crumb').textContent = ''
+
+  ++scanID
+  ++readID
+  navigation = []
+  $('#quickAttach').replaceChildren()
+  $('#shortcuts').replaceChildren()
+  web?.resetView()
+  unmount()
+  currentFile = chat = null
+  tabs = []
+  resetBuffers()
+  state.files = []
+  state.chats = []
+  attachments = []
+  input.value = ''
+  $('#sources').replaceChildren()
+  $('#attachments').replaceChildren()
+})
+const separator = $('#split')
+const room = $('#room')
+const setWidth = (w) => {
+  const width = Math.max(314, Math.min(w, $('#workspace').clientWidth - 332))
+  side.style.setProperty('--chat-size', width + 'px')
+  separator.setAttribute('aria-valuenow', String(Math.round(width)))
+  fit()
+}
+separator.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return
+  separator.setPointerCapture(e.pointerId)
+})
+separator.addEventListener('pointermove', (e) => {
+  if (separator.hasPointerCapture(e.pointerId)) setWidth(room.getBoundingClientRect().right - e.clientX)
+})
+separator.addEventListener('dblclick', () => {
+  side.style.removeProperty('--chat-size')
+  fit()
+})
+separator.addEventListener('keydown', (e) => {
+  if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return
+  e.preventDefault()
+  setWidth(room.clientWidth + (e.key === 'ArrowLeft' ? 24 : -24))
+})
+const rail = $('#resizeFiles')
+function resizeRail(val) {
+  const width = Math.min(Math.max(170, val), Math.min(410, innerWidth - 670))
+  side.style.setProperty('--rail-size', width + 'px')
+  rail.setAttribute('aria-valuenow', Math.round(width))
+  fit()
+}
+rail.onpointerdown = (e) => {
+  if (!e.button) rail.setPointerCapture(e.pointerId)
+}
+rail.onpointermove = (e) => {
+  if (rail.hasPointerCapture(e.pointerId)) resizeRail(e.clientX)
+}
+rail.ondblclick = () => {
+  side.style.removeProperty('--rail-size')
+  fit()
+}
+rail.onkeydown = (e) => {
+  if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return
+  e.preventDefault()
+  resizeRail($('#side').offsetWidth + (e.key === 'ArrowRight' ? 16 : -16))
+}
+let wasNarrow = narrow(),
+  wasCompact = compact(),
+  manualWrap = false
+function returnToTab() {
+  const path = navigation[historyIndex]
+  return tabs.length ? openFile(tabs.includes(path) ? path : tabs.at(-1)) : hideDrawer()
+}
+// Follow the space left for code after opening chat or resizing the file tree.
+// A manual wrap toggle overrides this for the rest of the session.
+new ResizeObserver(([entry]) => {
+  const width = entry.contentRect.width
+  if (!width) return
+  drawer.classList.toggle('slim', width <= 560)
+  const shouldWrap = width < 730
+  if (manualWrap || wrap === shouldWrap) return
+  wrap = shouldWrap
+  editor?.wrap(wrap)
+  drawer.querySelector('[data-do=wrap]')?.classList.toggle('active', wrap)
+}).observe($('#codeDeck'))
+window.addEventListener('resize', () => {
+  if (wasNarrow !== narrow()) {
+    wasNarrow = narrow()
+    side.classList.toggle('collapsed', wasNarrow)
+  }
+  if (compact() !== wasCompact) {
+    wasCompact = compact()
+    renderSources()
+    if (wasCompact) {
+      setZoom(false)
+      side.classList.remove('code-only')
+    }
+  }
+  panelLabel()
+  closeMenu()
+  fit()
+})
+matchMedia('(prefers-color-scheme:dark)').addEventListener('change', applyTheme)
+for (const el of $$('[data-icon]')) el.innerHTML = icon(el.dataset.icon)
+if (native) {
+  native.postMessage(document.documentElement.lang)
+  window.earaiCloseTab = () => {
+    if (modal.open) return modal.close()
+    if (side.classList.contains('chat-only')) return setZoom(false)
+    if (web.closeFocused()) return
+    if (currentFile) return void safe(closeTab)(currentFile.path)
+    if (!drawer.hidden) return void safe(returnToTab)()
+    native.postMessage('closeWindow')
+  }
+  document.body.classList.add('native')
+  document.addEventListener('mousedown', (e) => {
+    if (e.button === 0 && e.target.closest('header,.brandline') && !e.target.closest('button'))
+      native.postMessage('drag')
+  })
+}
+window.visualViewport?.addEventListener('resize', () => {
+  document.documentElement.style.setProperty('--vh', window.visualViewport.height + 'px')
+  document.body.classList.toggle('keyboard', window.visualViewport.height < innerHeight * 0.76)
+  fit()
+})
+let web
+function createWeb(hasBrowser) {
+  return studio({
+    api,
+    remote: remote && !hasBrowser,
+    copy,
+    compact,
+    fit,
+    showChat,
+    panel,
+    side,
+    mobilePane,
+    confirmAction,
+    getMode: () => state.settings.mode,
+    isBusy: () => !!busy || driverBusy,
+    insert: (text) => {
+      if (input.value.length + text.length + 1 > input.maxLength) throw Error('Сократите запрос')
+      if (compact()) showChat()
+      setPrompt(input.value + (input.value ? '\n' : '') + text + ' ')
+    },
+  })
+}
+safe(async () => {
+  if (remote) {
+    const session = await connect(api)
+    if (!session) return
+    state.session = session
+  }
+  if (!remote && !token) {
+    $('#pairScreen').hidden = false
+    $('#pairScreen').innerHTML =
+      '<div class="pairbox"><h2>Откройте EARAI на компьютере</h2><p>Для подключения телефона воспользуйтесь разделом «Устройства» в приложении.</p></div>'
+    return
+  }
+  const initial = await api('init', { deferFiles: true })
+  web = createWeb(initial.browser)
+  init(initial)
+  if (launchLab && !remote) $('#labButton').click()
+  else if (initial.welcome && !remote)
+    introduction({
+      state,
+      api,
+      dialog,
+      modal,
+      safe,
+      settings,
+      pick,
+      lab: async () => {
+        await act($('#labButton'))
+        $('#labSample')?.click()
+      },
+      save: saveSettings,
+    })
+  if (initial.recovered && !remote)
+    toast('Настройки восстановлены. Исходная копия сохранена в папке профиля.')
+  if (remote) watchAccess(api, state.session)
+  setInterval(() => {
+    if (!busy && !driverBusy && !document.hidden && !side.hidden)
+      safe(async () => {
+        if (!cloud(state.settings)) await check()
+        if (!remote) {
+          const net = await api('devices')
+          $('#connected').textContent = net.devices?.length || (net.url ? '•' : '')
+        }
+      })()
+  }, 22000)
+})()
