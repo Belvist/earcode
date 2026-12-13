@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>EARAI · 12A</title>
+<style>
+@font-face{font-family:Inter;src:url("assets/fonts/latin.woff2")}@font-face{font-family:Code;src:url("assets/fonts/mono-latin.woff2")}
+*{box-sizing:border-box}html,body{margin:0;background:#101010;overflow:hidden}
+#film{position:relative;width:1920px;height:1080px;overflow:hidden;background:#101010;color:#f7f7f3;font:500 90px/1 Inter,sans-serif;letter-spacing:-.075em;transform-origin:0 0}
+section,.plane,.grain,.screen,.cover{position:absolute;inset:0;overflow:hidden}
+#paper{background:radial-gradient(ellipse at 58% -15%,#515252,#272729 60%,#141415)}
+.grain{background:url("assets/grain.png");opacity:.028;pointer-events:none;z-index:12}
+#press{position:absolute;inset:0;perspective:2100px;transform-origin:72% 63%}
+#caption{position:absolute;left:230px;right:140px;top:106px;font-size:122px;font-weight:560;white-space:nowrap}
+#caption b{font-weight:560;color:#ff6755}
+.ticket{position:absolute;width:1450px;height:324px;left:235px;filter:drop-shadow(0px 30px 30px #0007);color:#141414;letter-spacing:-.05em}
+#north{top:287px}#south{top:648px}
+.face{position:absolute;inset:0;display:flex;background:linear-gradient(118deg,#fffef9,#ebeae5 64%,#f5f3ed 75%,#fffefa);border-radius:23px;mask:radial-gradient(circle at 68% 0,transparent 18px,#000 19px) top/100% 51% no-repeat,radial-gradient(circle at 68% 100%,transparent 18px,#000 19px) bottom/100% 50% no-repeat}
+.stamp{position:absolute;left:0;top:0;background:#161618;width:28px;height:100%}
+.trunk{position:relative;width:68%;border-right:3px dashed #aaa9a5;padding:37px 52px 32px 72px}
+.caption{display:flex;align-items:center;justify-content:space-between;font:500 23px/1 Code;letter-spacing:.04em}
+.route{display:flex;align-items:center;font-weight:660;font-size:128px;letter-spacing:-.077em;margin:15px 0 15px -6px;gap:29px}
+.route svg{width:96px;fill:currentColor}
+.footer{display:flex;gap:80px;font-size:34px;font-weight:640;letter-spacing:-.04em;line-height:1.14}
+.footer small{display:block;font:460 19px Code;letter-spacing:.04em;color:#676665;margin-bottom:4px}
+.stub{position:relative;width:32%;padding:37px 44px 27px}
+.seat{position:absolute;top:70px;left:29px;font-size:216px;letter-spacing:-.09em;font-weight:710;line-height:.99;white-space:nowrap}
+.barcode{position:absolute;top:98px;right:63px;width:128px;height:123px;background:repeating-linear-gradient(90deg,#151515 0px 4px,transparent 4px 6px,#151515 6px 9px,transparent 9px 14px,#151515 14px 15px,transparent 15px 18px,#151515 18px 26px,transparent 26px 28px,#151515 28px 31px,transparent 31px 38px,#151515 38px 40px,transparent 40px 41px)}
+#circle{position:absolute;width:550px;height:740px;top:244px;left:1173px;transform:rotate(3deg);pointer-events:none;overflow:visible}
+#swap{display:inline-block;transform-origin:50% 55%}
+#bug{background:#ff5945;color:#141414;z-index:2}
+#bug .plane{display:flex;justify-content:center;align-items:center;font:650 396px/1 Inter;letter-spacing:-.08em}
+#bug .small{font:500 66px Code;letter-spacing:-.05em;text-align:center;position:absolute;top:774px;width:100%}
+#desktop{background:#131313;z-index:3}
+#window{position:absolute;top:0;left:0;width:1260px;height:774px;overflow:hidden;outline:1px solid #7777;border-radius:14px;box-shadow:0 28px 70px #0005;transform-origin:0 0}
+#window img{position:absolute;inset:0;width:1260px;height:774px}
+#pointer{position:absolute;width:82px;height:88px;filter:drop-shadow(1px 4px 7px #0007);transform-origin:10% 10%}
+#note{position:absolute;top:82px;color:#121213;width:100%;font-size:92px;letter-spacing:-.067em;text-align:center}
+#out{position:absolute;inset:0;background:#101010;z-index:5}
+#brand{position:absolute;top:363px;left:631px;width:658px;height:178px;overflow:hidden}
+#brand img{width:658px;position:absolute;top:0}
+#byline,#link{position:absolute;top:614px;width:100%;text-align:center;font:480 64px/1 Inter;letter-spacing:-.055em}
+#link{top:799px;font:470 44px/1 Code;letter-spacing:-.036em;color:#bcbcbc}
+#fade{background:#f4f3ee;z-index:7;transform-origin:bottom}
+#jet{position:absolute;top:394px;left:625px;width:650px;z-index:8;fill:#131313}
+</style></head>
+<body><main id="film" data-composition-id="flight" data-width="1920" data-height="1080" data-fps="30" data-duration="24">
+<svg width="0" height="0" style="position:absolute"><defs><path id="air" d="M3 54h11l16 8 31-3-22-48 10-1 38 47 24-1c24 0 24 16 0 16l-24-1-38 47-10-1 22-48-31-3-16 8H3l10-10Z"/></defs></svg>
+<section id="paper" class="clip" data-start="0" data-duration="21" data-track-index="0">
+<div id="press"><div id="caption"><span>Two passengers.</span> <b>One seat.</b></div>
+<div id="north" class="ticket"><div class="face">
+<div class="trunk"><div class="caption">BOARDING PASS<span>FL 204 &nbsp; / &nbsp; 08:40</span></div>
+<div class="route">LHR<svg viewBox="0 0 128 128"><use href="#air"/></svg>HND</div>
+<div class="footer"><span><small>PASSENGER</small>Mira Lee</span><span><small>GATE</small>B08</span><span><small>BOARDING</small>08:10</span></div><div class="barcode"></div></div>
+<div class="stub"><div class="caption">SEAT<span>001</span></div><div class="seat">12A</div></div></div></div>
+<div id="south" class="ticket"><div class="face">
+<div class="trunk"><div class="caption">BOARDING PASS<span>FL 204 &nbsp; / &nbsp; 08:40</span></div>
+<div class="route">LHR<svg viewBox="0 0 128 128"><use href="#air"/></svg>HND</div>
+<div class="footer"><span><small>PASSENGER</small>Noah Kim</span><span><small>GATE</small>B08</span><span><small>BOARDING</small>08:10</span></div><div class="barcode" style="transform:scaleX(-1)"></div></div>
+<div class="stub"><div class="caption">SEAT<span>002</span></div><div class="seat">12<span id="swap">A</span></div></div></div></div>
+<svg id="circle" viewBox="0 0 550 740"><path d="M316 33 C50 -31 26 200 38 413 S 94 726 281 717 S 510 625 504 380 S 521 -7 235 29" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100" stroke="#ff4835" stroke-linecap="round" stroke-width="15" fill="none"/></svg></div></section>
+<section id="bug" class="clip" data-track-index="1" data-start="4.5" data-duration="1.5"><div class="plane">12A = 12A</div><div class="small">test_double_booking</div></section>
+<section id="desktop" class="clip" data-track-index="2" data-start="6" data-duration="10.5">
+<div id="note">Qwen edits. EARAI tests.</div>
+<div id="window">
+<img src="assets/request.png" alt="Local editor" id="request"><img src="assets/work.png" alt="Qwen" id="work"><img src="assets/failing.png" alt="Failure" id="failing"><img src="assets/patch.png" alt="Patch" id="patch"><img src="assets/passing.png" alt="Test report" id="passing"><img src="assets/lab.png" alt="Lab" id="lab"><img src="assets/fixed.png" alt="Result" id="fixed">
+</div>
+<svg id="pointer" viewBox="0 0 80 88"><path fill="#fff" stroke="#111" stroke-linejoin="round" stroke-width="4" d="M6 4v69l18-18 14 29 14-7-15-28h26Z"/></svg>
+</section>
+<section id="out" class="clip" data-track-index="4" data-start="21" data-duration="3">
+<div id="brand"><img src="assets/EARAI.png" alt="EARAI"></div>
+<div id="byline">A coding agent for your local model.</div><div id="link">github.com/Belvist/earcode</div>
+</section>
+<div class="cover" id="fade"></div><svg id="jet" viewBox="0 0 128 128"><use href="#air"/></svg>
+<div class="grain"></div>
+<audio id="music" data-start="0" data-duration="24" data-track-index="5" class="clip" src="assets/flight.wav" preload="none"></audio></main>
+<script src="assets/gsap.min.js"></script><script src="motion.js"></script></body></html>

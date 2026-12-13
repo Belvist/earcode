@@ -49,7 +49,7 @@ OpenAI, Gemini and OpenRouter profiles use their compatible Chat Completions end
 
 Preferences, chats, command outputs and undo data are stored unencrypted under `~/Library/Application Support/EARAI` by default. Protect that directory. Paired clients require an active host, a trusted local network and HTTPS. Check the certificate fingerprint, compare both pairing numbers and grant only the access required. Keep access off outside your own network.
 
-## Linux ARM64 preview
+## Linux ARM64 and x86-64 preview
 
 Extract the archive on a compatible GNU/Linux system with glibc. Keep `node_modules` next to the binary. Run `./earai --web /path/to/project` and open the private URL locally. For embedded browsing, install Node.js and Chrome or Chromium with sandbox support. Lab requires access to a local Docker engine. The Firefox test covers the web client and the no-Docker error path.
 

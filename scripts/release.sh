@@ -23,6 +23,8 @@ ditto -c -k --sequesterRsrc --keepParent "$app" "$stage/$binary"
 # Only reproducible sources and manuals. Never export profiles, caches, Git or recordings.
 COPYFILE_DISABLE=1 /usr/bin/zip -X -q -r "$stage/$source" Cargo.toml Cargo.lock build.rs package.json package-lock.json .gitignore \
     README.md README.en.md RELEASE.md LAB.md EARAI-Lab.command EARAI-Preview.command THIRD_PARTY.txt RUST_NOTICES.txt src ui native scripts tests \
+    promo/flight/{README,STORYLINES,SPEC,REVIEW}.md promo/flight/{index.html,capture.py,score.py,render.py,motion.js} \
+    promo/flight/assets/{request,work,patch,fixed,lab,failing,passing}.png \
     -x '*.DS_Store' '*/__pycache__/*' '*.pyc' '*.log' '*/.env*'
 for name in "$binary" "$source"; do unzip -tq "$stage/$name"; done
 ditto -x -k "$stage/$binary" "$stage/unpacked"

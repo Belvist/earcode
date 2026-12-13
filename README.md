@@ -8,9 +8,12 @@ A local-first coding workspace built in Rust. Connect a local model, review its 
 |---|---|
 | macOS 13.5+, Apple Silicon | [DMG](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.2/EARAI-0.3.0-rc.2-macOS-arm64-local.dmg) · [ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.2/EARAI-macOS-arm64-local.zip) |
 | GNU/Linux ARM64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.2/EARAI-0.3.0-rc.2-linux-arm64.tar.gz) · Extract and run `./earai --web /path/to/project` |
+| GNU/Linux x86-64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.2/EARAI-0.3.0-rc.2-linux-x86_64.tar.gz) · Extract and run `./earai --web /path/to/project` |
 | Phones, tablets and other computers | Pair a web browser with a running host over HTTPS on a trusted network. No standalone mobile client. |
 
 **Preview build.** The macOS application has an ad hoc signature. Gatekeeper may block it. You can build locally from source. Model weights and Docker are separate. Start with the built-in Playground. Choose **Lab → Try the discount example** with Docker, or select a running model in **Settings → Models**. Test on a disposable project before enabling autonomous edits. See [verification and limits](RELEASE.md).
+
+![EARAI in English with a real local Qwen edit and five passing tests](promo/flight/assets/fixed.png)
 
 [Лаборатория и тесты](LAB.md) · [English quick start](README.en.md) · [Готовность к выпуску](RELEASE.md)
 
@@ -163,9 +166,9 @@ Chromium работает на основном компьютере в отде
 - Лимиты составляют 5 000 путей в дереве, 512 КБ для отдельного текстового файла, до 10 вложений общим размером около 44 КБ, до 14 шагов на сообщение. История для модели ограничена последними репликами. Длинные результаты инструментов сокращаются.
 - Инструменты используют компактные JSON-инструкции. От выбранной модели зависит, насколько точно она соблюдает формат. Если модель ответила только текстом, убедитесь, что в истории видна карточка применённой правки.
 
-## Linux ARM64
+## Linux ARM64 и x86-64
 
-Для предварительного запуска распакуйте `EARAI-0.3.0-rc.2-linux-arm64.tar.gz` в отдельный каталог, сохраните `node_modules` рядом с бинарником и запустите `./earai --web /путь/к/проекту`. Откройте напечатанный адрес в браузере на этом компьютере. В нём есть ключ доступа. Нужна совместимая GNU/Linux с glibc. Для встроенного браузера дополнительно нужны системные Node.js и Chrome или Chromium с работающей песочницей. Для лаборатории нужны локальный Docker и доступ пользователя к нему.
+Для предварительного запуска распакуйте соответствующий архитектуре архив для Linux в отдельный каталог, сохраните `node_modules` рядом с бинарником и запустите `./earai --web /путь/к/проекту`. Откройте напечатанный адрес в браузере на этом компьютере. В нём есть ключ доступа. Нужна совместимая GNU/Linux с glibc. Для встроенного браузера дополнительно нужны системные Node.js и Chrome или Chromium с работающей песочницей. Для лаборатории нужны локальный Docker и доступ пользователя к нему.
 
 ## Разработка
 

@@ -10,7 +10,14 @@ __pycache__/
 
 /promo/*
 !/promo/flight/
-/promo/flight/assets/
+/promo/flight/assets/*
+!/promo/flight/assets/request.png
+!/promo/flight/assets/work.png
+!/promo/flight/assets/patch.png
+!/promo/flight/assets/fixed.png
+!/promo/flight/assets/lab.png
+!/promo/flight/assets/failing.png
+!/promo/flight/assets/passing.png
 /promo/flight/*.mp4
 .env
 .env.*
