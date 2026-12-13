@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory() as tmp,ThreadingHTTPServer(('127.0.0.1',0),Pa
     try:
         with sync_playwright() as pw:
             b=(pw.chromium if os.getenv("CHROMIUM") else pw.webkit).launch()
-            p=b.new_page(viewport={'width':1320,'height':810},has_touch=bool(os.getenv('CHROMIUM')))
+            p=b.new_page(viewport={'width':1320,'height':810},device_scale_factor=int(os.getenv("DPR","1")),has_touch=bool(os.getenv('CHROMIUM')))
             p.goto(app.stdout.readline().strip())
             p.fill('#launchUrl',f'http://127.0.0.1:{site.server_port}')
             p.press('#launchUrl','Enter')

@@ -21,7 +21,7 @@ mkdir -p target dist
 dest="dist/EARAI-$version-macOS-arm64.dmg"
 [[ ! -e "$dest" ]] || { echo "Already exists: $dest" >&2; exit 1; }
 stage=$(mktemp -d "$PWD/target/notary-XXXXXX")
-trap 'rm -rf "$stage"' EXIT
+trap 'if [[ -n "${stage:-}" && "$stage" == "$PWD"/target/* ]]; then rm -rf "$stage"; fi' EXIT
 mkdir "$stage/image"
 app="$stage/image/EARAI.app"
 ditto EARAI.app "$app"

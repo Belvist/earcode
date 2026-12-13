@@ -162,6 +162,12 @@ function applyTheme() {
 async function saveSettings(change, credentials = {}) {
   idle()
   if (remote) {
+    // Theme is a device-local UI pref; mode is session state sent with each message.
+    if (change.theme) {
+      try {
+        localStorage.setItem('earai-theme', change.theme)
+      } catch {}
+    }
     Object.assign(state.settings, change)
     applyTheme()
     renderControls()
@@ -230,6 +236,7 @@ function renderControls() {
   automation.setAttribute('aria-label', automation.title)
   $('#temporary').setAttribute('aria-pressed', String(!!state.private))
   $('#temporary').title = state.private ? 'Завершить временный сеанс' : 'Временный чат'
+  $('#temporary').setAttribute('aria-label', $('#temporary').title)
   $('#privateNote').hidden = !state.private
   $('#taskTools [data-do=recall]').disabled = !!state.private
   $('#teamCount').textContent = String(team + 1)
@@ -547,7 +554,7 @@ function openSearch(onlyFiles = false, outline = false) {
   const placeholder = outline ? currentFile?.path : onlyFiles ? 'Имя файла' : 'Файлы и чаты проекта'
   dialog(
     title,
-    `<div class="queryBar">${icon(outline ? 'ListTree' : 'Search', 18)}<input id="query" autofocus autocomplete="off" placeholder="${esc(placeholder)}"><button type="button" data-do="close" title="Закрыть (Esc)"><kbd>esc</kbd>${icon('X', 16)}</button></div>
+    `<div class="queryBar">${icon(outline ? 'ListTree' : 'Search', 18)}<input id="query" autofocus autocomplete="off" aria-label="${esc(title)}" placeholder="${esc(placeholder)}"><button type="button" data-do="close" title="Закрыть (Esc)"><kbd>esc</kbd>${icon('X', 16)}</button></div>
     <div id="results" class="scroll"></div>`,
     () => $('#results .picked')?.click(),
   )
@@ -670,6 +677,13 @@ function init(data) {
   autonomous = false
   state.private = false
   Object.assign(state, data)
+  if (remote && state.settings) {
+    let theme
+    try {
+      theme = localStorage.getItem('earai-theme')
+    } catch {}
+    if (['light', 'dark', 'system'].includes(theme)) state.settings.theme = theme
+  }
   team = remote || cloud(state.settings) ? 0 : state.settings.reviewers || 0
   side.hidden = false
   $('#connected').textContent = ''
@@ -798,6 +812,7 @@ function setZoom(expanded) {
   side.classList.toggle('chat-only', expanded)
   const b = $('#zoom')
   b.title = expanded ? 'Вернуть редактор' : 'Развернуть чат'
+  b.setAttribute('aria-label', b.title)
   b.innerHTML = icon(expanded ? 'Minimize2' : 'Maximize2', 16)
   renderSources()
   fit()
@@ -1435,7 +1450,7 @@ async function chatAction(op, id) {
   if (op === 'rename') {
     dialog(
       'Название чата',
-      `<input id="name" value="${esc(c.title)}" maxlength="90" required>${bottom('Сохранить')}`,
+      `<input id="name" value="${esc(c.title)}" maxlength="90" required aria-label="Название чата">${bottom('Сохранить')}`,
       async () => {
         const updated = await api('rename', { id, title: $('#name').value })
         c.title = updated.title
@@ -1482,7 +1497,7 @@ async function act(el) {
   if (popup.contains(el)) closeMenu()
   switch (op) {
     case 'doctor':
-      if (!remote) return doctor({ state, api, dialog, modal, online: connection.online })
+      if (!remote) return doctor({ state, api, dialog, modal, online: connection.online, check })
       return
     case 'autonomy': {
       if (remote || cloud(state.settings) || state.settings.mode !== 'agent') return
@@ -1533,7 +1548,7 @@ async function act(el) {
     }
     case 'lab': {
       if (remote) return
-      const id = v || $('.labCompare')?.dataset.value || ''
+      const id = v || ''
       if (!id) idle()
       return openLab({ id, state, api, dialog, safe, saveSettings, modal })
     }
@@ -1587,7 +1602,7 @@ async function act(el) {
       const total = editor.navigation.lines()
       return dialog(
         'Перейти к строке',
-        `<input id="lineNo" type="number" autofocus min="1" max="${total}" required placeholder="1 – ${total}">${bottom('Перейти')}`,
+        `<input id="lineNo" type="number" autofocus min="1" max="${total}" required aria-label="Перейти к строке" placeholder="1 – ${total}">${bottom('Перейти')}`,
         () => {
           const number = +$('#lineNo').value
           modal.close()
@@ -2159,6 +2174,7 @@ function createWeb(hasBrowser) {
     mobilePane,
     confirmAction,
     getMode: () => state.settings.mode,
+    getAuto: () => autonomous,
     isBusy: () => !!busy || driverBusy,
     insert: (text) => {
       if (input.value.length + text.length + 1 > input.maxLength) throw Error('Сократите запрос')
@@ -2194,7 +2210,9 @@ safe(async () => {
       pick,
       lab: async () => {
         await act($('#labButton'))
-        $('#labSample')?.click()
+        const sample = $('#labSample')
+        if (sample?.dataset.ready) sample.click()
+        else toast('Лаборатория ещё не готова')
       },
       save: saveSettings,
     })

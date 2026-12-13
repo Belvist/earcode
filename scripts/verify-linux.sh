@@ -6,7 +6,7 @@ archive=${1:?Specify a local archive from scripts/package-linux.sh}
 image=earai-local-gecko:rc2
 docker build -t "$image" - <scripts/gecko.Dockerfile
 payload=$(mktemp -d "$PWD/target/firefox-XXXXXX")
-trap 'rm -rf "$payload"' EXIT
+trap 'if [[ -n "${payload:-}" && "$payload" == "$PWD"/target/* ]]; then rm -rf "$payload"; fi' EXIT
 tar -xzf "$archive" -C "$payload"
 cp -R tests src ui native scripts Cargo.toml Cargo.lock package.json package-lock.json build.rs "$payload/"
 chmod 755 "$payload"

@@ -96,8 +96,30 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),F
                 p.screenshot(path='.preview/autonomy.png')
                 api('browser',action='new',url=origin+'/demo')
                 args={'autonomous':True,'root':str(project.resolve())}
-                t=api('send',prompt='Try the local button',browser=True,**args)
-                assert len(t['steps'])==2 and all(s['automatic'] for s in t['steps']), t['steps']
+                # Autonomous mode auto-approves only read-only browser actions;
+                # the click waits for an explicit owner approval.
+                import urllib.request
+                body=json.dumps({'prompt':'Try the local button','browser':True,**args}).encode()
+                req=urllib.request.Request(base+'api/send',data=body,headers={'X-EARAI':token,'Content-Type':'application/json'})
+                events=[];review={}
+                def send_thread():
+                    with urllib.request.urlopen(req,timeout=90) as r:
+                        for line in r:
+                            if not line.strip():continue
+                            e=json.loads(line);events.append(e)
+                            if e['event']=='review':review['id']=e['step']['id']
+                th=threading.Thread(target=send_thread,daemon=True);th.start()
+                for _ in range(200):
+                    if 'id' in review:break
+                    th.join(0.1)
+                assert 'id' in review,events[-3:]
+                api('review',id=review['id'],approve=True)
+                th.join(30)
+                assert not th.is_alive() and events[-1]['event']=='end',events[-3:]
+                t=events[-1]['chat']['turns'][-1]
+                assert len(t['steps'])==2,t['steps']
+                assert t['steps'][0].get('automatic') is True,t['steps']
+                assert not t['steps'][1].get('automatic'),t['steps']
                 assert api('browser',action='frame')['tabs'][0]['title']=='Clicked'
                 assert 'Local result' in calls[6]
                 t=api('send',prompt='Modify existing test',**args)

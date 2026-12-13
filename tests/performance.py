@@ -42,6 +42,10 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),S
                 p.wait_for_function('''white=>{const c=pixel();if(c>=0&&(white?c>240:c<10)){
                   window.duration=performance.now()-t0;return true}}''',arg=i%2==1,timeout=3000)
                 samples.append(round(p.evaluate('duration')))
+            assert len(samples)==12
+            assert statistics.median(samples) > 0
+            assert statistics.median(samples) < 1000
+            assert max(samples) < 3000
             print('WebKit input to decoded pixels (ms):',samples,'median',statistics.median(samples))
             engine.close()
     finally:

@@ -5,10 +5,10 @@ cd "$(dirname "$0")/.."
 app="$PWD/EARAI.app"
 codesign --verify --deep --strict "$app"
 version=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
-[[ -n "$version" && "$version" == "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")"* ]]
+[[ -n "$version" && "${version%%-*}" == "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" ]]
 mkdir -p target dist
 stage=$(mktemp -d "$PWD/target/export-XXXXXX")
-trap 'rm -rf "$stage"' EXIT
+trap 'if [[ -n "${stage:-}" && "$stage" == "$PWD"/target/* ]]; then rm -rf "$stage"; fi' EXIT
 disk="$stage/image"
 mkdir "$disk"
 ditto "$app" "$disk/EARAI.app"

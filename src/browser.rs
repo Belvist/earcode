@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{env, path::PathBuf, process::Stdio, time::Duration};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
     sync::{Mutex, mpsc, watch},
     time::timeout,
@@ -32,6 +32,43 @@ impl Drop for Browser {
                     let _ = timeout(Duration::from_secs(2), worker.process.wait()).await;
                 });
             }
+        }
+    }
+}
+
+// Largest legitimate worker line is a JSON reply carrying a base64 frame:
+// the 12 MiB binary frame cap (see the '@' path below and MAX_BYTES in
+// browser.cjs) encodes to 16 MiB of base64 chars, plus JSON wrapper. Cap
+// lines just above that so memory stays bounded without breaking frames.
+const MAX_WORKER_LINE: usize = 17 * 1024 * 1024;
+
+/// Read one newline-terminated line, failing instead of growing past limit.
+/// Protocol lines from the worker are small; a hostile or wedged worker
+/// must not be able to exhaust memory with one endless line.
+async fn read_bounded_line<R>(reader: &mut R, limit: usize) -> std::io::Result<Option<Vec<u8>>>
+where
+    R: AsyncBufReadExt + Unpin,
+{
+    let mut line = Vec::new();
+    loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            return Ok((!line.is_empty()).then_some(line));
+        }
+        let (take, terminated) = match chunk.iter().position(|&b| b == b'\n') {
+            Some(pos) => (pos + 1, true),
+            None => (chunk.len(), false),
+        };
+        if line.len() + take > limit {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "worker line too long",
+            ));
+        }
+        line.extend_from_slice(&chunk[..take]);
+        reader.consume(take);
+        if terminated {
+            return Ok(Some(line));
         }
     }
 }
@@ -123,15 +160,40 @@ impl Worker {
             .context("Браузеру нужен Node.js 20 или новее.")?;
         // Replies stay ordered. Frames can be replaced without waiting for a
         // slow client, a wheel event, page navigation or a model inspection.
-        let mut lines = BufReader::with_capacity(131072, process.stdout.take().unwrap()).lines();
+        let mut lines = BufReader::with_capacity(131072, process.stdout.take().unwrap());
         let (answers, replies) = mpsc::channel(1);
         let (push, frames) = watch::channel(axum::body::Bytes::new());
         tokio::spawn(async move {
-            while let Ok(Some(mut line)) = lines.next_line().await {
+            loop {
+                // Bounded: overflow breaks the loop, closing the reply
+                // channel; the worker is then dropped like any other
+                // protocol failure instead of growing memory without limit.
+                let Ok(Some(bytes)) = read_bounded_line(&mut lines, MAX_WORKER_LINE).await else {
+                    break;
+                };
+                let count = bytes.len();
+                let Ok(line) = String::from_utf8(bytes) else {
+                    break;
+                };
                 if line.starts_with('@') {
-                    if push.receiver_count() > 1 && line.len() < 6 * 1024 * 1024 {
-                        line.push('\n');
-                        push.send_replace(line.into());
+                    let Some(length) = line
+                        .trim_end()
+                        .rsplit(',')
+                        .next()
+                        .and_then(|n| n.parse::<usize>().ok())
+                    else {
+                        break;
+                    };
+                    if !(1..=12 * 1024 * 1024).contains(&length) || count > 96 {
+                        break;
+                    }
+                    let mut packet = line.into_bytes();
+                    packet.resize(count + length, 0);
+                    if lines.read_exact(&mut packet[count..]).await.is_err() {
+                        break;
+                    }
+                    if push.receiver_count() > 1 {
+                        push.send_replace(packet.into());
                     }
                 } else if answers.send(line).await.is_err() {
                     break;
@@ -209,5 +271,31 @@ impl Browser {
             return Ok(json!({"tabs":[]}));
         }
         self.request(host, "human", args).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn bounded_line_reads_and_caps() {
+        // Guard the cap against shrinking below the largest legitimate
+        // frame reply (12 MiB binary -> 16 MiB base64 chars, plus wrapper).
+        const { assert!(MAX_WORKER_LINE >= 16 * 1024 * 1024 + 1024) }
+        let mut reader = BufReader::new(&b"ok\n"[..]);
+        assert_eq!(
+            read_bounded_line(&mut reader, 8).await.unwrap().unwrap(),
+            b"ok\n".to_vec()
+        );
+        let mut reader = BufReader::new(&b"123456789"[..]);
+        assert!(read_bounded_line(&mut reader, 8).await.is_err());
+        let mut reader = BufReader::new(&b""[..]);
+        assert_eq!(read_bounded_line(&mut reader, 8).await.unwrap(), None);
+        let mut reader = BufReader::new(&b"tail"[..]);
+        assert_eq!(
+            read_bounded_line(&mut reader, 8).await.unwrap().unwrap(),
+            b"tail".to_vec()
+        );
     }
 }

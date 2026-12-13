@@ -27,6 +27,7 @@ export function studio({
   mobilePane,
   confirmAction,
   getMode,
+  getAuto,
   isBusy,
   insert,
 }) {
@@ -64,9 +65,15 @@ export function studio({
   <form id="webNav" hidden>
     ${item('back', 'ArrowLeft', 'Назад')}${item('forward', 'ArrowRight', 'Вперёд')}${item('reload', 'RefreshCw', 'Обновить страницу')}
     <div class="webField">${icon('Globe', 13)}<input id="addressBar" aria-label="Адрес страницы" autocomplete="off" spellcheck="false" placeholder="Адрес или поиск"><button title="Перейти">${icon('ArrowRight', 13)}</button></div>
+    <button type="button" id="pageZoom" data-web="zoom" title="Масштаб страницы" aria-expanded="false" aria-controls="zoomMenu">100%</button>
     ${item('find', 'Search', 'Найти на странице (⌘F)')}
   </form>
   <div id="webBody">
+    <div id="zoomMenu" hidden>
+      ${item('smaller', 'Minus', 'Уменьшить масштаб')}
+      <button data-web="defaultZoom" title="Сбросить масштаб">100%</button>
+      ${item('larger', 'Plus', 'Увеличить масштаб')}
+    </div>
     <div id="webHome">
       <div class="orbitZone"><canvas id="orbit" aria-hidden="true"></canvas></div>
       <form id="launchPage">
@@ -188,6 +195,10 @@ export function studio({
     tabs = []
     tab = null
     stamp = ''
+    release(live.src)
+    release(record?.src)
+    zoom = 100
+    zoomMenu(false)
     record = null
     recent = []
     launch.value = ''
@@ -287,6 +298,8 @@ export function studio({
       $('#webTabs .showing')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     }
     nav.hidden = viewport.hidden = blank
+    if (blank) zoomMenu(false)
+    control('zoom').textContent = size === 'fit' ? zoom + '%' : (size === 'phone' ? '390' : '1440') + 'px'
     home.hidden = !blank
     if (document.activeElement !== address) address.value = active()?.url || ''
     for (const op of ['size', 'pick', 'capture', 'compare']) control(op).hidden = blank
@@ -324,21 +337,51 @@ export function studio({
       const res = await api('frames', {}, true, controller.signal)
       const reader = res.body.getReader(),
         decoder = new TextDecoder()
-      let tail = ''
+      // Headers and payloads may be split at any byte, or several frames
+      // can arrive together. Keep at most the latest complete image.
+      const header = new Uint8Array(96)
+      let used = 0,
+        packet = null
       while (feed === controller) {
-        const chunk = await reader.read()
-        if (chunk.done) break
-        tail += decoder.decode(chunk.value, { stream: true })
-        if (tail.length > 12 * 1024 * 1024) break
-        const end = tail.lastIndexOf('\n')
-        if (end < 0) continue
-        const record = tail.slice(tail.lastIndexOf('\n', end - 1) + 1, end)
-        tail = tail.slice(end + 1)
-        if (feed !== controller || record[0] !== '@' || !visible() || blank) continue
-        const [page, n, w, h, frame] = record.slice(1).split(',', 5)
-        if (+page !== tab || +w !== rect?.width || +h !== rect?.height || !frame) continue
+        const { done, value } = await reader.read()
+        if (done) break
+        let cursor = 0,
+          latest
+        while (cursor < value.length) {
+          if (!packet) {
+            const end = value.indexOf(10, cursor)
+            const chunk = value.subarray(cursor, end < 0 ? value.length : end)
+            if (used + chunk.length > header.length) return
+            header.set(chunk, used)
+            used += chunk.length
+            if (end < 0) break
+            const fields = /^@(\d+),(\d+),(\d+),(\d+),(\d+)$/.exec(decoder.decode(header.subarray(0, used)))
+            if (!fields) return
+            const [page, n, w, h, len] = fields.slice(1).map(Number)
+            if (len < 1 || len > 12 * 1024 * 1024) return
+            packet = { page, n, w, h, len, parts: [] }
+            used = 0
+            cursor = end + 1
+            if (cursor === value.length) break
+          }
+          const end = Math.min(value.length, cursor + packet.len)
+          packet.parts.push(value.subarray(cursor, end))
+          packet.len -= end - cursor
+          cursor = end
+          if (!packet.len) {
+            latest = packet
+            packet = null
+          }
+        }
+        if (!latest || feed !== controller || !visible() || blank) continue
+        if (latest.page !== tab || latest.w !== rect?.width || latest.h !== rect?.height) continue
         feedAt = performance.now()
-        if (+n !== frameId) paint({ frame, tab, frameId: +n })
+        if (latest.n > frameId)
+          paint({
+            tab,
+            frameId: latest.n,
+            blob: new Blob(latest.parts, { type: latest.parts[0][0] === 137 ? 'image/png' : 'image/jpeg' }),
+          })
       }
     } catch {
     } finally {
@@ -354,11 +397,18 @@ export function studio({
     if (document.hidden) stopFeed()
     else scheduleFrame(0)
   })
+  function release(src) {
+    if (src?.startsWith('blob:')) URL.revokeObjectURL(src)
+  }
   function paint(data) {
-    if (!data.frame || blank || data.tab !== tab) return
+    if ((!data.frame && !data.blob) || blank || data.tab !== tab || data.frameId < frameId) return
     frameId = data.frameId || 0
     lastFrame = performance.now()
-    live.src = 'data:image/jpeg;base64,' + data.frame
+    const previous = live.src
+    live.src = data.blob
+      ? URL.createObjectURL(data.blob)
+      : (data.frame.startsWith('iVBOR') ? 'data:image/png;base64,' : 'data:image/jpeg;base64,') + data.frame
+    if (previous !== record?.src) release(previous)
   }
   function show(data, foreground = false) {
     if (data?.patch) {
@@ -371,6 +421,7 @@ export function studio({
       findBar.hidden = true
     }
     tabs = data.tabs
+    if (tab !== data.tab) frameId = 0
     tab = data.tab
     if (!tab) blank = true
     else if (foreground) blank = false
@@ -410,7 +461,7 @@ export function studio({
     const perform = async () => {
       if (id !== serial) return
       try {
-        const data = await api('browser', { action, ...args })
+        const data = await api('browser', { action, density: window.devicePixelRatio, ...args })
         if (id === serial) show(data, foreground)
         return data
       } catch (e) {
@@ -479,6 +530,24 @@ export function studio({
     screen.style.width = rect.width * k + 'px'
     screen.style.height = rect.height * k + 'px'
   }
+  let zoom = 100
+  const steps = [75, 90, 100, 110, 125, 150, 175, 200]
+  function zoomMenu(open) {
+    $('#zoomMenu').hidden = !open
+    control('zoom').setAttribute('aria-expanded', String(open))
+    control('smaller').disabled = zoom === steps[0]
+    control('larger').disabled = zoom === steps.at(-1)
+  }
+  document.addEventListener('pointerdown', (e) => {
+    if (!$('#zoomMenu').hidden && !e.target.closest('#zoomMenu,#pageZoom')) zoomMenu(false)
+  })
+  function changeZoom(dir) {
+    zoom = dir === 0 ? 100 : (steps[steps.indexOf(zoom) + dir] ?? zoom)
+    size = 'fit'
+    zoomMenu(!$('#zoomMenu').hidden)
+    drawChrome()
+    resize()
+  }
   let resizeTimer
   function resize() {
     layout()
@@ -489,7 +558,10 @@ export function studio({
         ? [390, 844]
         : size === 'wide'
           ? [1440, 900]
-          : [Math.max(300, viewport.clientWidth), Math.max(250, viewport.clientHeight)]
+          : [
+              Math.min(1920, Math.max(300, Math.round((viewport.clientWidth * 100) / zoom))),
+              Math.min(1440, Math.max(250, Math.round((viewport.clientHeight * 100) / zoom))),
+            ]
     if (width !== rect?.width || height !== rect?.height)
       resizeTimer = setTimeout(() => {
         clearSelection()
@@ -591,8 +663,7 @@ export function studio({
     if (op === 'previousMatch' || op === 'nextMatch') return findText(op === 'previousMatch')
     if (op === 'cancel' || op === 'switch') return command('switch', { id: id || tab }, true)
     if (op === 'close') {
-      if (id !== tab) await command('switch', { id }, true)
-      return command('close', { tab: id }, true)
+      return command('closeTab', { id }, true)
     }
     if (op === 'recent') return navigate(recent[Number(b.dataset.index)], true)
     if (op === 'permit') {
@@ -600,7 +671,11 @@ export function studio({
       if (isBusy()) return hint('Дождитесь ответа модели')
       if (getMode() !== 'agent') return hint('Выберите режим «Агент» под полем запроса')
       switchPermit(true)
-      hint('Доступ на один запрос. Каждое действие требует подтверждения.')
+      hint(
+        getAuto()
+          ? 'Авто действует на открытом локальном сайте один запрос. Остальные действия требуют подтверждения.'
+          : 'Доступ на один запрос. Каждое действие требует подтверждения.',
+      )
       if (compact()) showChat()
       return
     }
@@ -619,7 +694,11 @@ export function studio({
         },
         true,
       )
+    if (op === 'zoom') return zoomMenu($('#zoomMenu').hidden)
+    if (op === 'larger' || op === 'smaller' || op === 'defaultZoom')
+      return changeZoom(op === 'larger' ? 1 : op === 'smaller' ? -1 : 0)
     if (op === 'size') {
+      zoom = 100
       size = { fit: 'phone', phone: 'wide', wide: 'fit' }[size]
       hint({ fit: 'По ширине панели', wide: 'Компьютер · 1440 × 900', phone: 'Телефон · 390 × 844' }[size])
       resize()
@@ -627,6 +706,7 @@ export function studio({
       return
     }
     if (op === 'capture') {
+      if (record?.src !== live.src) release(record?.src)
       record = { src: live.src, tab, w: rect.width, h: rect.height }
       comparison(false)
       drawChrome()
@@ -811,6 +891,12 @@ export function studio({
     'keydown',
     (e) => {
       if (!visible() || $('#modal').open || e.isComposing) return
+      if (e.key === 'Escape' && !$('#zoomMenu').hidden) {
+        e.preventDefault()
+        e.stopPropagation()
+        zoomMenu(false)
+        return control('zoom').focus()
+      }
       if (e.key === 'Escape' && !findBar.hidden) {
         e.preventDefault()
         e.stopPropagation()
@@ -830,6 +916,15 @@ export function studio({
         control('new').click()
       }
       if (!deck.contains(e.target) && side.dataset.surface !== 'web') return
+      if (
+        !blank &&
+        e.target !== $('#prompt') &&
+        ['Equal', 'Minus', 'Digit0', 'NumpadAdd', 'NumpadSubtract', 'Numpad0'].includes(e.code)
+      ) {
+        e.preventDefault()
+        e.stopPropagation()
+        return changeZoom(e.code.endsWith('0') ? 0 : ['Equal', 'NumpadAdd'].includes(e.code) ? 1 : -1)
+      }
       if (e.code === 'KeyF' && e.target !== $('#prompt') && !blank) {
         e.preventDefault()
         return openFind()

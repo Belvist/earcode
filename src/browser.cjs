@@ -30,24 +30,66 @@ function check(ok, msg = 'Недоступное действие браузер
 }
 const clamp = (n, min, max) => Math.min(max, Math.max(min, Math.round(Number(n) || 0)))
 const focused = () => pages.get(active)
-// One bounded stream for the visible tab. Keep just the newest frame and
-// stop the encoder if the client switches panels or goes away.
+// One composited surface per visible tab. Pointer coordinates always use CSS
+// pixels, even when the host screen uses two physical pixels per CSS pixel.
 let stream,
   frameSerial = 0,
   idleTimer,
-  lastTitles = 0
+  lastTitles = 0,
+  displayScale = 1
+const MAX_BYTES = 12 * 1024 * 1024
 async function detach() {
   const old = stream
   stream = null
   clearTimeout(idleTimer)
-  if (old) await old.session.detach().catch(() => {})
+  if (old) {
+    clearTimeout(old.polish)
+    await old.session.detach().catch(() => {})
+  }
+}
+function publish(current, data) {
+  if (current !== stream || focused() !== current.page) return
+  // Check size before storing: an oversize frame must not become the
+  // poll-reply frame either (its JSON line would kill the bound reader).
+  const pixels = Buffer.from(data, 'base64')
+  if (!pixels.length || pixels.length > MAX_BYTES) return
+  current.frame = data
+  current.id = ++frameSerial
+  // Keep control RPCs on independent messages. The binary payload is length
+  // prefixed so neither newline nor arbitrary pixels can frame a command.
+  if (!current.push || process.stdout.writableNeedDrain) return
+  const head = Buffer.from(
+    '@' + [active, current.id, viewport.width, viewport.height, pixels.length].join(',') + '\n',
+  )
+  current.lastPush = Date.now()
+  process.stdout.write(Buffer.concat([head, pixels]))
+}
+function settle(current) {
+  clearTimeout(current.polish)
+  const base = current.id
+  current.polish = setTimeout(async () => {
+    if (current !== stream || current.id !== base || focused() !== current.page || current.sampling) return
+    current.sampling = true
+    try {
+      const { data } = await current.session.send('Page.captureScreenshot', {
+        format: 'png',
+        fromSurface: true,
+      })
+      if (current === stream && current.id === base && data.length <= (MAX_BYTES * 4) / 3)
+        publish(current, data)
+    } catch {
+    } finally {
+      current.sampling = false
+      if (stream === current && current.id !== base && current.frame === current.lastMotion) settle(current)
+    }
+  }, 210)
 }
 async function frameFor(p, a) {
   if (!p) {
     await detach()
     return {}
   }
-  if (stream?.page !== p || a.action === 'size') {
+  if (stream?.page !== p || a.action === 'size' || a.action === 'switch') {
     await detach()
     const session = await context.newCDPSession(p)
     const current = (stream = { page: p, session })
@@ -55,37 +97,57 @@ async function frameFor(p, a) {
       session.send('Page.screencastFrameAck', { sessionId }).catch(() => {})
       if (
         stream !== current ||
+        focused() !== p ||
         metadata.deviceWidth !== viewport.width ||
-        metadata.deviceHeight !== viewport.height
+        metadata.deviceHeight !== viewport.height ||
+        data === current.lastMotion
       )
         return
-      current.frame = data
-      current.id = ++frameSerial
-      if (current.push && !process.stdout.writableNeedDrain && focused() === p) {
-        process.stdout.write(
-          '@' + active + ',' + current.id + ',' + viewport.width + ',' + viewport.height + ',' + data + '\n',
-        )
-      }
+      current.lastMotion = data
+      publish(current, data)
+      settle(current)
     })
+    // Bound bandwidth during motion. Restore native, lossless pixels at rest.
+    const scale = Math.min(
+      displayScale,
+      Math.sqrt((paired ? 1050000 : 1850000) / (viewport.width * viewport.height)),
+    )
     await session
-      .send('Page.startScreencast', { format: 'jpeg', quality: 76, everyNthFrame: 1 })
+      .send('Page.startScreencast', {
+        format: 'jpeg',
+        quality: 90,
+        everyNthFrame: 1,
+        maxWidth: Math.round(viewport.width * scale),
+        maxHeight: Math.round(viewport.height * scale),
+      })
       .catch(detach)
   }
   clearTimeout(idleTimer)
-  idleTimer = setTimeout(detach, 1600)
+  idleTimer = setTimeout(detach, 1800)
   if (a.action === 'frame' && stream) stream.push = !!a.push
   if (a.action === 'frame' && stream?.frame) {
-    if (a.push && a.live) return { frameId: stream.id }
-    if (a.since === stream.id) return { frameId: stream.id }
+    if ((a.push && a.live && Date.now() - stream.lastPush < 280) || a.since === stream.id)
+      return { frameId: stream.id }
     return { frame: stream.frame, frameId: stream.id }
   }
   if (['click', 'scroll', 'drag', 'find'].includes(a.action) && stream) return {}
-  const snap = await p.screenshot({ type: 'jpeg', quality: 82, timeout: 3600, scale: 'css' })
-  return { frame: snap.toString('base64'), frameId: stream?.id }
+  const startId = stream?.id
+  if (stream?.frame && a.action === 'closeTab') return { frame: stream.frame, frameId: stream.id }
+  const snap = await p.screenshot({ type: 'jpeg', quality: 92, timeout: 3600, scale: 'device' })
+  if (stream?.frame && stream.id !== startId) return { frame: stream.frame, frameId: stream.id }
+  if (stream && !stream.id) settle(stream)
+  // An oversize screenshot must not become an oversize JSON line on stdout:
+  // reply with frameId only, like the live-push path above, and let the
+  // next poll deliver a stream frame instead of killing the worker.
+  if (snap.length > MAX_BYTES) return { frameId: stream?.id || ++frameSerial }
+  return { frame: snap.toString('base64'), frameId: stream?.id || ++frameSerial }
 }
 const isLocal = (u) => ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname)
 // Reject private DNS answers as well as literal private addresses. This is
-// a preflight filter, not a replacement for OS-level network isolation.
+// a preflight filter only: answers are cached for 5s, yet Chromium resolves
+// again when connecting, so a rebinding TOCTOU window remains. Pinning the
+// checked IP would break TLS hostname verification, so it is not attempted.
+// Not a replacement for OS-level network isolation.
 const privateNet = new BlockList()
 for (const [address, mask] of [
   ['0.0.0.0', 8],
@@ -107,7 +169,7 @@ async function publicHost(u) {
   let entry = hosts.get(h)
   if (!entry || entry.until < Date.now()) {
     if (hosts.size >= 300) hosts.delete(hosts.keys().next().value)
-    entry = { until: Date.now() + 15000, result: lookup(h, { all: true }).catch(() => []) }
+    entry = { until: Date.now() + 5000, result: lookup(h, { all: true }).catch(() => []) }
     hosts.set(h, entry)
   }
   const addresses = await entry.result
@@ -168,8 +230,19 @@ function track(p) {
   p.on('download', (d) => d.cancel().catch(() => {}))
   p.on('filechooser', (f) => f.setFiles([]).catch(() => {}))
 }
-async function start() {
-  if (context) return
+async function start(density = 1) {
+  const want = Number(density) >= 1.4 ? 2 : 1
+  if (context && (want <= displayScale || pages.size > 0)) return
+  if (context) {
+    // No pages to lose: recreate at the higher density instead of
+    // serving blurry 1x frames for the whole session.
+    await detach()
+    await context.close().catch(() => {})
+    await browser?.close().catch(() => {})
+    context = null
+    browser = null
+  }
+  displayScale = want
   const choices = [
     process.argv[4],
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -192,6 +265,7 @@ async function start() {
     args: [
       '--disable-background-networking',
       '--disable-sync',
+      '--force-device-scale-factor=' + displayScale,
       '--disable-extensions',
       '--disable-external-intent-requests',
       '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
@@ -199,6 +273,7 @@ async function start() {
   })
   context = await browser.newContext({
     viewport,
+    deviceScaleFactor: displayScale,
     acceptDownloads: false,
     serviceWorkers: 'block',
     permissions: [],
@@ -256,12 +331,26 @@ function label(el) {
   const tag = el.tagName.toLowerCase()
   const role = el.getAttribute('role') || tag
   const type = (el.getAttribute('type') || '').toLowerCase()
+  const labelledBy = (el.getAttribute('aria-labelledby') || '')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((id) => document.getElementById(id)?.textContent || '')
+    .join(' ')
   const secret =
     type === 'password' ||
     type === 'file' ||
     type === 'hidden' ||
-    /(password|passwd|secret|token|one-time-code|cc-|cardnumber|cvc|otp)/i.test(
-      [el.autocomplete, el.name, el.id].join(' '),
+    /(password|passwd|passphrase|pwd|secret|token|one-time(?:-code)?|cc-|cardnumber|cvc|otp|auth[ -]?code|(?<![a-z])pin(?:code|-code)?(?![a-z]))/i.test(
+      [
+        el.autocomplete,
+        el.name,
+        el.id,
+        el.placeholder,
+        el.title,
+        el.getAttribute('aria-label'),
+        labelledBy,
+        [...(el.labels ?? [])].map((l) => l.textContent).join(' '),
+      ].join(' '),
     )
   const text = (
     el.getAttribute('aria-label') ||
@@ -490,9 +579,15 @@ async function run(a, agent, ref) {
     check(pages.has(a.id))
     active = a.id
     await focused().bringToFront()
+  } else if (action === 'closeTab' && !agent) {
+    check(pages.has(a.id), 'Страница закрыта')
+    await pages.get(a.id).close()
+    if (focused()) await focused().bringToFront()
   } else if (action === 'size') {
     viewport = { width: clamp(a.width, 300, 1920), height: clamp(a.height, 250, 1440) }
     await Promise.all([...pages.values()].map((t) => t.setViewportSize(viewport)))
+    // Resizing the panel during approval preserves the same DOM handles.
+    // The target below is remeasured and checked again before execution.
   } else if (action !== 'read' && action !== 'frame') {
     check(p, 'Страница закрыта')
     if (!agent && a.tab != null) check(active === a.tab, 'Вкладка изменилась')
@@ -613,8 +708,12 @@ async function rpc({ kind, args }) {
   if (kind === 'probe') {
     await start()
     const page = await context.newPage()
-    const ok = await page.evaluate(() => document.body != null && location.href === 'about:blank')
-    return { ok, version: browser.version(), node: process.versions.node, bundled: !!process.argv[4] }
+    try {
+      const ok = await page.evaluate(() => document.body != null && location.href === 'about:blank')
+      return { ok, version: browser.version(), node: process.versions.node, bundled: !!process.argv[4] }
+    } finally {
+      await page.close().catch(() => {})
+    }
   }
   if (kind === 'preview') {
     pending = describe(args)
@@ -630,7 +729,7 @@ async function rpc({ kind, args }) {
   }
   check(kind === 'human')
   if (args.action === 'frame' && !context) return { tabs: [] }
-  await start()
+  await start(args.density)
   return run(args, false)
 }
 ;(async () => {

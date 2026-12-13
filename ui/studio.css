@@ -1611,10 +1611,50 @@ header #find {
   font-size: 12px;
   overflow-wrap: anywhere;
 }
-.stepReport code { display: block; padding: 4px 0 8px; }
+.stepReport code {
+  display: block;
+  padding: 4px 0 8px;
+}
 .stepReport summary {
   padding: 6px 0;
   justify-content: space-between;
 }
-.step[open] .stepReport summary { background: none; }
-.stepReport summary:hover { text-decoration: underline; }
+.step[open] .stepReport summary {
+  background: none;
+}
+.stepReport summary:hover {
+  text-decoration: underline;
+}
+#webNav .webField {
+  min-width: 0;
+}
+#webNav #pageZoom {
+  width: auto;
+  font: 11px var(--mono);
+  padding: 0 5px;
+  margin-left: 4px;
+  font-variant-numeric: tabular-nums;
+}
+#zoomMenu {
+  position: absolute;
+  display: flex;
+  right: 8px;
+  top: 4px;
+  z-index: 12;
+  background: var(--studio);
+  color: var(--normal);
+  border: 1px solid var(--line);
+  padding: 4px;
+  border-radius: 8px;
+  box-shadow: 0 6px 26px #0003;
+}
+#zoomMenu button {
+  height: 30px;
+  min-width: 32px;
+  padding: 3px 7px;
+  font-size: 12px;
+}
+#zoomMenu button:hover,
+#pageZoom[aria-expanded='true'] {
+  background: var(--hover);
+}

@@ -71,19 +71,25 @@ export function introduction({ state, api, dialog, modal, safe, settings, pick, 
     location.reload()
   })
 }
-export async function doctor({ state, api, dialog, modal, online }) {
+export async function doctor({ state, api, dialog, modal, online, check }) {
   dialog(
     'Диагностика',
     `<div id="diagnostics"><p>Запускаю браузер и проверяю локальные образы…</p></div>`,
   )
   const panel = modal.querySelector('#diagnostics')
-  const data = await api('doctor')
+  const [checked, doctorResult] = await Promise.allSettled([
+    check ? check() : online,
+    api('doctor'),
+  ])
+  if (doctorResult.status === 'rejected') throw doctorResult.reason
+  const modelOnline = checked.status === 'fulfilled' ? checked.value : false
+  const data = doctorResult.value
   if (!panel.isConnected || !modal.open) return
   const row = (title, detail, ok) =>
     `<div class="diagRow">${icon(ok ? 'Check' : 'CircleDot', 16)}<div><b>${esc(title)}</b><small>${esc(detail)}</small></div></div>`
   const b = data.browser
   panel.innerHTML = `<div class="diagBuild">EARAI ${esc(data.version)} · ${esc(data.os)} / ${esc(data.arch)}</div>
- ${row('Модель', online ? state.settings.model : 'Проверьте адрес и ключ в разделе моделей', online)}
+ ${row('Модель', modelOnline ? state.settings.model : 'Проверьте адрес и ключ в разделе моделей', modelOnline)}
  ${row('Браузер', b.ok ? 'Chromium ' + b.version + ' · Node ' + b.node + (b.bundled ? ' · Встроен' : '') : message(b.error || 'Браузер недоступен'), b.ok)}
  ${data.lab.images.map((i) => row(i.image, i.available ? 'Установлен' : message(i.reason), i.available)).join('')}
  <p>Docker нужен для тестов и команд агента. Код и чат доступны без него.</p>

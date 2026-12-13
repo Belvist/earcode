@@ -2,13 +2,13 @@
 
 A local-first coding workspace built in Rust. Connect a local model, review its edits, test them in offline containers and let the agent retry a failed patch before it reaches your files.
 
-**[Download v0.3.0-rc.2](https://github.com/Belvist/earcode/releases/tag/v0.3.0-rc.2)** · [English quick start](README.en.md) · [Русское руководство](#первый-запуск) · [Watch the film](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.2/EARAI-12A.mp4)
+**[Download v0.3.0-rc.3](https://github.com/Belvist/earcode/releases/tag/v0.3.0-rc.3)** · [English quick start](README.en.md) · [Русское руководство](#первый-запуск) · [Watch the film](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.3/EARAI-12A.mp4)
 
 | Platform | Start here |
 |---|---|
-| macOS 13.5+, Apple Silicon | [DMG](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.2/EARAI-0.3.0-rc.2-macOS-arm64-local.dmg) · [ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.2/EARAI-macOS-arm64-local.zip) |
-| GNU/Linux ARM64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.2/EARAI-0.3.0-rc.2-linux-arm64.tar.gz) · Extract and run `./earai --web /path/to/project` |
-| GNU/Linux x86-64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.2/EARAI-0.3.0-rc.2-linux-x86_64.tar.gz) · Extract and run `./earai --web /path/to/project` |
+| macOS 13.5+, Apple Silicon | [DMG](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.3/EARAI-0.3.0-rc.3-macOS-arm64-local.dmg) · [ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.3/EARAI-macOS-arm64-local.zip) |
+| GNU/Linux ARM64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.3/EARAI-0.3.0-rc.3-linux-arm64.tar.gz) · Extract and run `./earai --web /path/to/project` |
+| GNU/Linux x86-64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.3/EARAI-0.3.0-rc.3-linux-x86_64.tar.gz) · Extract and run `./earai --web /path/to/project` |
 | Phones, tablets and other computers | Pair a web browser with a running host over HTTPS on a trusted network. No standalone mobile client. |
 
 **Preview build.** The macOS application has an ad hoc signature. Gatekeeper may block it. You can build locally from source. Model weights and Docker are separate. Start with the built-in Playground. Choose **Lab → Try the discount example** with Docker, or select a running model in **Settings → Models**. Test on a disposable project before enabling autonomous edits. See [verification and limits](RELEASE.md).
@@ -19,7 +19,7 @@ A local-first coding workspace built in Rust. Connect a local model, review its 
 
 Локальный помощник для кода с окном для macOS и веб-клиентом для телефона, планшета и компьютера. Движок на Rust работает с уже установленным сервером модели. Окно использует системный WebKit, ресурсы интерфейса встроены в исполняемый файл.
 
-## EARAI 0.3.0-rc.2
+## EARAI 0.3.0-rc.3
 
 Локальная сборка для Mac с чипом Apple Silicon и macOS 13.5 или новее. Для проверки на этом Mac откройте EARAI.app. Если используете образ DMG, перенесите EARAI в Applications и запустите оттуда. Закройте более ранние версии перед работой в том же профиле. У этой сборки локальная подпись. [Ограничения выпуска](RELEASE.md).
 
@@ -45,7 +45,7 @@ A local-first coding workspace built in Rust. Connect a local model, review its 
 1. Откройте доверенный проект и выберите локальную модель на основном компьютере. В **⌘4** проверьте среду и обычную команду тестов. Чтобы изменения попадали на диск только после успешного сравнения, включите **Требовать пройденные тесты для правок агента**. Этот выбор запоминается для проекта.
 2. Под строкой ввода нажмите **Агент → Автономный режим** или нажмите молнию в заголовке чата. Проверьте имя папки и подтвердите один раз. Метка **Авто** показывает активный режим. Агент может сразу записывать файлы. Без обязательной проверки возможна запись без запуска тестов. Используйте отдельную рабочую копию.
 3. При обязательной проверке EARAI сначала запускает тесты до и после правки в разных контейнерах. Модель получает ошибку и может исправить предложение. Если разрешены команды, они выполняются в одноразовой копии. Существующие тесты, распознанные по пути, и скрытые файлы защищены от автоматической записи.
-4. Для локального сайта вручную откройте страницу и включите **Агент** в панели браузера на один запрос. Автоматика ограничена исходной вкладкой и локальным адресом с тем же протоколом и портом. Чтение, прокрутка, наведение, ввод, выбор и клики могут иметь реальные последствия. Другие сайты и действия требуют отдельного решения.
+4. Для локального сайта вручную откройте страницу и включите **Агент** в панели браузера на один запрос. Автоматика ограничена исходной вкладкой и локальным адресом с тем же протоколом и портом. В автономном режиме автоматически одобряются только чтение, прокрутка, поиск и наведение; клик, ввод и выбор всегда требуют подтверждения. Чтение, прокрутка, наведение, ввод, выбор и клики могут иметь реальные последствия. Другие сайты и действия требуют отдельного решения.
 5. **Esc** останавливает текущую задачу. Нажмите молнию ещё раз для выхода из режима. Смена проекта, модели, выход из режима агента и перезагрузка сбрасывают доступ. Откат файлов доступен в панели изменений. Действия на сайтах он не отменяет.
 
 ### Рабочее окно

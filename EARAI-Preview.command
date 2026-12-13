@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")"
 app="$PWD/EARAI.app"
-profile="$HOME/Library/Application Support/EARAI Preview 2"
+profile="$HOME/Library/Application Support/EARAI Preview 3"
 if [[ ! -x "$app/Contents/MacOS/earai" ]]; then
     printf 'Build EARAI.app first with ./scripts/package.sh\n' >&2
     exit 1
@@ -16,4 +16,4 @@ if [[ -f "$profile/.session.lock" ]]; then
         fi
     done
 fi
-exec /usr/bin/open -n --env "EARAI_HOME=$profile" "$app" --args --lab
+exec /usr/bin/open -n --env "EARAI_HOME=$profile" "$app"

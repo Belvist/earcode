@@ -20,6 +20,7 @@ export async function devices({ api, dialog, state, safe }) {
   let lastQR,
     svg,
     working = false,
+    pollErrorShown = false,
     revision = 0,
     view = ''
   async function draw(action = 'status', id, edit, browser) {
@@ -55,21 +56,21 @@ export async function devices({ api, dialog, state, safe }) {
       <div class="line">${icon('Smartphone')}<b>${esc(d.name) || 'Новое устройство'}</b></div>
       <p>Сверьте номер на двух экранах. Доступ откроет файлы и чаты этого проекта на 8 часов.</p>
       <div class="pin">${esc(d.check)}</div>
-      <div class="line"><button type="button" data-net="revoke" data-id="${d.id}" class="danger">Отклонить</button><div class="spacer"></div><button type="button" data-net="browser" data-id="${d.id}" class="secondary">Правки и веб</button><button type="button" data-net="edit" data-id="${d.id}" class="secondary">С правками</button><button type="button" data-net="approve" data-id="${d.id}" class="solid">Чтение</button></div></section>`,
+      <div class="line"><button type="button" data-net="revoke" data-id="${esc(d.id)}" class="danger">Отклонить</button><div class="spacer"></div><button type="button" data-net="browser" data-id="${esc(d.id)}" class="secondary">Правки и веб</button><button type="button" data-net="edit" data-id="${esc(d.id)}" class="secondary">С правками</button><button type="button" data-net="approve" data-id="${esc(d.id)}" class="solid">Чтение</button></div></section>`,
         )
         .join('')}
       ${
         pin
-          ? `<div class="pairCode"><div class="qr">${svg}</div><div><p>Сканируйте QR-код и введите</p><div class="pin">${pin.slice(0, 4)} ${pin.slice(4)}</div><p>Код действует ещё <span id="timer">${timer(seconds)}</span></p></div></div>
+          ? `<div class="pairCode"><div class="qr">${svg}</div><div><p>Сканируйте QR-код и введите</p><div class="pin">${esc(pin.slice(0, 4))} ${esc(pin.slice(4))}</div><p>Код действует ещё <span id="timer">${timer(seconds)}</span></p></div></div>
       <div class="address">${esc(url)}</div>
-      <p>При предупреждении браузера сверьте отпечаток SHA-256. Если его нельзя проверить или он отличается, не вводите код.</p><code class="fingerprint">${fingerprint(data.fingerprint)}</code>`
+      <p>При предупреждении браузера сверьте отпечаток SHA-256. Если его нельзя проверить или он отличается, не вводите код.</p><code class="fingerprint">${esc(fingerprint(data.fingerprint))}</code>`
           : ''
       }
       ${devices
         .filter((d) => d.edit !== null)
         .map(
           (d) =>
-            `<div class="line paired">${icon('MonitorSmartphone')}<span class="truncate">${esc(d.name) || 'Устройство'}<small>${d.browser ? 'Правки и веб' : d.edit ? 'С правками' : 'Чтение'} · ${Math.ceil(d.seconds / 60)} мин</small></span><div class="spacer"></div><button type="button" data-net="revoke" class="danger" data-id="${d.id}">Отключить</button></div>`,
+            `<div class="line paired">${icon('MonitorSmartphone')}<span class="truncate">${esc(d.name) || 'Устройство'}<small>${d.browser ? 'Правки и веб' : d.edit ? 'С правками' : 'Чтение'} · ${Math.ceil(d.seconds / 60)} мин</small></span><div class="spacer"></div><button type="button" data-net="revoke" class="danger" data-id="${esc(d.id)}">Отключить</button></div>`,
         )
         .join('')}
       ${!pin && !pending.length ? '<button type="button" class="solid" data-net="invite">Подключить ещё</button>' : ''}`
@@ -96,7 +97,19 @@ export async function devices({ api, dialog, state, safe }) {
     }
   })
   while (panel.isConnected && $('#modal').open) {
-    if (!working) await draw()
+    if (!working) {
+      try {
+        await draw()
+        pollErrorShown = false
+      } catch (e) {
+        if (!pollErrorShown) {
+          pollErrorShown = true
+          safe(async () => {
+            throw e
+          })()
+        }
+      }
+    }
     await delay(1200)
   }
 }

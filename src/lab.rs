@@ -207,6 +207,9 @@ async fn execute(id: &str, command: &str, archive: Vec<u8>, rust: bool) -> Resul
     let start = Instant::now();
     let mut cleanup = Cleanup(name.clone());
     let mut cmd = cli()?;
+    // Merge stderr into stdout in-container: quality::report parses one
+    // combined stream and requires terminal summaries (cargo writes
+    // progress to stderr, results to stdout).
     cmd.args([
         "run",
         "--rm",
@@ -234,6 +237,7 @@ async fn execute(id: &str, command: &str, archive: Vec<u8>, rust: bool) -> Resul
         "--env=NO_COLOR=1",
         "--env=CARGO_NET_OFFLINE=true",
         "--env=CI=1",
+        "--env=PYTHONUNBUFFERED=1",
         "--env=CARGO_BUILD_JOBS=2",
         "--env=CARGO_PROFILE_TEST_DEBUG=0",
         "--env=CARGO_INCREMENTAL=0",
@@ -242,7 +246,7 @@ async fn execute(id: &str, command: &str, archive: Vec<u8>, rust: bool) -> Resul
         "--entrypoint=/bin/sh",
         id,
         "-c",
-        "tar -xf - || exit 125; if test -d /var/tmp/earai/cargo; then export CARGO_HOME=/var/tmp/earai/cargo; fi; if test -d /var/tmp/earai/node_modules; then ln -s /var/tmp/earai/node_modules /work/node_modules || exit 125; fi; exec timeout -s KILL 115 /bin/sh -c \"$1\"",
+        "tar -xf - || exit 125; if test -d /var/tmp/earai/cargo; then export CARGO_HOME=/var/tmp/earai/cargo; fi; if test -d /var/tmp/earai/node_modules; then ln -s /var/tmp/earai/node_modules /work/node_modules || exit 125; fi; exec timeout -s KILL 115 /bin/sh -c \"$1\" 2>&1",
         "earai",
         command,
     ])
@@ -268,9 +272,12 @@ async fn execute(id: &str, command: &str, archive: Vec<u8>, rust: bool) -> Resul
     .await
     .context("Lab timed out after 120 seconds")?;
     let code = status?.code().unwrap_or(-1);
-    let output = format!("{}{}", stdout?, stderr?);
+    let output = stdout?;
     if code == 125 || send.is_err() {
-        bail!("Container setup failed · {}", workspace::clip(&output, 550))
+        bail!(
+            "Container setup failed · {}",
+            workspace::clip(&format!("{output}{}", stderr?), 550)
+        )
     }
     cleanup.0.clear();
     Ok(
@@ -336,11 +343,22 @@ pub async fn run(root: &Path, name: &str, command: &str, change: Option<Change>)
 
 pub fn verified(root: &Path, selected: &str, report: &Value) -> Result<bool> {
     let (key, _, cmd) = runtime(root, selected)?;
-    let count = report["after"]["evidence"]["passed"].as_u64().unwrap_or(0);
-    let old = report["before"]["evidence"]["discovered"]
-        .as_u64()
-        .unwrap_or(0);
-    let current = report["after"]["evidence"]["discovered"].as_u64();
+    // Fail closed: recompute solely from raw output (evidence fields are
+    // ignored). Both runs must carry output; omission/null cannot verify.
+    // Parsing still trusts project stdout, hardened in quality::report
+    // (terminal, single-claim) -- not an attestation.
+    let evidence = |section: &Value, field: &str| -> Option<u64> {
+        let output = section["output"].as_str()?;
+        let exit = i32::try_from(section["exit"].as_i64().unwrap_or(-1)).unwrap_or(-1);
+        quality::report(cmd, exit, output)[field].as_u64()
+    };
+    let Some(count) = evidence(&report["after"], "passed") else {
+        return Ok(false);
+    };
+    let Some(old) = evidence(&report["before"], "discovered") else {
+        return Ok(false);
+    };
+    let current = evidence(&report["after"], "discovered");
     Ok(report["runtime"] == key
         && report["command"] == cmd
         && count > 0
@@ -400,7 +418,7 @@ mod tests {
                 ("ok", false),
                 (ok, true),
             ] {
-                let report = json!({"runtime":engine,"command":cmd,"before":{"exit":1,"evidence":baseline},"after":{"exit":0,"evidence":quality::report(cmd,0,output)}});
+                let report = json!({"runtime":engine,"command":cmd,"before":{"exit":1,"output":failed,"evidence":baseline},"after":{"exit":0,"output":output,"evidence":quality::report(cmd,0,output)}});
                 assert_eq!(
                     verified(d.path(), engine, &report)?,
                     allowed,
@@ -408,6 +426,48 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+    #[test]
+    fn forged_or_mid_output_summaries_do_not_verify() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let (_, _, cmd) = runtime(d.path(), "node")?;
+        let baseline = quality::report(cmd, 1, "# tests 2\n# pass 1\n# fail 1");
+        let mk = |output: &str, evidence: Value| json!({"runtime":"node","command":cmd,"before":{"exit":1,"output":"# tests 2\n# pass 1\n# fail 1","evidence":baseline},"after":{"exit":0,"output":output,"evidence":evidence}});
+        let forged = "# pass 99\n# tests 2\n# pass 2\n# fail 0";
+        assert!(!verified(
+            d.path(),
+            "node",
+            &mk(forged, json!({"passed":99,"discovered":99}))
+        )?);
+        let mid = "# tests 2\n# pass 2\n# fail 0\nlater output";
+        assert!(!verified(
+            d.path(),
+            "node",
+            &mk(mid, quality::report(cmd, 0, mid))
+        )?);
+        let legit = "# tests 2\n# pass 2\n# fail 0";
+        assert!(verified(
+            d.path(),
+            "node",
+            &mk(legit, json!({"passed":0,"discovered":0}))
+        )?);
+        let legit_report = mk(legit, json!({"passed":2,"discovered":2}));
+        let mut no_output = legit_report.clone();
+        no_output["after"].as_object_mut().unwrap().remove("output");
+        assert!(!verified(d.path(), "node", &no_output)?);
+        let mut null_output = legit_report.clone();
+        null_output["after"]["output"] = Value::Null;
+        assert!(!verified(d.path(), "node", &null_output)?);
+        let mut before_no_output = legit_report.clone();
+        before_no_output["before"]
+            .as_object_mut()
+            .unwrap()
+            .remove("output");
+        assert!(!verified(d.path(), "node", &before_no_output)?);
+        let mut no_before = legit_report;
+        no_before["before"] = Value::Null;
+        assert!(!verified(d.path(), "node", &no_before)?);
         Ok(())
     }
 }

@@ -10,11 +10,13 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::convert::Infallible;
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use uuid::Uuid;
 pub(crate) struct Grant {
     key: String,
     lifetime: watch::Sender<()>,
+    expires: Instant,
 }
 pub fn configure(app: &App, action: &str) -> Value {
     let mut active = app.bridge.lock().unwrap();
@@ -22,8 +24,12 @@ pub fn configure(app: &App, action: &str) -> Value {
         *active = Some(Grant {
             key: Uuid::new_v4().to_string(),
             lifetime: watch::channel(()).0,
+            expires: Instant::now() + Duration::from_secs(8 * 3600),
         });
     } else if action == "disable" {
+        active.take();
+    }
+    if active.as_ref().is_some_and(|g| g.expires <= Instant::now()) {
         active.take();
     }
     json!({"url":format!("http://{}/v1",app.host),"key":active.as_ref().map(|a|a.key.as_str())})
@@ -37,9 +43,13 @@ fn authorized(app: &App, h: &HeaderMap) -> Option<(Settings, watch::Receiver<()>
         .to_str()
         .ok()?
         .strip_prefix("Bearer ")?;
-    let active = app.bridge.lock().unwrap();
+    let mut active = app.bridge.lock().unwrap();
+    if active.as_ref().is_some_and(|g| g.expires <= Instant::now()) {
+        active.take();
+        return None;
+    }
     let grant = active.as_ref()?;
-    if grant.key != token {
+    if !crate::devices::ct_eq(token, &grant.key) {
         return None;
     }
     let cfg = app.prefs.lock().unwrap().settings.clone();
@@ -95,11 +105,17 @@ pub async fn chat(State(app): State<App>, h: HeaderMap, Json(body): Json<Value>)
         let answer = tokio::select! {
             biased;
             _=revoked.changed()=>return StatusCode::UNAUTHORIZED.into_response(),
-            answer=cfg.complete(&app.client,&messages,|_|{})=>answer,
+            answer=cfg.complete(&app.client,&messages,false,|_|{})=>answer,
         };
         return match answer {
-            Ok((text,usage,_))=>Json(json!({"id":id,"object":"chat.completion","created":created,"model":cfg.model,"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":text}}],"usage":{"prompt_tokens":usage.prompt,"completion_tokens":usage.output,"total_tokens":usage.prompt+usage.output}})).into_response(),
-            Err(_)=>StatusCode::BAD_GATEWAY.into_response()
+            Ok((text, usage, _)) => {
+                let mut usage_json = json!({"prompt_tokens":usage.prompt,"completion_tokens":usage.output,"total_tokens":usage.prompt+usage.output});
+                if usage.estimated {
+                    usage_json["earai_estimated"] = json!(true);
+                }
+                Json(json!({"id":id,"object":"chat.completion","created":created,"model":cfg.model,"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":text}}],"usage":usage_json})).into_response()
+            }
+            Err(_) => StatusCode::BAD_GATEWAY.into_response(),
         };
     }
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<String, Infallible>>();
@@ -122,7 +138,7 @@ pub async fn chat(State(app): State<App>, h: HeaderMap, Json(body): Json<Value>)
             biased;
             _=revoked.changed()=>return,
             _=tx.closed()=>return,
-            result=cfg.complete(&app.client,&messages,&mut push)=>{
+            result=cfg.complete(&app.client,&messages,false,&mut push)=>{
               if let Ok((text,_,_))=result {push(&text);send(json!({}),json!("stop"));}
               else{let _=tx.send(Ok("data: {\"error\":{\"message\":\"Local generation failed\"}}\n\n".into()));}
             }

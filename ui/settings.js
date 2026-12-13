@@ -107,7 +107,7 @@ export function preferences({
         ${toggle('compactMode', s.compact, 'Экономить контекст', 'Сокращать старые ответы, вывод команд и повторные записи кода.')}
         ${toggle('projectMemory', s.memory, 'Связывать задачи', 'До трёх заметок из других чатов этого проекта. Только локальная модель в режиме плана или агента.')}
         <p>История хранится на этом компьютере. Удалите чат, чтобы убрать его из памяти.</p>
-        <input id="recallQuery" placeholder="Поиск в истории проекта" autocomplete="off">
+        <input id="recallQuery" placeholder="Поиск в истории проекта" autocomplete="off" aria-label="Поиск в истории проекта">
         <div id="memoryRows"></div>
       </section>
       <section hidden><h3>Безопасность</h3>

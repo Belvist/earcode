@@ -3,13 +3,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ "$(uname -s)" != "Darwin" ]]; then echo "Для сборки .app нужна macOS"; exit 1; fi
 [[ "$(uname -m)" == arm64 ]] || { echo "Apple Silicon build only" >&2; exit 1; }
+npm ci
 npm run build
 # Keep developer paths out of binaries and resolve the runtime from the installed bundle.
 EARAI_PORTABLE=1 RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/builder" cargo build --release --locked -j 3
 stage=$(mktemp -d "$PWD/target/pack-XXXXXX")
 cleanup() {
-  if [[ -d "$stage/previous.app" && ! -e EARAI.app ]]; then mv "$stage/previous.app" EARAI.app; fi
-  rm -rf "$stage"
+  if [[ -n "${stage:-}" && "$stage" == "$PWD"/target/* && -d "$stage/previous.app" && ! -e EARAI.app ]]; then mv "$stage/previous.app" EARAI.app; fi
+  if [[ -n "${stage:-}" && "$stage" == "$PWD"/target/* ]]; then rm -rf "$stage"; fi
 }
 trap cleanup EXIT
 contents="$stage/EARAI.app/Contents"

@@ -4,7 +4,7 @@
 
 EARAI is a coding workspace with a Rust engine, a macOS window, an embedded Chromium view, and paired web clients. This build is for local evaluation. It does not include model weights.
 
-## 0.3.0-rc.2 on Apple Silicon
+## 0.3.0-rc.3 on Apple Silicon
 
 Use macOS 13.5 or later. Close older versions before sharing the same profile. The DMG contains a locally signed app for evaluation. Copy EARAI to Applications. This build bundles Node.js, Chromium Headless Shell and Playwright. Docker with local images is required for Lab and agent commands. The editor and chat can run without Docker.
 
@@ -20,9 +20,9 @@ Use macOS 13.5 or later. Close older versions before sharing the same profile. T
 
 On the host, select a local model and a trusted project. Use **Agent → Autonomous mode** below the prompt or the lightning icon in the chat header. Confirm the folder once. The agent can now write files without further approval. Use a disposable checkout. If you need tests before every write, enable the passing-test requirement in Lab first. Otherwise the agent can save without running tests. With that requirement enabled, the engine sends failed comparisons back for revision and checks the snapshot before applying a passing patch. Recognized existing test paths and hidden files stay protected. Commands, if enabled, only run in offline Docker copies.
 
-Browser access remains opt-in per request. Opening a local site yourself and granting browser access allows unattended reads, clicks, scrolling, hovering, typing into fields and selection on the original tab and local origin. These can have real side effects. Other sites and actions still require review. Escape stops the task. Click the lightning icon again to end the grant. Changing the project, model or mode, or reloading the app clears the grant. Undo only restores eligible file changes.
+Browser access remains opt-in per request. Opening a local site yourself and granting browser access auto-approves only reads, scrolling, find and hover on the original tab and local origin; clicks, fills and selections always require approval. These can have real side effects. Other sites and actions still require review. Escape stops the task. Click the lightning icon again to end the grant. Changing the project, model or mode, or reloading the app clears the grant. Undo only restores eligible file changes.
 
-## EARAI Lab · 0.3.0-rc.2
+## EARAI Lab · 0.3.0-rc.3
 
 Press **⌘4 → Try the discount example** for two real Python test runs on temporary code. This works without a model. In a patch card, use **Test before applying → Compare**. The same test runs in separate containers on the original and proposed contents. Reject a failed patch or send its report back for revision. Inspect the output first, especially with cloud providers.
 

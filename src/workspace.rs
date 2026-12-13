@@ -20,6 +20,11 @@ pub fn clip(s: &str, n: usize) -> &str {
     &s[..s.floor_char_boundary(n.min(s.len()))]
 }
 
+const CODE_EXTS: &[&str] = &[
+    "rs", "py", "ts", "tsx", "js", "jsx", "mjs", "cjs", "go", "java", "c", "h", "cpp", "rb", "php",
+    "swift", "kt", "cs", "vue", "svelte", "sh",
+];
+
 fn allowed(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     !name.chars().any(char::is_control)
@@ -41,11 +46,42 @@ fn allowed(name: &str) -> bool {
                 | "api_keys.txt"
                 | "session_keys.txt"
                 | "secrets.json"
+                | "secret.json"
+                | "credential.json"
+                | "secrets"
+                | "secret"
+                | "credential"
+                | "api-key.json"
+                | "apikey.txt"
+                | "apikey.json"
+                | "prod-secrets.json"
                 | "secrets.yaml"
                 | "secrets.yml"
+                | "secrets.txt"
+                | "secrets.toml"
+                | "secrets.ini"
+                | "secrets.cfg"
+                | "secret.txt"
+                | "secret.yaml"
+                | "secret.yml"
+                | "secret.toml"
+                | "secret.ini"
+                | "secret.cfg"
                 | "credentials"
                 | "service-account.json"
         )
+        && !(n.starts_with("credentials.")
+            && !n.rsplit('.').next().is_some_and(|e| CODE_EXTS.contains(&e)))
+        && !(n.starts_with("credential.")
+            && !n.rsplit('.').next().is_some_and(|e| CODE_EXTS.contains(&e)))
+        && !(n == "access_token"
+            || (n.starts_with("access_token.")
+                && !n.rsplit('.').next().is_some_and(|e| CODE_EXTS.contains(&e))))
+        && !(n == "access-token"
+            || (n.starts_with("access-token.")
+                && !n.rsplit('.').next().is_some_and(|e| CODE_EXTS.contains(&e))))
+        && !n.contains(".pem.")
+        && !n.contains(".key.")
         && ![
             ".pem",
             ".key",
@@ -169,7 +205,141 @@ pub(crate) fn resolve(root: &Path, relative: &str) -> Result<PathBuf> {
             }
         }
     }
+    // .git/info/exclude is honoured by indexing but is not part of the
+    // per-directory .gitignore/.ignore walk above, so check it here too.
+    // Gitignore::new would root its patterns at .git/info; build with the
+    // project root instead, matching how git interprets this file.
+    let repo = root.to_path_buf();
+    for exclude in exclude_files(&repo) {
+        // Follow symlinks (metadata, not symlink_metadata): a deny rule
+        // must not become bypassable through a dotfile-managed link.
+        if exclude.metadata().is_ok_and(|m| m.is_file()) {
+            let mut builder = ignore::gitignore::GitignoreBuilder::new(&repo);
+            if builder.add(&exclude).is_none()
+                && let Ok(rules) = builder.build()
+            {
+                let matched = rules.matched_path_or_any_parents(&target, target.is_dir());
+                ensure!(!matched.is_ignore(), "Файл исключён правилами проекта");
+            } else {
+                // Unparseable rules: literal fallback matcher instead of
+                // bricking every read or silently allowing.
+                ensure!(
+                    !fallback_excluded(&repo, &exclude, &target),
+                    "Файл исключён правилами проекта"
+                );
+            }
+        }
+    }
     Ok(target)
+}
+
+/// `.git/info/exclude` locations: plain repo, plus linked-worktree
+/// layouts (.git file pointing at the real gitdir, whose commondir
+/// may redirect info/ to the shared directory).
+fn glob_match(pat: &str, text: &str) -> bool {
+    let p: Vec<char> = pat.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let mut dp = vec![vec![false; t.len() + 1]; p.len() + 1];
+    dp[0][0] = true;
+    for i in 1..=p.len() {
+        if p[i - 1] == '*' {
+            dp[i][0] = dp[i - 1][0];
+        }
+    }
+    for i in 1..=p.len() {
+        for j in 1..=t.len() {
+            dp[i][j] = match p[i - 1] {
+                '*' => dp[i - 1][j] || dp[i][j - 1],
+                '?' => dp[i - 1][j - 1],
+                c => c == t[j - 1] && dp[i - 1][j - 1],
+            };
+        }
+    }
+    dp[p.len()][t.len()]
+}
+
+/// Literal fallback for exclude files the gitignore builder cannot parse:
+/// last matching pattern wins, `!` negates, `/` anchors at the repo root.
+fn fallback_excluded(root: &Path, exclude: &Path, target: &Path) -> bool {
+    let Ok(bytes) = fs::read(exclude) else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let Ok(rel) = target.strip_prefix(root) else {
+        return false;
+    };
+    let rel_s = rel.to_string_lossy().replace('\\', "/");
+    let mut denied = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (neg, pat) = match line.strip_prefix('!') {
+            Some(p) => (true, p.trim()),
+            None => (false, line),
+        };
+        let dir_only = pat.ends_with('/');
+        let pat = pat.trim_end_matches('/');
+        let anchored = pat.starts_with('/');
+        let pat = pat.trim_start_matches('/');
+        let mut variants: Vec<String> = vec![pat.to_string()];
+        if pat.contains("**/") {
+            variants.push(pat.replace("**/", ""));
+        }
+        if pat.contains("/**/") {
+            variants.push(pat.replace("/**/", "/"));
+        }
+        let mut hit = variants.iter().any(|v| {
+            if v.contains(['*', '?', '[']) {
+                glob_match(v, &rel_s) || (!anchored && rel_s.split('/').any(|c| glob_match(v, c)))
+            } else if anchored || v.contains('/') {
+                rel_s == *v || rel_s.starts_with(&format!("{v}/"))
+            } else {
+                rel_s.split('/').any(|c| c == *v) || rel_s.starts_with(&format!("{v}/"))
+            }
+        });
+        if dir_only && hit {
+            hit = target.is_dir()
+                || variants.iter().any(|v| rel_s.starts_with(&format!("{v}/")))
+                || (!anchored
+                    && rel_s.split('/').count() > 1
+                    && variants
+                        .iter()
+                        .any(|v| !v.contains('/') && rel_s.split('/').any(|c| c == *v)));
+        }
+        if hit {
+            denied = !neg;
+        }
+    }
+    denied
+}
+
+fn exclude_files(root: &Path) -> Vec<PathBuf> {
+    let git = root.join(".git");
+    let mut dirs = vec![git.join("info")];
+    if git.is_file()
+        && let Ok(text) = fs::read_to_string(&git)
+        && let Some(p) = text.trim().strip_prefix("gitdir:")
+    {
+        let gd = Path::new(p.trim());
+        let gd = if gd.is_absolute() {
+            gd.to_path_buf()
+        } else {
+            root.join(gd)
+        };
+        dirs.push(gd.join("info"));
+        if let Ok(common) = fs::read_to_string(gd.join("commondir")) {
+            let common = Path::new(common.trim());
+            let common = if common.is_absolute() {
+                common.to_path_buf()
+            } else {
+                gd.join(common)
+            };
+            dirs.push(common.join("info"));
+        }
+    }
+    dirs.into_iter().map(|d| d.join("exclude")).collect()
 }
 
 pub fn open_file(root: &Path, relative: &str) -> Result<fs::File> {
@@ -466,6 +636,90 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn code_files_with_token_names_stay_allowed() {
+        assert!(allowed("access_token.rs"));
+        assert!(allowed("access_token.py"));
+        assert!(allowed("access_token.tsx"));
+        assert!(allowed("credentials.rs"));
+        assert!(allowed("credentials.sh"));
+        assert!(allowed("env"));
+        assert!(!allowed("access_token.json"));
+        assert!(!allowed("access_token.txt"));
+        assert!(!allowed("credentials.txt"));
+        assert!(!allowed("access_token"));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn git_info_exclude_symlink_and_worktree() -> Result<()> {
+        use std::os::unix::fs::symlink;
+        // Symlinked exclude (dotfile-managed) must still deny.
+        let root = tempfile::tempdir()?;
+        let root = root.path().canonicalize()?;
+        fs::create_dir_all(root.join(".git/info"))?;
+        fs::write(root.join("target-exclude"), "private.txt\n")?;
+        symlink(root.join("target-exclude"), root.join(".git/info/exclude"))?;
+        fs::write(root.join("private.txt"), "secret")?;
+        assert!(read(&root, "private.txt").is_err());
+        // Linked worktree: .git is a file pointing at the real gitdir.
+        let wt = tempfile::tempdir()?;
+        let wt = wt.path().canonicalize()?;
+        let gd = tempfile::tempdir()?;
+        let gd = gd.path().canonicalize()?;
+        fs::create_dir_all(gd.join("info"))?;
+        fs::write(gd.join("info/exclude"), "hidden.txt\n")?;
+        fs::write(wt.join(".git"), format!("gitdir: {}\n", gd.display()))?;
+        fs::write(wt.join("hidden.txt"), "secret")?;
+        assert!(read(&wt, "hidden.txt").is_err());
+        Ok(())
+    }
+    #[test]
+    fn fallback_exclude_matches_literally() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let root = root.path().canonicalize()?;
+        let exclude = root.join("exclude.bin");
+        fs::write(
+            &exclude,
+            b"\xff\xfe broken\nprivate.txt\n*.log\n!important.log\nfoo/bar.txt\nbuild/\n",
+        )?;
+        assert!(fallback_excluded(
+            &root,
+            &exclude,
+            &root.join("private.txt")
+        ));
+        assert!(fallback_excluded(&root, &exclude, &root.join("a/b.log")));
+        assert!(!fallback_excluded(
+            &root,
+            &exclude,
+            &root.join("important.log")
+        ));
+        assert!(!fallback_excluded(&root, &exclude, &root.join("keep.txt")));
+        assert!(!fallback_excluded(
+            &root,
+            &exclude,
+            &root.join("private.txt.bak")
+        ));
+        Ok(())
+    }
+    #[test]
+    fn fallback_exclude_paths_and_dirs() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let root = root.path().canonicalize()?;
+        let exclude = root.join("exclude.txt");
+        fs::write(&exclude, "foo/bar.txt\nbuild/\n")?;
+        assert!(fallback_excluded(
+            &root,
+            &exclude,
+            &root.join("foo/bar.txt")
+        ));
+        assert!(!fallback_excluded(&root, &exclude, &root.join("build")));
+        assert!(fallback_excluded(
+            &root,
+            &exclude,
+            &root.join("build/x.txt")
+        ));
+        Ok(())
+    }
+    #[test]
     fn excluded_file_not_readable() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let root = dir.path().canonicalize()?;
@@ -474,6 +728,47 @@ mod tests {
         assert!(read(&root, "private.txt").is_err());
         assert!(Change::prepare(&root, "private.txt", None, "replace").is_err());
         Ok(())
+    }
+    #[test]
+    fn git_info_exclude_not_readable() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        fs::create_dir_all(root.join(".git/info"))?;
+        fs::write(root.join(".git/info/exclude"), "private.txt\n")?;
+        fs::write(root.join("private.txt"), "secret")?;
+        assert!(read(&root, "private.txt").is_err());
+        assert!(Change::prepare(&root, "private.txt", None, "replace").is_err());
+        Ok(())
+    }
+    #[test]
+    fn secret_names_stay_blocked() {
+        for bad in [
+            "secrets.txt",
+            "secrets.yaml",
+            "secrets.yml",
+            "secrets.toml",
+            "secrets.ini",
+            "secrets.cfg",
+            "secret.txt",
+            "credentials.txt",
+            "credentials.yaml",
+            "access_token.json",
+            "access_token.txt",
+            "access_token",
+            "secret.json",
+            "credential.json",
+            "access-token",
+            ".envrc",
+            "key.pem.txt",
+            "id.key.txt",
+            ".env",
+            "key.pem",
+        ] {
+            assert!(!allowed(bad), "{bad}");
+        }
+        for good in ["notes.md", ".env.example", "env.example", "myenv.txt"] {
+            assert!(allowed(good), "{good}");
+        }
     }
     #[test]
     fn review_and_undo_guard_user_changes() -> Result<()> {

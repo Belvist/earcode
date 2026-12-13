@@ -22,6 +22,23 @@ use uuid::Uuid;
 const COOKIE: &str = "__Host-earai=";
 const SESSION: Duration = Duration::from_secs(8 * 3600);
 const PAIR: Duration = Duration::from_secs(180);
+const CLAIM_INTERVAL: Duration = Duration::from_millis(700);
+
+/// Constant-time secret comparison: scans max(len) bytes so neither the
+/// match prefix nor the length difference short-circuits the loop.
+pub(crate) fn ct_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut diff = (a.len() ^ b.len()) as u32;
+    for i in 0..a.len().max(b.len()) {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        diff |= u32::from(x ^ y);
+    }
+    diff == 0
+}
+fn claim_throttled(last: Option<Instant>, now: Instant) -> bool {
+    last.is_some_and(|t| now.duration_since(t) < CLAIM_INTERVAL)
+}
 #[derive(Clone)]
 pub struct Access {
     pub id: String,
@@ -78,6 +95,7 @@ pub struct Network {
     devices: Vec<Device>,
     pin: String,
     attempts: u8,
+    last_claim: Option<Instant>,
     until: Instant,
     // A revocation invalidates the device immediately. Keep the listener for
     // one minute so the owner can issue another PIN from the open panel.
@@ -95,6 +113,7 @@ fn random_code() -> String {
 impl Network {
     fn invite(&mut self) {
         self.idle_until = None;
+        self.last_claim = None;
         self.pin = random_code();
         self.attempts = 5;
         self.until = Instant::now() + PAIR;
@@ -121,13 +140,19 @@ impl Network {
     }
     fn claim(&mut self, v: &Value) -> Result<Response> {
         self.prune();
+        let now = Instant::now();
+        let throttled = claim_throttled(self.last_claim, now);
+        ensure!(!throttled, "Неверный код подключения");
+        // Only unthrottled attempts start a new window; a throttled
+        // sender must not be able to postpone pairing indefinitely.
+        self.last_claim = Some(now);
         ensure!(
             !self.pin.is_empty(),
             "На компьютере создайте новый код подключения."
         );
         self.attempts -= 1;
         ensure!(
-            v["pin"].as_str() == Some(&self.pin),
+            ct_eq(v["pin"].as_str().unwrap_or(""), &self.pin),
             "Неверный код подключения"
         );
         ensure!(self.devices.len() < 12, "Слишком много устройств");
@@ -262,6 +287,7 @@ async fn enable(app: App, ip: Ipv4Addr) -> Result<()> {
         devices: vec![],
         pin: String::new(),
         attempts: 0,
+        last_claim: None,
         until: Instant::now(),
         idle_until: None,
     };
@@ -398,7 +424,7 @@ fn authorize(
     let d = n
         .devices
         .iter()
-        .find(|d| d.token == token && d.expires > Instant::now())
+        .find(|d| ct_eq(token, &d.token) && d.expires > Instant::now())
         .ok_or_else(deny)?;
     if v.get("session").is_some_and(|s| s != &d.id) {
         return Err(deny());
@@ -447,15 +473,54 @@ async fn remote(
     uri: axum::http::Uri,
     Json(v): Json<Value>,
 ) -> Response {
+    let hsts = || {
+        (
+            "strict-transport-security",
+            axum::http::HeaderValue::from_static("max-age=86400"),
+        )
+    };
     let peer = match authorize(&app, &op, &headers, &uri, &v) {
         Ok(peer) => peer,
-        Err(response) => return *response,
+        Err(response) => {
+            let mut response = *response;
+            response.headers_mut().insert(hsts().0, hsts().1);
+            return response;
+        }
     };
-    tokio::select! {
+    let mut response = tokio::select! {
         biased;
         _=peer.ended()=>StatusCode::FORBIDDEN.into_response(),
         result=perform(app.clone(), &op, v, Some(peer.clone()))=>{
             if valid(&app,&peer){api_result(result)}else{StatusCode::FORBIDDEN.into_response()}
         }
+    };
+    response.headers_mut().insert(hsts().0, hsts().1);
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ct_eq_only_matches_equal_secrets() {
+        assert!(ct_eq("s3cret-token", "s3cret-token"));
+        assert!(ct_eq("", ""));
+        assert!(!ct_eq("s3cret-token", "s3cret-tokeo"));
+        assert!(!ct_eq("s3cret", "s3cret-longer"));
+        assert!(!ct_eq("s3cret-longer", "s3cret"));
+        assert!(!ct_eq("", "x"));
+    }
+
+    #[test]
+    fn claim_throttle_window_is_700ms() {
+        let now = Instant::now();
+        assert!(!claim_throttled(None, now));
+        assert!(claim_throttled(Some(now), now));
+        assert!(claim_throttled(Some(now), now + Duration::from_millis(699)));
+        assert!(!claim_throttled(
+            Some(now),
+            now + Duration::from_millis(700)
+        ));
     }
 }

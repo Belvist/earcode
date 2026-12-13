@@ -152,7 +152,13 @@ pub async fn prepare(root: &Path, key: &str, ticket: &str) -> Result<Value> {
     let data = archive.into_inner()?;
     let name = format!("earai-deps-{}", Uuid::new_v4());
     let _cleanup = Cleanup(name.clone());
-    let mut child=cli()?.args(["run","--name",&name,"--interactive","--pull=never","--user=65534:65534","--cap-drop=ALL","--security-opt=no-new-privileges","--pids-limit=128","--cpus=2","--memory=1g","--log-driver=none","--env=HOME=/tmp","--env=CARGO_HOME=/var/tmp/earai/cargo","--entrypoint=/bin/sh",&base,"-c",
+    // Caps mirror lab.rs test containers: memory-swap pinned to memory.
+    // --pids-limit/--security-opt already set in the arg list below.
+    // --tmpfs /var/tmp deliberately NOT added and --read-only omitted:
+    // installs write /var/tmp/earai plus /tmp (HOME, npm cache), and that
+    // tree must persist into the committed image (docker commit excludes
+    // tmpfs contents), so those writes are not tmpfs-confined here.
+    let mut child=cli()?.args(["run","--name",&name,"--interactive","--pull=never","--user=65534:65534","--cap-drop=ALL","--security-opt=no-new-privileges","--pids-limit=128","--cpus=2","--memory=1g","--memory-swap=1g","--log-driver=none","--env=HOME=/tmp","--env=CARGO_HOME=/var/tmp/earai/cargo","--entrypoint=/bin/sh",&base,"-c",
       "set -eu; mkdir /var/tmp/earai; cd /var/tmp/earai; tar -xf -; timeout -s KILL 225 /bin/sh -c \"$1\"; rm -f Cargo.lock Cargo.toml package-lock.json package.json requirements.txt; exit 0","earai",p.install])
        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let mut stdin = child.stdin.take().unwrap();

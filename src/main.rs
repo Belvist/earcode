@@ -154,7 +154,10 @@ async fn api(
         .get("origin")
         .is_some_and(|v| v.as_bytes() != origin.as_bytes())
         || headers.get("host").and_then(|s| s.to_str().ok()) != Some(&app.host)
-        || headers.get("x-earai").and_then(|s| s.to_str().ok()) != Some(&app.token)
+        || !headers
+            .get("x-earai")
+            .and_then(|s| s.to_str().ok())
+            .is_some_and(|t| devices::ct_eq(t, &app.token))
     {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -388,6 +391,7 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             data
         }
         "open" => {
+            ensure!(peer.is_none(), "Only available on the host");
             let _lock = idle()?;
             devices::shutdown(&app);
             app.bridge.lock().unwrap().take();
@@ -417,7 +421,22 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                 "Нужен текст до 512 КБ"
             );
             if peer.is_some() {
-                quality::check(&change)?;
+                let lab_required = {
+                    let prefs = app.prefs.lock().unwrap();
+                    prefs.lab_required.contains(&project.root)
+                };
+                ensure!(
+                    !lab_required,
+                    "Lab-required projects must be edited from the host"
+                );
+                ensure!(
+                    !change
+                        .path
+                        .split(['/', '\\'])
+                        .any(|component| component.len() > 1 && component.starts_with('.')),
+                    "Hidden files can only be edited from the host"
+                );
+                quality::agent_check(&change, true)?;
             }
             change.apply(&project.root, false)?;
             json!(true)
@@ -442,6 +461,7 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             project.undo(param(&v, "id")?, param(&v, "step")?)?
         }
         "settings" => {
+            ensure!(peer.is_none(), "Only available on the host");
             let _lock = idle()?;
             let mut s: Settings = serde_json::from_value(v["settings"].clone())?;
             s.check()?;
@@ -476,6 +496,7 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             }
         }
         "up" | "down" => {
+            ensure!(peer.is_none(), "Only available on the host");
             let _guard = app.driver.try_lock().context("Драйвер уже занят")?;
             let _lock = idle()?;
             ensure!(cfg.qwen(), "Выберите профиль Qwen4");
@@ -535,6 +556,7 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             view
         }
         "terminal" => {
+            ensure!(peer.is_none(), "Only available on the host");
             let _lock = idle()?;
             let (tx, rx) = oneshot::channel();
             *app.cancel.lock().unwrap() = Some((actor, tx));
@@ -681,7 +703,7 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
 fn surface() -> Router<App> {
     Router::new()
         .route("/",get(|State(app):State<App>|async move{
-            ([("content-security-policy","default-src 'self'; frame-ancestors 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'"),("referrer-policy","no-referrer"),("cache-control","no-store")],Html(if app.prefs.lock().unwrap().settings.language=="en"{include_str!("../ui/index.en.html")}else{include_str!("../ui/index.html")}))
+            ([("content-security-policy","default-src 'self'; frame-ancestors 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'; object-src 'none'"),("referrer-policy","no-referrer"),("cache-control","no-store")],Html(if app.prefs.lock().unwrap().settings.language=="en"{include_str!("../ui/index.en.html")}else{include_str!("../ui/index.html")}))
         }))
         .route("/style.css",get(||async{([("content-type","text/css")],concat!(include_str!("../ui/style.css"),"\n",include_str!("../ui/studio.css")))}))
         .route("/app.js",get(||async{([("content-type","text/javascript")],include_str!("../ui/bundle.js"))}))
@@ -731,14 +753,12 @@ async fn start() -> Result<(String, bool)> {
                 ".local/share/earai"
             })
         });
-    let fresh = !home.exists();
     fs::create_dir_all(&home)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if fresh {
-            fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
-        }
+        // Best-effort: per-file 0600 permissions cover the data if this fails.
+        let _ = fs::set_permissions(&home, fs::Permissions::from_mode(0o700));
     }
     let home = home.canonicalize()?;
     let profile = fs::OpenOptions::new()
@@ -832,15 +852,20 @@ fn main() -> Result<()> {
     {
         // Apps opened from Finder have a minimal PATH. Include user toolchains for commands.
         let home = env::var("HOME")?;
-        let path = env::var("PATH").unwrap_or_default();
-        unsafe {
-            env::set_var(
-                "PATH",
-                format!(
-                    "{path}:/opt/homebrew/bin:/usr/local/bin:{home}/.cargo/bin:{home}/.local/bin"
-                ),
-            )
-        };
+        let existing = env::var("PATH").unwrap_or_default();
+        let extras = [
+            "/opt/homebrew/bin".to_string(),
+            "/usr/local/bin".to_string(),
+            format!("{home}/.cargo/bin"),
+            format!("{home}/.local/bin"),
+        ];
+        let mut segments: Vec<String> = Vec::new();
+        for segment in existing.split(':').map(str::to_owned).chain(extras) {
+            if !segment.is_empty() && !segments.contains(&segment) {
+                segments.push(segment);
+            }
+        }
+        unsafe { env::set_var("PATH", segments.join(":")) };
     }
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(3)
@@ -860,5 +885,8 @@ fn main() -> Result<()> {
         return Ok(());
     }
     println!("{url}");
+    eprintln!(
+        "Warning: the URL above contains a secret token. Anyone with this link can open EARAI \u{2014} do not share it."
+    );
     rt.block_on(std::future::pending())
 }

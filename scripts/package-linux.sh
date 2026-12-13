@@ -11,7 +11,7 @@ case "$(file "$binary")" in
 esac
 mkdir -p dist
 stage=$(mktemp -d "$PWD/target/linux-export-XXXXXX")
-trap 'rm -rf "$stage"' EXIT
+trap 'if [[ -n "${stage:-}" && "$stage" == "$PWD"/target/* ]]; then rm -rf "$stage"; fi' EXIT
 pw="$stage/node_modules/playwright-core"
 mkdir -p "$pw"
 cp -R node_modules/playwright-core/{lib,LICENSE,NOTICE,ThirdPartyNotices.txt,index.js,package.json,browsers.json} "$pw/"

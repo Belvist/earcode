@@ -50,7 +50,7 @@ export async function openLab({ id, state, api, dialog, safe, saveSettings, moda
   <div id="depPanel" hidden></div>
   <div class="labLine">${icon('SquareTerminal', 17)}<input id="labCommand" spellcheck="false" aria-label="Команда" autocomplete="off" maxlength="4096" placeholder="Команда" required><button type="submit" id="labRun" class="solid" disabled>${id ? 'Сравнить' : 'Запустить'} ${icon('ArrowRight', 15)}</button><button hidden class="secondary" type="button" id="labStop">Остановить</button></div>
   <div id="labLogs" aria-live="polite"><p>Проверка окружения…</p></div>
-  <div class="labRule" hidden><label><input type="checkbox" id="labRequire">Требовать пройденные тесты для правок агента</label><button type="button" id="labSample">Пример со скидкой →</button></div>
+  <div class="labRule" hidden><label><input type="checkbox" id="labRequire">Требовать пройденные тесты для правок агента</label><button type="button" id="labSample" disabled>Пример со скидкой →</button></div>
   <div class="labActions"><button type="button" class="secondary" id="labDefault" hidden>Использовать для агента</button><span id="labNote"></span><button type="button" data-do="close" class="secondary">${id ? 'К правке' : 'Закрыть'}</button></div>
  </div>`,
     run,
@@ -142,6 +142,8 @@ export async function openLab({ id, state, api, dialog, safe, saveSettings, moda
     active = info.images.find((i) => i.key === k)
     engines.forEach((el) => el.setAttribute('aria-pressed', el.dataset.runtime === k))
     input.value = active.command
+    example.dataset.ready = '1'
+    example.disabled = false
     showDeps()
     $('#labMem').textContent = k === 'rust' ? '2 GB' : '1 GB'
     start.disabled = !active.available
@@ -161,6 +163,13 @@ export async function openLab({ id, state, api, dialog, safe, saveSettings, moda
   if (prev) {
     input.value = prev.command
     draw(prev)
+    if (prev.cachedAt)
+      logs.insertAdjacentHTML(
+        'afterbegin',
+        '<p class="labStale">Результат от ' +
+          new Date(prev.cachedAt).toLocaleTimeString(document.documentElement.lang || 'ru', { hour: '2-digit', minute: '2-digit' }) +
+          ' — файл проекта мог измениться</p>',
+      )
   }
   input.oninput = () => {
     if (logs.querySelector('.labSplit')) {
@@ -206,7 +215,7 @@ export async function openLab({ id, state, api, dialog, safe, saveSettings, moda
         return
       }
       if (previous.size >= 8) previous.delete(previous.keys().next().value)
-      previous.set(key, result)
+      previous.set(key, { ...result, cachedAt: Date.now() })
       const review = target()
       if (review) {
         const summary = review.querySelector('.labSummary')

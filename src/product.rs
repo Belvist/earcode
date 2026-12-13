@@ -4,6 +4,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::Read,
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
@@ -13,14 +14,46 @@ pub fn load(home: &Path) -> Result<(Preferences, bool)> {
     if !path.try_exists()? {
         return Ok((Preferences::default(), false));
     }
-    let raw = fs::read(&path).context("Cannot read EARAI preferences")?;
-    if let Ok(mut prefs) = serde_json::from_slice::<Preferences>(&raw)
+    // Bounded read: an oversize file must not be loaded wholesale. It falls
+    // through to the recovery branch below (which backs up this capped copy
+    // and restores defaults, like corrupt preferences), because propagating
+    // an error here would abort startup in the caller.
+    let mut raw = Vec::new();
+    fs::File::open(&path)
+        .context("Cannot read EARAI preferences")?
+        .take(1_048_577)
+        .read_to_end(&mut raw)
+        .context("Cannot read EARAI preferences")?;
+    if raw.len() <= 1_048_576
+        && let Ok(mut prefs) = serde_json::from_slice::<Preferences>(&raw)
         && prefs.settings.check().is_ok()
     {
         return Ok((prefs, false));
     }
     let backup = home.join(format!("preferences.recovery-{}.json", Uuid::new_v4()));
-    workspace::atomic_write(&backup, &raw)?;
+    // Back up the original file itself (bounded stream copy), not the
+    // capped in-memory prefix, so recovery keeps the full preferences
+    // (up to the 64MiB bound).
+    {
+        let src = fs::File::open(&path).context("Cannot read EARAI preferences")?;
+        let mut dst = fs::File::create(&backup)?;
+        std::io::copy(&mut src.take(64 * 1024 * 1024 + 1), &mut dst)?;
+        dst.sync_all()?;
+    }
+    // Keep only the newest recovery backup instead of accumulating
+    // one (potentially large) copy per startup. Runs after the copy
+    // succeeds so a failed copy never destroys the last backup.
+    if let Ok(entries) = fs::read_dir(home) {
+        for entry in entries.flatten() {
+            if entry.path() != backup {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with("preferences.recovery-") && name.ends_with(".json") {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
     Ok((Preferences::default(), true))
 }
 pub fn starter(home: &Path) -> Result<PathBuf> {
@@ -90,6 +123,33 @@ mod tests {
             })
             .unwrap();
         assert_eq!(fs::read(file.path())?, b"{invalid");
+        Ok(())
+    }
+    #[test]
+    fn preferences_at_cap_still_load() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let mut raw = serde_json::to_vec(&Preferences::default())?;
+        raw.resize(1_048_576, b' ');
+        fs::write(d.path().join("preferences.json"), &raw)?;
+        let (_, recovered) = load(d.path())?;
+        assert!(!recovered);
+        Ok(())
+    }
+    #[test]
+    fn oversize_preferences_recover() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        fs::write(d.path().join("preferences.json"), vec![b'x'; 1_500_000])?;
+        let (_, recovered) = load(d.path())?;
+        assert!(recovered);
+        let backup = fs::read_dir(d.path())?
+            .flatten()
+            .find(|f| {
+                f.file_name()
+                    .to_string_lossy()
+                    .starts_with("preferences.recovery")
+            })
+            .unwrap();
+        assert_eq!(fs::metadata(backup.path())?.len(), 1_500_000);
         Ok(())
     }
 }

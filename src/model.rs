@@ -221,6 +221,7 @@ impl Settings {
         &self,
         client: &Client,
         messages: &[Value],
+        allow_tools: bool,
         mut update: impl FnMut(&str),
     ) -> Result<(String, Usage, Option<String>)> {
         let mut payload = json!({"model":self.model,"messages":messages,"temperature":self.temperature,
@@ -232,17 +233,38 @@ impl Settings {
             payload["reasoning_budget_tokens"] = json!(self.reasoning.min(self.max_tokens / 2));
             payload["stream_options"] = json!({"include_usage":true});
         }
+        // Native function calling everywhere except the bundled
+        // text-protocol driver endpoint. A server that rejects `tools`
+        // gets one retry with the compact JSON protocol, not a failure.
+        let native_tools = allow_tools && self.endpoint != LOCAL;
+        if native_tools {
+            payload["tools"] = tool_schema();
+            payload["tool_choice"] = json!("auto");
+        }
         let mut response = self
             .authorize(client.post(format!("{}/chat/completions", self.endpoint)))?
             .json(&payload)
             .send()
             .await
             .context("Нет связи с моделью. Проверьте сервер в настройках.")?;
+        if native_tools && matches!(response.status().as_u16(), 400 | 422) {
+            payload.as_object_mut().unwrap().remove("tools");
+            payload.as_object_mut().unwrap().remove("tool_choice");
+            response = self
+                .authorize(client.post(format!("{}/chat/completions", self.endpoint)))?
+                .json(&payload)
+                .send()
+                .await
+                .context("Нет связи с моделью. Проверьте сервер в настройках.")?;
+        }
         if !response.status().is_success() {
             let status = response.status();
             bail!("HTTP {status}");
         }
-        let mut stream = Decoder::default();
+        let mut stream = Decoder {
+            tools_enabled: allow_tools,
+            ..Default::default()
+        };
         let mut received = 0usize;
         while let Some(chunk) = response
             .chunk()
@@ -266,6 +288,66 @@ impl Settings {
     }
 }
 
+/// OpenAI-style function schema mirroring the compact JSON tool kinds,
+/// so servers with native tool calling can return structured calls
+/// (assembled by Decoder into the same {"tool": ...} object).
+fn tool_schema() -> Value {
+    let f = |name: &str, description: &str, properties: Value, required: &[&str]| {
+        json!({"type": "function", "function": {"name": name, "description": description,
+            "parameters": {"type": "object", "properties": properties, "required": required, "additionalProperties": true}}})
+    };
+    json!([
+        f(
+            "read",
+            "Read a project file, optionally from a line with count lines.",
+            json!({"path": {"type": "string"}, "line": {"type": "integer"}, "count": {"type": "integer"}}),
+            &["path"]
+        ),
+        f(
+            "search",
+            "Search project files for text.",
+            json!({"query": {"type": "string"}}),
+            &["query"]
+        ),
+        f(
+            "list",
+            "List project files under a path.",
+            json!({"path": {"type": "string"}}),
+            &[]
+        ),
+        f(
+            "plan",
+            "Record or update the task plan.",
+            json!({"items": {"type": "array", "items": {"type": "string"}}, "done": {"type": "integer"}}),
+            &["items"]
+        ),
+        f(
+            "edit",
+            "Replace an exact substring in a file.",
+            json!({"path": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"}}),
+            &["path", "old", "new"]
+        ),
+        f(
+            "write",
+            "Write a whole new file.",
+            json!({"path": {"type": "string"}, "content": {"type": "string"}}),
+            &["path", "content"]
+        ),
+        f(
+            "run",
+            "Run a shell command in an offline container.",
+            json!({"command": {"type": "string"}}),
+            &["command"]
+        ),
+        f(
+            "browser",
+            "Operate EARAI's browser (read/open/click/fill/select/hover/scroll/find/key/back/forward/reload/switch/new/close).",
+            json!({"action": {"type": "string"}, "url": {"type": "string"}, "id": {"type": "integer"}, "tab": {"type": "integer"}, "text": {"type": "string"}, "dy": {"type": "integer"}, "key": {"type": "string"}}),
+            &["action"]
+        ),
+    ])
+}
+
 pub fn estimate(messages: &[Value]) -> u64 {
     messages
         .iter()
@@ -287,6 +369,9 @@ struct Decoder {
     text: String,
     ended: bool,
     truncated: bool,
+    // Native function calls streamed as fragments: index -> (name, arguments).
+    tools: std::collections::BTreeMap<usize, (String, String)>,
+    tools_enabled: bool,
 }
 impl Decoder {
     // Decode after complete records arrive. A TCP chunk can split a UTF-8 character.
@@ -358,6 +443,59 @@ impl Decoder {
                     update(&self.text);
                 }
             }
+            {
+                let source = choice["delta"]["tool_calls"]
+                    .as_array()
+                    .filter(|a| !a.is_empty())
+                    .or_else(|| choice["message"]["tool_calls"].as_array());
+                if let Some(calls) = source {
+                    for call in calls {
+                        let entry = self
+                            .tools
+                            .entry(call["index"].as_u64().unwrap_or(0) as usize)
+                            .or_default();
+                        if let Some(name) = call["function"]["name"].as_str() {
+                            // Fragments append; cumulative snapshots
+                            // (longer, or exact repeat) replace; stale
+                            // shorter snapshots are ignored.
+                            if !name.is_empty()
+                                && (entry.0.is_empty()
+                                    || name == entry.0
+                                    || (name.len() > entry.0.len()
+                                        && name.starts_with(entry.0.as_str())))
+                            {
+                                entry.0 = name.to_string();
+                            } else if !entry.0.starts_with(name) {
+                                entry.0.push_str(name);
+                            }
+                        }
+                        match &call["function"]["arguments"] {
+                            Value::String(args) => {
+                                let complete_object = serde_json::from_str::<Value>(&entry.1)
+                                    .is_ok_and(|v| v.is_object());
+                                let snapshot = !args.is_empty()
+                                    && (entry.1.is_empty()
+                                        || args == &entry.1
+                                        || (args.len() > entry.1.len()
+                                            && args.starts_with(entry.1.as_str())));
+                                let replaces_object = complete_object
+                                    && !args.is_empty()
+                                    && serde_json::from_str::<Value>(args)
+                                        .is_ok_and(|v| v.is_object());
+                                if snapshot || replaces_object {
+                                    entry.1 = args.clone();
+                                } else if !complete_object && !entry.1.starts_with(args.as_str()) {
+                                    entry.1.push_str(args);
+                                }
+                            }
+                            other @ (Value::Object(_) | Value::Array(_) | Value::Number(_)) => {
+                                entry.1 = other.to_string()
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
         }
         Ok(false)
     }
@@ -366,6 +504,26 @@ impl Decoder {
             self.ended,
             "Поток прервался до конца ответа. Попробуйте ещё раз."
         );
+        if self.tools_enabled
+            && let Some((name, args)) = self.tools.values().find(|(name, _)| !name.is_empty())
+        {
+            ensure!(
+                !self.truncated,
+                "Не хватило токенов для кода. Увеличьте лимит ответа."
+            );
+            let mut v: Value = if args.trim().is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str::<Value>(args)
+                    .ok()
+                    .filter(|x| x.is_object())
+                    .context("Модель вернула вызов инструмента в неверном формате.")?
+            };
+            v.as_object_mut()
+                .unwrap()
+                .insert("tool".into(), Value::String(name.clone()));
+            return Ok(serde_json::to_string(&v)?);
+        }
         let answer = visible(&self.text);
         ensure!(
             !answer.is_empty(),
@@ -441,7 +599,10 @@ mod tests {
     use super::*;
     #[test]
     fn split_sse() -> Result<()> {
-        let mut s = Decoder::default();
+        let mut s = Decoder {
+            tools_enabled: true,
+            ..Default::default()
+        };
         for b in "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"h\"}}]}\r\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"Привет 🦀\"}}]}\n\ndata: [DONE]\n".bytes(){
             s.push(&[b],&mut |_|())?;
         }
@@ -459,6 +620,81 @@ mod tests {
         let usage = d.usage.unwrap();
         assert_eq!(usage.prompt + usage.output, 117);
         assert!(!usage.estimated);
+        Ok(())
+    }
+    #[test]
+    fn decoder_assembles_native_tool_calls() -> Result<()> {
+        let mut s = Decoder {
+            tools_enabled: true,
+            ..Default::default()
+        };
+        for line in [
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"re\",\"arguments\":\"\"}}]}}]}",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"ad\",\"arguments\":\"{\\\"path\\\":\\\"\"}}]}}]}",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"a.rs\\\",\\\"line\\\":1}\"}}]}}]}",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}",
+            "data: [DONE]",
+        ] {
+            s.push(line.as_bytes(), &mut |_| ())?;
+            s.push(b"\n", &mut |_| ())?;
+        }
+        let v: Value = serde_json::from_str(&s.finish()?)?;
+        assert_eq!(v["tool"], "read");
+        assert_eq!(v["path"], "a.rs");
+        assert_eq!(v["line"], 1);
+        Ok(())
+    }
+    #[test]
+    fn decoder_tool_calls_object_args() -> Result<()> {
+        let mut s = Decoder {
+            tools_enabled: true,
+            ..Default::default()
+        };
+        s.push(
+            b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"read\",\"arguments\":{\"path\":\"b.rs\"}}}]}}]}\n",
+            &mut |_| (),
+        )?;
+        s.push(
+            b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n",
+            &mut |_| (),
+        )?;
+        let v: Value = serde_json::from_str(&s.finish()?)?;
+        assert_eq!(v["tool"], "read");
+        assert_eq!(v["path"], "b.rs");
+        Ok(())
+    }
+    #[test]
+    fn decoder_tool_calls_truncated_never_executes() {
+        let mut s = Decoder {
+            tools_enabled: true,
+            ..Default::default()
+        };
+        let _ = s.push(
+            b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"run\",\"arguments\":\"{\\\"command\\\":\\\"ls\\\"}\"}}]},\"finish_reason\":\"length\"}]}\n",
+            &mut |_| (),
+        );
+        assert!(s.finish().is_err());
+    }
+    #[test]
+    fn decoder_tool_calls_duplicate_snapshot() -> Result<()> {
+        let mut s = Decoder {
+            tools_enabled: true,
+            ..Default::default()
+        };
+        s.tools_enabled = true;
+        for _ in 0..2 {
+            s.push(
+                b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a.rs\\\"}\"}}]}}]}\n",
+                &mut |_| (),
+            )?;
+        }
+        s.push(
+            b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n",
+            &mut |_| (),
+        )?;
+        let v: Value = serde_json::from_str(&s.finish()?)?;
+        assert_eq!(v["tool"], "read");
+        assert_eq!(v["path"], "a.rs");
         Ok(())
     }
     #[test]

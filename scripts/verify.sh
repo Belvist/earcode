@@ -11,7 +11,15 @@ cargo fmt --check
 cargo test --locked -j 3
 cargo clippy --locked --all-targets -j 3 -- -D warnings
 npm audit --audit-level=high
-if command -v cargo-audit >/dev/null; then cargo audit; fi
+if command -v cargo-audit >/dev/null; then
+  cargo audit
+elif [[ "${EARAI_ALLOW_NO_CARGO_AUDIT:-0}" == 1 ]]; then
+  echo "WARNING: cargo-audit not found; skipping cargo audit (EARAI_ALLOW_NO_CARGO_AUDIT=1)" >&2
+else
+  echo "cargo-audit not found; install cargo-audit or set EARAI_ALLOW_NO_CARGO_AUDIT=1 to skip" >&2
+  exit 1
+fi
+[[ -f tests/clarity.py ]] || { echo "Missing required test file: tests/clarity.py" >&2; exit 1; }
 python3 tests/access.py
 python3 tests/commits.py
 python3 tests/lab.py
@@ -28,6 +36,10 @@ TEST_LANG=en CHROMIUM=1 python3 tests/autonomy.py
 python3 tests/performance.py
 python3 tests/scroll.py
 CHROMIUM=1 python3 tests/scroll.py
+DPR=2 python3 tests/scroll.py
+python3 tests/clarity.py
+DPR=1 python3 tests/clarity.py
+CHROMIUM=1 python3 tests/clarity.py
 if [[ "${EARAI_TEST_DEPS:-0}" == 1 ]]; then python3 tests/dependencies.py; fi
 if [[ "${EARAI_TEST_QWEN:-0}" == 1 ]]; then
   python3 tests/local_qwen.py

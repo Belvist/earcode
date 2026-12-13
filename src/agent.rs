@@ -375,16 +375,119 @@ fn context(
     Ok(messages)
 }
 
+/// Index just past the balanced {...} or [...] starting at `start`
+/// (byte offset), respecting strings and escapes. None when unbalanced.
+fn balanced_end(s: &str, start: usize) -> Option<usize> {
+    let mut stack: Vec<u8> = Vec::new();
+    let mut in_str = false;
+    let mut escaped = false;
+    let limit = s.floor_char_boundary((start + 1_048_576).min(s.len()));
+    for (i, b) in s[start..limit].bytes().enumerate() {
+        let at = start + i;
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'{' => stack.push(b'}'),
+            b'[' => stack.push(b']'),
+            b'}' | b']' => {
+                if stack.pop() != Some(b) {
+                    return None;
+                }
+                if stack.is_empty() {
+                    return Some(at + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn tool_value(v: &Value) -> Option<Value> {
+    if v.get("tool").and_then(Value::as_str).is_some() {
+        return Some(v.clone());
+    }
+    v.as_array().and_then(|items| {
+        items
+            .iter()
+            .find(|x| x.get("tool").and_then(Value::as_str).is_some())
+            .cloned()
+    })
+}
+
+/// A tool call is the JSON object a model sends alone or as the final
+/// content of its reply (optionally fenced), starting at a line boundary.
+/// Example objects mentioned mid-prose or followed by explanation are
+/// never executed: they are discussion, not instructions.
+/// Streaming hint: a line starting with `{`, `[` or a fence usually
+/// means a tool call is forming; hide those deltas from the UI.
+fn looks_like_tool_start(text: &str) -> bool {
+    text.lines().any(|l| {
+        let l = l.trim_start();
+        l.starts_with('{')
+            || l.starts_with('[')
+            || l.starts_with("```")
+            || (l.starts_with('`') && l.to_lowercase().starts_with("```json"))
+    })
+}
+
 fn tool_request(answer: &str) -> Option<Value> {
     let trimmed = answer.trim();
-    let plain = trimmed
-        .strip_prefix("```json")
-        .or_else(|| trimmed.strip_prefix("```"))
-        .unwrap_or(trimmed);
-    let plain = plain.strip_suffix("```").unwrap_or(plain).trim();
-    let v = serde_json::from_str::<Value>(plain).ok()?;
-    v.get("tool")?.as_str()?;
-    Some(v)
+    let mut tried = 0;
+    for (i, _) in trimmed.match_indices(&['{', '['][..]) {
+        let before = trimmed[..i].trim_end_matches([' ', '\t']);
+        let last_line = before.rsplit('\n').next().unwrap_or("").trim_start();
+        if !before.is_empty() && !before.ends_with('\n') && !last_line.starts_with("```") {
+            continue;
+        }
+        // Bound scanning work on pathological model output.
+        tried += 1;
+        if tried > 64 {
+            break;
+        }
+        let Some(end) = balanced_end(trimmed, i) else {
+            continue;
+        };
+        if !trimmed[end..].trim().trim_matches('`').trim().is_empty() {
+            continue;
+        }
+        if let Ok(v) = serde_json::from_str::<Value>(&trimmed[i..end])
+            && let Some(found) = tool_value(&v)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Any parseable tool object anywhere in the text (used only to decide
+/// whether a corrective retry is worth it; never executed directly).
+fn contains_tool_json(answer: &str) -> bool {
+    answer.match_indices('{').take(64).any(|(i, _)| {
+        balanced_end(answer, i)
+            .and_then(|end| serde_json::from_str::<Value>(&answer[i..end]).ok())
+            .is_some_and(|v| tool_value(&v).is_some())
+    })
+}
+
+/// Autonomous mode may auto-approve non-browser steps and read-only
+/// browser actions. Clicks, fills and selects always ask the owner,
+/// even on an authorized origin: page text is untrusted input.
+fn browser_auto_ok(kind: &str, a: &Value) -> bool {
+    kind != "browser"
+        || matches!(
+            a["action"].as_str().unwrap_or(""),
+            "read" | "find" | "scroll" | "hover"
+        )
 }
 
 async fn generate(
@@ -434,7 +537,7 @@ async fn generate(
     ));
     if cfg.browser.is_some() {
         system.push_str(if cfg.web_scope.is_some() {
-            "\nOnly read, click, fill, select, hover and scroll on the authorized local tab and origin can run automatically. Other browser actions require approval."
+            "\nOnly read, find, hover and scroll on the authorized local tab and origin can run automatically. Click, fill and select always require approval."
         } else {
             "\nEach browser call requires approval."
         });
@@ -449,7 +552,7 @@ Also: new with url, switch with tab id, back, forward, reload, close, hover with
     }
     if cfg.mode != "chat" {
         system.push_str(r#"
-For multi-step work, create and update a short plan with {"tool":"plan","items":["task","task"],"done":0}. done counts completed tasks. Use targeted read with line and count. Prefer small edit over full write. Never weaken tests or leave stubs. If verification fails fix the cause, rerun checks and report remaining gaps. Never state that tests passed without an observed result."#);
+For multi-step work, create and update a short plan with {"tool":"plan","items":["task","task"],"done":0}. done counts completed tasks. Use targeted read with line and count. Prefer small edit over full write. Never weaken tests or leave stubs. If verification fails fix the cause, rerun checks and report remaining gaps. Never state that tests passed without an observed result. Send exactly one JSON tool object and nothing else: no prose before or after it."#);
     }
     if cfg.language == "en" {
         system = system.replace("default Russian", "default English");
@@ -495,13 +598,9 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
             json!({"event":"usage","usage":{"prompt":model::estimate(&messages),"output":0,"estimated":true}}),
         );
         let (answer, usage, reported) = cfg
-            .complete(&app.client, &messages, |raw| {
+            .complete(&app.client, &messages, cfg.mode != "chat", |raw| {
                 let text = model::visible(raw);
-                if cfg.mode != "chat"
-                    && (text.starts_with('{')
-                        || text.starts_with("```json")
-                        || text.starts_with("```\n{"))
-                {
+                if cfg.mode != "chat" && text.len() <= 262_144 && looks_like_tool_start(text) {
                     return;
                 }
                 if let Some(delta) = text.strip_prefix(&turn.answer).filter(|d| !d.is_empty()) {
@@ -524,7 +623,7 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
                 && !cfg.cloud()
                 && cfg.mode != "chat"
                 && pass < 12
-                && answer.lines().last().and_then(tool_request).is_some()
+                && contains_tool_json(&answer)
             {
                 repaired = true;
                 messages.push(json!({"role":"assistant","content":clip(&answer,1800)}));
@@ -687,7 +786,9 @@ async fn perform(
             workspace::index(root)
                 .await?
                 .into_iter()
-                .filter(|s| s.starts_with(p))
+                .filter(|s| {
+                    p.is_empty() || s == p || s.strip_prefix(p).is_some_and(|r| r.starts_with('/'))
+                })
                 .take(200)
                 .collect::<Vec<_>>()
                 .join("\n")
@@ -772,6 +873,7 @@ async fn perform(
                 step["runtime"] = json!(crate::lab::runtime(root, &cfg.runtime)?.1);
             }
             let automatic = cfg.autonomous
+                && browser_auto_ok(kind, a)
                 && web.as_ref().is_none_or(|(_, preview)| {
                     cfg.web_scope.is_some() && preview["scope"].as_str() == cfg.web_scope.as_deref()
                 });
@@ -907,5 +1009,45 @@ mod tests {
         assert!(tool_request("```json\n{\"tool\":\"read\"}\n```").is_some());
         assert!(instructions("chat").len() < 300);
         assert!(instructions("agent").len() < 1300);
+    }
+    #[test]
+    fn parser_extracts_trailing_tool_json() {
+        // Prose before a final JSON object: the call at the end must run.
+        let v = tool_request(
+            "Let me look at that file.\n{\"tool\":\"read\",\"path\":\"a.rs\",\"line\":3}",
+        )
+        .expect("prose+trailing json");
+        assert_eq!(v["tool"], "read");
+        assert_eq!(v["path"], "a.rs");
+        // Prose before a fenced block at the end.
+        let v = tool_request("Reading now:\n```json\n{\"tool\":\"list\",\"path\":\"src\"}\n```")
+            .expect("prose+fence");
+        assert_eq!(v["tool"], "list");
+        // Braces inside string values must not confuse the scanner.
+        let v = tool_request(
+            "{\"tool\":\"write\",\"path\":\"b.txt\",\"content\":\"{not a brace} \\\"quoted\\\"\"}",
+        )
+        .expect("braces in strings");
+        assert_eq!(v["content"], "{not a brace} \"quoted\"");
+        // An example object mid-prose followed by explanation must NOT run.
+        assert!(
+            tool_request(
+                "For example {\"tool\":\"run\",\"command\":\"ls\"} does this. Ask me to run it."
+            )
+            .is_none()
+        );
+        // Trailing prose after the object must NOT run.
+        assert!(tool_request("{\"tool\":\"run\",\"command\":\"ls\"} — shall I?").is_none());
+        // A bare array first element is accepted.
+        assert!(tool_request("```json{\"tool\":\"read\"}```").is_some());
+        let v = tool_request("[{\"tool\":\"search\",\"query\":\"fn main\"}]").expect("array form");
+        assert_eq!(v["tool"], "search");
+        // Autonomous approval: read-only browser actions only.
+        assert!(browser_auto_ok("read", &json!({})));
+        assert!(browser_auto_ok("browser", &json!({"action": "scroll"})));
+        assert!(browser_auto_ok("browser", &json!({"action": "find"})));
+        assert!(!browser_auto_ok("browser", &json!({"action": "click"})));
+        assert!(!browser_auto_ok("browser", &json!({"action": "fill"})));
+        assert!(!browser_auto_ok("browser", &json!({"action": "select"})));
     }
 }
