@@ -193,7 +193,9 @@ pub(crate) async fn create_shadow(
             let meta = handle.metadata()?;
             let declared = meta.len();
             ensure!(
-                total + declared <= 1024 * 1024 * 1024,
+                total
+                    .checked_add(declared)
+                    .is_some_and(|t| t <= 1024 * 1024 * 1024),
                 "Проект слишком большой для изолированной копии"
             );
             #[cfg(unix)]
@@ -518,7 +520,9 @@ fn finish_recovery(project: &Project, id: &str, idx: usize, discard_writes: bool
             .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
     };
     let Some(turn) = chat.turns.get_mut(idx) else {
-        return true;
+        // Stale index (compaction/corruption): keep the journal
+        // rather than claiming durable recovery.
+        return false;
     };
     if !matches!(
         turn.outcome.as_deref(),
@@ -688,7 +692,9 @@ pub(crate) fn recover_transactions(project: &Project) -> usize {
                                 }
                             });
                         match needs_set {
-                            None => durable = true,
+                            // Turn index out of range (stale journal):
+                            // keep it rather than dropping recovery.
+                            None => durable = false,
                             Some(false) => durable = true,
                             Some(true) => {
                                 if let Ok(chat2) = serde_json::from_value::<Chat>(v) {

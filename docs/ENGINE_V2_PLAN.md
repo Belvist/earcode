@@ -132,7 +132,7 @@ the anchors. Anything not re-checked this pass is marked unchanged.
 | I2 | partial | Shadow + WAL verified: `create_shadow`, `apply_changeset` journals before each entry (`write_journal`, `src/transaction.rs`), atomic rename + dir sync. Residuals unchanged: non-shadow apply→journal window, browser side effects not journaled, shadow deletions not in the changeset |
 | I3 | met | `tokio::select!` in `run()` (stop / tx closed / heartbeat / generate) with rollback after the select, outside the generate future; declined step returns `TaskOutcome::Declined` |
 | I4 | met | `tool_request` (line-start/trailing-only) in `src/agent.rs`; `Decoder` assembles native `tool_calls` in `src/model.rs`, truncated calls never execute (existing `decoder_tool_calls_*` tests) |
-| I5 | met, extended | `Settings::check` allowlist (three cloud HTTPS hosts / loopback HTTP, no URL credentials). Egress scan present in `src/model.rs`: cloud-only, fail-closed in `complete()` via `cloud_body`/`inspect_payload` on both attempts (`find_secret` is test-only; see `secret_scan`/`secret_corpus` tests); `cargo test --locked` observed green at 75 passed when this note was corrected |
+| I5 | met, extended | `Settings::check` allowlist (three cloud HTTPS hosts / loopback HTTP, no URL credentials). Egress scan present in `src/model.rs`: cloud-only, fail-closed in `complete()` via `cloud_body`/`inspect_payload` on both attempts (`find_secret` is test-only; see `secret_scan`/`secret_corpus` tests); `cargo test --locked` observed green at 76 passed when this note was corrected |
 | I6 | met | Owner API loopback + `x-earai` token + exact Host/Origin (`api()` in `src/main.rs`); paired tiers in `src/devices.rs` (approval on host, session set to 8h `SESSION` at approve, per-op allowlist, shell off for devices in `perform()`); `quality::agent_check` protections |
 | I7 | partial | `browser_auto_ok` (`src/agent.rs`): read/find/scroll/hover may auto-run, click/fill/select always ask. DNS-rebinding addressed at the application layer by the authenticated numeric-destination egress proxy (`src/browser.cjs`); no OS firewall guarantee (AUDIT A3) |
 | I8 | partial | Injected harness + `verified()` suite consistency (necessary, not sufficient) and the `may_apply()` gate: `Verified` status + supervisor integer-oracle match + changeset-bound receipt (`src/lab.rs`, `src/lab/supervisor.rs`); residuals unchanged in scope (AUDIT A2: non-standard/custom commands and non-Python-integer suites never reach `Verified`) |
@@ -145,7 +145,7 @@ list, with this actual state:
 
 - P0 characterization: pins exist (`rollback_turn_restores_applied_changes`,
   journal recovery tests in `src/transaction.rs`, harness and verdict
-  tests); `cargo test --locked` verified green (75 passed) when
+  tests); `cargo test --locked` verified green (76 passed) when
   this note was corrected — clippy/fmt/python gates not re-run here.
 - P1 (transaction extraction): partially done — a single
   `src/transaction.rs` holds journal/recovery/changeset/shadow and

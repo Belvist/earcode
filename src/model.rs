@@ -244,9 +244,11 @@ impl Settings {
             payload["tools"] = tool_schema(!self.cloud());
             payload["tool_choice"] = json!("auto");
         }
-        if self.cloud() {
-            cloud_body(&payload)?;
-        }
+        let mut payload = if self.cloud() {
+            cloud_body(&payload)?
+        } else {
+            payload
+        };
         let mut response = self
             .authorize(client.post(format!("{}/chat/completions", self.endpoint)))?
             .json(&payload)
@@ -256,9 +258,11 @@ impl Settings {
         if native_tools && matches!(response.status().as_u16(), 400 | 422) {
             payload.as_object_mut().unwrap().remove("tools");
             payload.as_object_mut().unwrap().remove("tool_choice");
-            if self.cloud() {
-                cloud_body(&payload)?;
-            }
+            let payload = if self.cloud() {
+                cloud_body(&payload)?
+            } else {
+                payload
+            };
             response = self
                 .authorize(client.post(format!("{}/chat/completions", self.endpoint)))?
                 .json(&payload)
@@ -443,7 +447,11 @@ enum Disposition {
 }
 
 fn credential(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase().replace('-', "_");
+    let lower = name
+        .trim()
+        .trim_end_matches(':')
+        .to_ascii_lowercase()
+        .replace('-', "_");
     [
         "password",
         "passwd",
@@ -554,28 +562,10 @@ fn classify_text(text: &str) -> Disposition {
     {
         return Disposition::Blocked;
     }
-    let mut result = Disposition::Allowed;
-    for (idx, _) in text.match_indices([':', '=']) {
-        let left = text[..idx]
-            .trim_end()
-            .trim_end_matches(['"', '\'', '`', '\\']);
-        let name = left
-            .rsplit(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_' && ch != '-')
-            .next()
-            .unwrap_or("");
-        if !credential(name) {
-            continue;
-        }
-        let rest = &text[idx + 1..];
-        if rest.starts_with('=') {
-            continue;
-        }
-        result = result.max(assigned(rest, false));
-        if result == Disposition::Blocked {
-            break;
-        }
-    }
-    result
+    // Assignment-shaped credential values in prose/code are redacted
+    // on egress (see redact_text), not blocked: real codebases are
+    // full of fixture assignments that must not brick cloud turns.
+    Disposition::Allowed
 }
 
 fn inspect_payload(v: &Value, depth: usize) -> Disposition {
@@ -593,15 +583,7 @@ fn inspect_payload(v: &Value, depth: usize) -> Disposition {
             classify_text(s)
         }
         Value::Object(map) => map.iter().fold(Disposition::Allowed, |state, (key, val)| {
-            let kind = if credential(key) {
-                match val {
-                    Value::String(v) => assigned(v, true),
-                    Value::Null => Disposition::Allowed,
-                    _ => Disposition::Unknown,
-                }
-            } else {
-                Disposition::Allowed
-            };
+            let kind = Disposition::Allowed;
             state
                 .max(classify_text(key))
                 .max(kind)
@@ -616,24 +598,174 @@ fn inspect_payload(v: &Value, depth: usize) -> Disposition {
     }
 }
 
-fn cloud_body(payload: &Value) -> Result<()> {
-    // Redacted denotes an existing, exact placeholder. Never send a recovery
-    // preview, a matched substring or the rejected payload to diagnostics.
+fn assignment_span(raw: &str) -> (usize, usize, Disposition) {
+    let mut disp = assigned(raw, false);
+    let mut t = raw.trim_start();
+    let mut lead = raw.len() - t.len();
+    if let Some(stripped) = t.strip_prefix('>') {
+        t = stripped.trim_start();
+        lead = raw.len() - t.len();
+    }
+    // Empty first quoted segment followed by another literal on the
+    // same line ("" "secret", "a" "b"): assigned() sees only the
+    // empty head and allows it; the tail is the real value.
+    if t.starts_with(['"', '\'', '`']) {
+        let q = t.as_bytes()[0] as char;
+        if t[1..].starts_with(q)
+            && t[2..]
+                .split('\n')
+                .next()
+                .is_some_and(|line| line.contains(q))
+        {
+            disp = Disposition::Blocked;
+        }
+    }
+    let len = if t.starts_with(['"', '\'', '`']) {
+        let q = t.as_bytes()[0] as char;
+        let bytes = t.as_bytes();
+        let mut i = 1;
+        let mut end = t.len();
+        while i < bytes.len() {
+            if bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == q as u8 {
+                end = i + 1;
+                break;
+            }
+            i += 1;
+        }
+        // Adjacent literal tails ("a" "b", "a"EXTRA) belong to the
+        // same value: extend a Blocked/Unknown span to end of line.
+        if disp == Disposition::Blocked || disp == Disposition::Unknown {
+            t.find('\n').unwrap_or(t.len())
+        } else {
+            end
+        }
+    } else {
+        // Unquoted values redact to end of line: multi-word
+        // passphrases must not leak their tail words.
+        t.find('\n').unwrap_or(t.len())
+    };
+    (lead, lead + len, disp)
+}
+
+/// Replace credential-assignment values with a placeholder. Only
+/// spans classified Blocked by assigned() are touched; references,
+/// placeholders and expressions pass through unchanged.
+fn redact_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    loop {
+        let mut found: Option<(usize, usize)> = None;
+        for (idx, _) in rest.match_indices([':', '=']) {
+            if rest[idx + 1..].starts_with('=') && !rest[idx..].starts_with(":=") {
+                continue;
+            }
+            let left = rest[..idx]
+                .trim_end()
+                .trim_end_matches(['"', '\'', '`', '\\', '=', ':']);
+            let name = left
+                .rsplit(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_' && ch != '-')
+                .next()
+                .unwrap_or("");
+            if !credential(name) {
+                continue;
+            }
+            let after = &rest[idx + 1..];
+            let (vs, ve, disp) = assignment_span(after);
+            if (disp == Disposition::Blocked || disp == Disposition::Unknown) && ve > vs {
+                found = Some((idx + 1 + vs, idx + 1 + ve));
+                break;
+            }
+            if disp != Disposition::Blocked {
+                // Benign first token (placeholder/reference/None) with
+                // a secret-looking tail on the same line: redact the
+                // whole span to end of line rather than leaking it.
+                let tail = &after[ve..];
+                let line_tail = tail.split('\n').next().unwrap_or("");
+                if line_tail.trim().len() >= 4 {
+                    found = Some((idx + 1 + vs, idx + 1 + ve + line_tail.len()));
+                    break;
+                }
+            }
+        }
+        let Some((a, b)) = found else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..a]);
+        out.push_str("[REDACTED]");
+        rest = &rest[b..];
+    }
+    out
+}
+
+fn redact_payload(v: &Value) -> Value {
+    fn inner(v: &Value, depth: usize) -> Value {
+        match v {
+            Value::String(s) => {
+                if depth < 48 {
+                    let trimmed = s.trim();
+                    if (trimmed.starts_with('{') || trimmed.starts_with('['))
+                        && let Ok(parsed) = serde_json::from_str::<Value>(s)
+                    {
+                        let red = inner(&parsed, depth + 1);
+                        if red != parsed {
+                            return Value::String(red.to_string());
+                        }
+                        return Value::String(s.clone());
+                    }
+                }
+                Value::String(redact_text(s))
+            }
+            Value::Array(items) => {
+                Value::Array(items.iter().map(|i| inner(i, depth + 1)).collect())
+            }
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .map(|(k, val)| {
+                        let new_val = if credential(k) {
+                            match val {
+                                Value::String(s) if assigned(s, true) == Disposition::Blocked => {
+                                    Value::String("[REDACTED]".into())
+                                }
+                                Value::Null => Value::Null,
+                                Value::String(s) => Value::String(redact_text(s)),
+                                _ => Value::String("[REDACTED]".into()),
+                            }
+                        } else {
+                            inner(val, depth + 1)
+                        };
+                        (redact_text(k), new_val)
+                    })
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+    inner(v, 0)
+}
+
+fn cloud_body(payload: &Value) -> Result<Value> {
+    // Hard token shapes still block. Assignment-shaped values are
+    // redacted in the outbound copy so legitimate code/history
+    // keeps flowing. Never send a matched substring to diagnostics.
     match inspect_payload(payload, 0) {
-        Disposition::Allowed | Disposition::Redacted => Ok(()),
         Disposition::Blocked => {
             bail!("Cloud request blocked. Remove credentials or select a local model.")
         }
         Disposition::Unknown => {
             bail!("Cloud request blocked. Could not classify a credential field.")
         }
+        _ => Ok(redact_payload(payload)),
     }
 }
 
 #[cfg(test)]
 fn find_secret(s: &str) -> Option<&'static str> {
-    token_pattern(s)
-        .or_else(|| (classify_text(s) >= Disposition::Unknown).then_some("credential assignment"))
+    token_pattern(s).or_else(|| (redact_text(s) != s).then_some("credential assignment"))
 }
 
 pub fn estimate(messages: &[Value]) -> u64 {
@@ -1095,7 +1227,12 @@ mod tests {
         let (mut tp, mut fp, mut missed, mut tn) = (0, 0, 0, 0);
         for (idx, (blocked, value)) in cases.into_iter().enumerate() {
             let body = json!({"messages":[value],"model":"local","tools":tool_schema(false)});
-            let actual = cloud_body(&body).is_err();
+            // Handled = blocked outright or redacted on egress (the
+            // secret value no longer appears in the outbound copy).
+            let actual = match cloud_body(&body) {
+                Err(_) => true,
+                Ok(out) => out != body,
+            };
             if actual != blocked {
                 eprintln!("Unexpected disposition for synthetic case {idx}")
             }
@@ -1110,8 +1247,9 @@ mod tests {
         assert_eq!((fp, missed), (0, 0));
         assert!(tp > 0 && tn > 0);
         let fixture = "SYNTHETIC.LITERAL";
-        let err = cloud_body(&json!({"tools":[{"arg":{"token":fixture}}]})).unwrap_err();
-        assert!(!err.to_string().contains(fixture));
+        let out = cloud_body(&json!({"tools":[{"arg":{"token":fixture}}]})).unwrap();
+        assert!(!out.to_string().contains(fixture));
+        assert!(out.to_string().contains("[REDACTED]"));
     }
 
     #[test]
@@ -1140,6 +1278,32 @@ mod tests {
         assert_eq!(find_secret("your api_key here"), None);
         assert_eq!(find_secret("ordinary code about secrets management"), None);
         assert_eq!(find_secret("AKIAIOSFODNN7EXAMPLE"), Some("aws access key"));
+    }
+    #[test]
+    fn cloud_redacts_assignments_instead_of_blocking() {
+        let payload = json!({"messages":[{"role":"user","content":"deploy with password: correcthorsebatterystaple please"}]});
+        let out = cloud_body(&payload).unwrap();
+        let text = out["messages"][0]["content"].as_str().unwrap();
+        assert!(!text.contains("correcthorsebatterystaple"), "{text}");
+        assert!(text.contains("[REDACTED]"), "{text}");
+        let structured =
+            json!({"messages":[{"role":"user","content":"x"}], "password": "hunter2hunter2"});
+        let out = cloud_body(&structured).unwrap();
+        assert_eq!(out["password"], "[REDACTED]");
+        assert!(cloud_body(&json!({"messages":[{"role":"user","content":"key sk-proj-abcdefghijklmnop1234567890"}]})).is_err());
+        let out = cloud_body(&json!({"messages":[{"role":"user","content":"password: \"abc\\\"defSECRETtail\" and password == \"hunter2literal\" and password: None actualsecretwords"}]})).unwrap();
+        let text = out["messages"][0]["content"].as_str().unwrap();
+        assert!(!text.contains("defSECRETtail"), "{text}");
+        assert!(!text.contains("hunter2literal"), "{text}");
+        assert!(!text.contains("actualsecretwords"), "{text}");
+        let out = cloud_body(&json!({"messages":[{"role":"user","content":"password := hunter2hunter2 then password: \"abc\\\"defSECRETtail\" and password: my secret phrase words"}]})).unwrap();
+        let text = out["messages"][0]["content"].as_str().unwrap();
+        assert!(text.contains("[REDACTED]"), "{text}");
+        assert!(!text.contains("hunter2hunter2"), "{text}");
+        assert!(!text.contains("defSECRETtail"), "{text}");
+        assert!(!text.contains("secret phrase"), "{text}");
+        let keyed = cloud_body(&json!({"token=plaINsecret99": 1})).unwrap();
+        assert!(!keyed.to_string().contains("plaINsecret99"), "{keyed}");
     }
     #[test]
     fn loopback_only() {

@@ -769,7 +769,7 @@ fn parse_verdict(text: &str) -> Verdict {
         if rest == "ISSUES" || rest.starts_with("ISSUES ") || rest.starts_with("ISSUES:") {
             return Verdict::Rejected(clip(text, 1500).to_string());
         }
-        if !rest.is_empty() && rest != "OK" {
+        if rest != "OK" {
             return Verdict::InvalidResponse;
         }
     }
