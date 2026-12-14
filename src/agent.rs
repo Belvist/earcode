@@ -343,7 +343,11 @@ pub async fn run(
             .iter()
             .rev()
             .find(|s| matches!(s["kind"].as_str(), Some("write" | "edit")) && s["state"] == "ok")
-            .is_some_and(|s| s["lab"]["changeset_sha"] == digest);
+            .is_some_and(|s| {
+                s["lab"]["changeset_sha"] == digest
+                    && crate::lab::may_apply(&project.root, &cfg.runtime, &s["lab"])
+                        .unwrap_or(false)
+            });
         if !grant
             || !changes.is_empty() && ((turn.team > 0 && !approved) || (require_lab && !tested))
         {
@@ -1118,7 +1122,7 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
                 "Already read this range. Use prior results, choose a different range or finish with a summary."
             ))
         } else {
-            perform(app, project, cfg, &call, &mut step, tx).await
+            perform(app, project, cfg, &call, &mut step, tx, applied).await
         };
         if matches!(kind, "write" | "edit") && outcome.is_ok() {
             // Lab Revise also returns Ok but applies nothing.
@@ -1152,9 +1156,6 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
                     applied.lock().unwrap().push(entry);
                     let digest = crate::transaction::reviewed_sha(&applied.lock().unwrap());
                     step["changeset_sha"] = json!(digest);
-                    if step["lab"].is_object() {
-                        step["lab"]["changeset_sha"] = json!(digest);
-                    }
                     if cfg.autonomous && !isolated && project.private.is_none() {
                         let snap = applied.lock().unwrap().clone();
                         write_journal(project, &chat.id, turn_idx, &snap, false, None)?;
@@ -1242,6 +1243,7 @@ async fn perform(
     call: &crate::protocol::ToolCall,
     step: &mut Value,
     tx: &Events,
+    applied: &std::sync::Mutex<Vec<AppliedChange>>,
 ) -> Result<(String, Option<Change>)> {
     if let Err(err) = &call.permission {
         if let crate::protocol::ToolError::Denied(message) = err {
@@ -1419,8 +1421,11 @@ async fn perform(
                 if step["required"] == true {
                     emit(tx, json!({"event":"checking","step":step}));
                     let (_, _, cmd) = crate::lab::runtime(root, &cfg.runtime)?;
-                    let report = crate::lab::run(root, &cfg.runtime, cmd, change.clone()).await?;
-                    if crate::lab::verified(root, &cfg.runtime, &report)? {
+                    let history = applied.lock().unwrap().clone();
+                    let report =
+                        crate::lab::compare(root, &cfg.runtime, cmd, change.clone(), &history)
+                            .await?;
+                    if crate::lab::may_apply(root, &cfg.runtime, &report)? {
                         Decision::Approve(Some(report))
                     } else {
                         Decision::Revise(report)

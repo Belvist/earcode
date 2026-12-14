@@ -353,7 +353,7 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                         .unwrap()
                         .lab_required
                         .contains(&project.root)
-                        || lab::verified(&project.root, &cfg.runtime, &result)?)
+                        || lab::may_apply(&project.root, &cfg.runtime, &result)?)
             );
             if !id.is_empty() {
                 let mut pending = app.review.lock().unwrap();
