@@ -27,6 +27,67 @@ function worker(remote = false, answers = []) {
     env,
   )
 }
+// A one-use, untrusted localhost certificate. The TLS peer should see
+// the original SNI. No HTTP request may arrive after certificate failure.
+async function certificateCheck(owned) {
+  const https = require('node:https')
+  const path = require('node:path')
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'earai-tls-'))
+  let requests = 0
+  const names = []
+  let tls
+  try {
+    require('node:child_process').execFileSync(
+      'openssl',
+      [
+        'req',
+        '-x509',
+        '-newkey',
+        'rsa:2048',
+        '-nodes',
+        '-days',
+        '1',
+        '-subj',
+        '/CN=localhost',
+        '-keyout',
+        'fixture.key',
+        '-out',
+        'fixture.crt',
+      ],
+      { cwd: tmp, stdio: 'ignore' },
+    )
+    tls = https.createServer(
+      {
+        key: fs.readFileSync(path.join(tmp, 'fixture.key')),
+        cert: fs.readFileSync(path.join(tmp, 'fixture.crt')),
+        SNICallback(name, done) {
+          names.push(name)
+          done(null, null)
+        },
+      },
+      (_, res) => {
+        requests++
+        res.end('fixture')
+      },
+    )
+    await new Promise((ok) => tls.listen(0, '127.0.0.1', ok))
+    const target = 'https://localhost:' + tls.address().port
+    owned.allowedLocal.add(target)
+    const page = await owned.context().newPage()
+    owned.localNavigation.set(page, target)
+    await assert.rejects(page.goto(target + '/', { timeout: 5000 }), /ERR_CERT_/)
+    assert(names.includes('localhost'))
+    assert.equal(requests, 0)
+    await page.close()
+    owned.allowedLocal.delete(target)
+    console.log('TLS PASS · original SNI and untrusted certificate rejected before HTTP')
+  } finally {
+    tls?.closeAllConnections()
+    tls?.close()
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+}
+
 async function main() {
   const a = worker()
   const blocked = [
@@ -76,6 +137,7 @@ async function main() {
     await assert.rejects(owned.destination(url))
     owned.allowedLocal.add(url)
     await owned.start()
+    await certificateCheck(owned)
     const page = await owned.context().newPage()
     owned.localNavigation.set(page, url)
     await page.goto(url + '/allowed')

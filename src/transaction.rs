@@ -26,6 +26,11 @@ pub(crate) fn journal_path(
     project.data.join(format!("txn-{chat_id}-{turn_idx}.json"))
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static FAIL_MARKER_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn write_atomic_json(path: &Path, value: &Value) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).context("Не удалось записать журнал транзакции")?;
@@ -42,6 +47,10 @@ fn write_atomic_json(path: &Path, value: &Value) -> Result<()> {
             .context("Не удалось синхронизировать журнал транзакции")?;
     }
     fs::rename(tmp, path).context("Не удалось сохранить журнал транзакции")?;
+    #[cfg(test)]
+    if value["committed"] == true && FAIL_MARKER_SYNC.with(|flag| flag.replace(false)) {
+        anyhow::bail!("simulated post-rename directory sync error");
+    }
     #[cfg(unix)]
     if let Some(parent) = path.parent() {
         let d = fs::File::open(parent).context("Не удалось синхронизировать журнал транзакции")?;
@@ -447,16 +456,6 @@ pub(crate) async fn apply_changeset(
     Ok(())
 }
 
-/// Restore project files from journals left by crashed turns.
-/// Committed journals: persist the final outcome (via raw Value,
-/// decoupled from Turn fields), delete journal + shadow dir.
-/// Uncommitted: revert entries reverse with tri-state logic,
-/// persisting progress after each entry; handles both legacy
-/// execution-phase entries (step + string after) and commit-phase
-/// entries (phase "applying", after may be null). Orphans are
-/// covered by the wholesale worktrees removal at entry (journals
-/// processed afterwards carry their own contents). Returns
-/// restored entry count.
 /// Apply one commit-phase entry (or revert it when reverse=true),
 /// CAS-checking the expected current contents first.
 fn apply_commit_entry(root: &Path, e: &CommitEntry, reverse: bool) -> Result<()> {
@@ -541,6 +540,8 @@ fn finish_recovery(project: &Project, id: &str, idx: usize, discard_writes: bool
     project.save(&chat).is_ok()
 }
 
+/// Retry pending metadata without replaying a write. Uncommitted filesystem
+/// journals are unwound in reverse order, persisting progress at each step.
 pub(crate) fn recover_transactions(project: &Project) -> usize {
     // Collect shadow dir names before the wholesale removal below:
     // orphan dirs (crash before any journal) still need their turn
@@ -1389,6 +1390,42 @@ mod tests {
         ));
         assert_eq!(fs::read_to_string(root.join("a.txt"))?, "old");
         assert!(!journal_path(&p, "test", 0).exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sync_error_keeps_visible_commit_pending() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let root = d.path().join("project");
+        let base = d.path().join("base");
+        let shadow = d.path().join("candidate");
+        for path in [&root, &base, &shadow] {
+            fs::create_dir(path)?;
+            fs::write(path.join("a.txt"), "one")?;
+        }
+        fs::write(shadow.join("a.txt"), "two")?;
+        let p = Project::new(root.canonicalize()?, d.path().join("profile"));
+        fs::create_dir_all(&p.data)?;
+        let id = "22222222-2222-4222-8222-222222222222";
+        seed_chat(&p, id)?;
+        let sha = reviewed_sha(&[AppliedChange {
+            step: "s".into(),
+            path: "a.txt".into(),
+            before: Some("one".into()),
+            after: "two".into(),
+        }]);
+        FAIL_MARKER_SYNC.with(|flag| flag.set(true));
+        let result = apply_changeset(&p, &shadow, &base, id, 0, &sha).await;
+        assert!(matches!(result, Err(ApplyError::RecoveryRequired(_))));
+        assert_eq!(fs::read_to_string(root.join("a.txt"))?, "two");
+        assert!(journal_path(&p, id, 0).exists());
+        let mut chat = p.get(id)?;
+        chat.turns[0].outcome = Some("recovery_required".into());
+        p.save(&chat)?;
+        recover_transactions(&p);
+        assert_eq!(p.get(id)?.turns[0].outcome.as_deref(), Some("completed"));
+        assert!(!journal_path(&p, id, 0).exists());
+        assert_eq!(fs::read_to_string(root.join("a.txt"))?, "two");
         Ok(())
     }
 }
