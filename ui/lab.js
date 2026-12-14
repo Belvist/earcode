@@ -88,7 +88,13 @@ export async function openLab({ id, state, api, dialog, safe, saveSettings, moda
   const engines = Array.from(panel.querySelectorAll('[data-runtime]'))
   function draw(result) {
     logs.innerHTML = `<div class="labSplit">${result.before ? log('До правки', result.before) : ''}${log(result.before ? 'С правкой' : 'Результат', result.after)}</div>`
-    $('#labNote').textContent = result.image + ' · ' + result.files + ' ' + 'файлов в копии'
+    $('#labNote').textContent =
+      (result.status ? result.status + ' · ' : '') +
+      result.image +
+      ' · ' +
+      result.files +
+      ' ' +
+      'файлов в копии'
   }
   const depPanel = $('#depPanel')
   function showDeps() {
@@ -167,7 +173,10 @@ export async function openLab({ id, state, api, dialog, safe, saveSettings, moda
       logs.insertAdjacentHTML(
         'afterbegin',
         '<p class="labStale">Результат от ' +
-          new Date(prev.cachedAt).toLocaleTimeString(document.documentElement.lang || 'ru', { hour: '2-digit', minute: '2-digit' }) +
+          new Date(prev.cachedAt).toLocaleTimeString(document.documentElement.lang || 'ru', {
+            hour: '2-digit',
+            minute: '2-digit',
+          }) +
           ' — файл проекта мог измениться</p>',
       )
   }
@@ -229,7 +238,11 @@ export async function openLab({ id, state, api, dialog, safe, saveSettings, moda
           $('#labNote').textContent =
             result.before?.evidence?.discovered > result.after.evidence?.discovered
               ? 'Тестов стало меньше. Проверьте набор тестов.'
-              : 'Нужен отчёт о пройденных тестах'
+              : result.status === 'PassedUntrusted' || result.status === 'Unsupported'
+                ? 'Для этой правки нет независимой проверки. Запись заблокирована.'
+                : result.status === 'Failed'
+                  ? 'Независимая проверка не пройдена.'
+                  : 'Нужен отчёт о пройденных тестах'
       }
     } catch (e) {
       logs.replaceChildren()

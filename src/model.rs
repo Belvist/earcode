@@ -227,13 +227,6 @@ impl Settings {
         allow_tools: bool,
         mut update: impl FnMut(&str),
     ) -> Result<(String, Usage, Option<String>)> {
-        if self.cloud()
-            && let Some(kind) = scan_messages(messages)
-        {
-            bail!(
-                "Обнаружены признаки секрета ({kind}) в данных для облачной модели; отправка заблокирована. Уберите секрет из истории или вложений либо используйте локальную модель."
-            );
-        }
         let mut payload = json!({"model":self.model,"messages":messages,"temperature":self.temperature,
                                "max_tokens":self.max_tokens,"stream":true});
         if self.endpoint == CLOUD[0] {
@@ -251,6 +244,9 @@ impl Settings {
             payload["tools"] = tool_schema(!self.cloud());
             payload["tool_choice"] = json!("auto");
         }
+        if self.cloud() {
+            cloud_body(&payload)?;
+        }
         let mut response = self
             .authorize(client.post(format!("{}/chat/completions", self.endpoint)))?
             .json(&payload)
@@ -260,6 +256,9 @@ impl Settings {
         if native_tools && matches!(response.status().as_u16(), 400 | 422) {
             payload.as_object_mut().unwrap().remove("tools");
             payload.as_object_mut().unwrap().remove("tool_choice");
+            if self.cloud() {
+                cloud_body(&payload)?;
+            }
             response = self
                 .authorize(client.post(format!("{}/chat/completions", self.endpoint)))?
                 .json(&payload)
@@ -373,7 +372,7 @@ fn tool_schema(consult: bool) -> Value {
 
 /// High-confidence secret patterns in outbound text. Returns a kind
 /// label only (never the matched value) so errors/logs stay clean.
-fn find_secret(text: &str) -> Option<&'static str> {
+fn token_pattern(text: &str) -> Option<&'static str> {
     if text.contains("-----BEGIN") && text.contains("PRIVATE KEY-----") {
         return Some("private key");
     }
@@ -432,61 +431,209 @@ fn find_secret(text: &str) -> Option<&'static str> {
             return Some("jwt");
         }
     }
-    // key = value assignments with a substantial, non-placeholder value
-    let lower = text.to_lowercase();
-    for marker in [
-        "password",
-        "passwd",
-        "client_secret",
-        "access_token",
-        "api_key",
-        "apikey",
-        "secret",
-    ] {
-        let mut from = 0;
-        while let Some(pos) = lower[from..].find(marker) {
-            let at = from + pos + marker.len();
-            let rest = lower[at..].trim_start();
-            if let Some(rest) = rest.strip_prefix([':', '=']) {
-                let val: String = rest
-                    .trim_start()
-                    .trim_matches(|c| c == '"' || c == '\'' || c == '`')
-                    .chars()
-                    .take_while(|c| !c.is_whitespace() && *c != ',' && *c != ';')
-                    .collect();
-                let v = val.trim_matches(|c| c == '"' || c == '\'' || c == '`');
-                let placeholder = v.is_empty()
-                    || v.len() < 8
-                    || v.chars().all(|c| c == 'x' || c == '*')
-                    || v.contains('.')
-                    || ["your", "example", "null", "none", "true", "false", "<"]
-                        .iter()
-                        .any(|p| v.to_lowercase().starts_with(p));
-                if !placeholder {
-                    return Some("credential assignment");
-                }
-            }
-            from = at;
-        }
-    }
     None
 }
 
-fn scan_messages(messages: &[Value]) -> Option<&'static str> {
-    fn scan_value(v: &Value) -> Option<&'static str> {
-        match v {
-            Value::String(s) => find_secret(s),
-            Value::Array(items) => items.iter().find_map(scan_value),
-            Value::Object(map) => ["content", "text"]
-                .iter()
-                .find_map(|k| map.get(*k).and_then(scan_value)),
-            _ => None,
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Ord, PartialOrd)]
+enum Disposition {
+    Allowed,
+    Redacted,
+    Unknown,
+    Blocked,
+}
+
+fn credential(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase().replace('-', "_");
+    [
+        "password",
+        "passwd",
+        "pwd",
+        "client_secret",
+        "clientsecret",
+        "access_token",
+        "accesstoken",
+        "refresh_token",
+        "refreshtoken",
+        "api_key",
+        "apikey",
+        "secret",
+        "token",
+        "authorization",
+        "private_key",
+        "privatekey",
+        "secretkey",
+        "auth_token",
+        "authkey",
+        "database_url",
+    ]
+    .iter()
+    .any(|key| {
+        lower == *key
+            || lower
+                .strip_suffix(key)
+                .is_some_and(|prefix| prefix.ends_with('_'))
+    })
+}
+
+fn reference(s: &str) -> bool {
+    let identifier = |v: &str| {
+        !v.is_empty()
+            && v.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            && !v.as_bytes()[0].is_ascii_digit()
+    };
+    if let Some(var) = s.strip_prefix('$') {
+        return identifier(
+            var.strip_prefix('{')
+                .and_then(|v| v.strip_suffix('}'))
+                .unwrap_or(var),
+        );
+    }
+    [
+        "process.env.",
+        "env.",
+        "os.environ.",
+        "import.meta.env.",
+        "config.",
+        "settings.",
+        "secrets.",
+        "self.",
+    ]
+    .iter()
+    .any(|prefix| s.strip_prefix(prefix).is_some_and(identifier))
+}
+
+fn assigned(value: &str, structured: bool) -> Disposition {
+    let value = value.trim_start();
+    if value.is_empty() {
+        return if structured {
+            Disposition::Allowed
+        } else {
+            Disposition::Unknown
+        };
+    }
+    let quoted = !structured && value.starts_with(['"', '\'', '`']);
+    let v = if quoted {
+        let quote = value.as_bytes()[0] as char;
+        let Some((v, _)) = value[1..].split_once(quote) else {
+            return Disposition::Unknown;
+        };
+        v
+    } else if structured {
+        value
+    } else {
+        value
+            .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';'))
+            .next()
+            .unwrap_or_default()
+    };
+    if v.is_empty()
+        || (!quoted && !structured && (reference(v) || matches!(v, "None" | "null" | "undefined")))
+    {
+        return Disposition::Allowed;
+    }
+    if matches!(v, "[REDACTED]" | "<redacted>" | "***" | "********") {
+        return Disposition::Redacted;
+    }
+    Disposition::Blocked
+}
+
+fn classify_text(text: &str) -> Disposition {
+    if token_pattern(text).is_some() {
+        return Disposition::Blocked;
+    }
+    if text.contains("://")
+        && text.split("://").skip(1).any(|rest| {
+            let authority = rest
+                .split(['/', '?', '#', ' ', '\n', '\t'])
+                .next()
+                .unwrap_or("");
+            authority
+                .rsplit_once('@')
+                .is_some_and(|(user, _)| user.contains(':'))
+        })
+    {
+        return Disposition::Blocked;
+    }
+    let mut result = Disposition::Allowed;
+    for (idx, _) in text.match_indices([':', '=']) {
+        let left = text[..idx]
+            .trim_end()
+            .trim_end_matches(['"', '\'', '`', '\\']);
+        let name = left
+            .rsplit(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_' && ch != '-')
+            .next()
+            .unwrap_or("");
+        if !credential(name) {
+            continue;
+        }
+        let rest = &text[idx + 1..];
+        if rest.starts_with('=') {
+            continue;
+        }
+        result = result.max(assigned(rest, false));
+        if result == Disposition::Blocked {
+            break;
         }
     }
-    messages
-        .iter()
-        .filter(|m| m["role"] != "system")
-        .find_map(|m| scan_value(&m["content"]))
+    result
+}
+
+fn inspect_payload(v: &Value, depth: usize) -> Disposition {
+    if depth > 48 {
+        return Disposition::Unknown;
+    }
+    match v {
+        Value::String(s) => {
+            let value = s.trim();
+            if value.starts_with(['{', '['])
+                && let Ok(nested) = serde_json::from_str::<Value>(value)
+            {
+                return inspect_payload(&nested, depth + 1);
+            }
+            classify_text(s)
+        }
+        Value::Object(map) => map.iter().fold(Disposition::Allowed, |state, (key, val)| {
+            let kind = if credential(key) {
+                match val {
+                    Value::String(v) => assigned(v, true),
+                    Value::Null => Disposition::Allowed,
+                    _ => Disposition::Unknown,
+                }
+            } else {
+                Disposition::Allowed
+            };
+            state
+                .max(classify_text(key))
+                .max(kind)
+                .max(inspect_payload(val, depth + 1))
+        }),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| inspect_payload(item, depth + 1))
+            .max()
+            .unwrap_or(Disposition::Allowed),
+        _ => Disposition::Allowed,
+    }
+}
+
+fn cloud_body(payload: &Value) -> Result<()> {
+    // Redacted denotes an existing, exact placeholder. Never send a recovery
+    // preview, a matched substring or the rejected payload to diagnostics.
+    match inspect_payload(payload, 0) {
+        Disposition::Allowed | Disposition::Redacted => Ok(()),
+        Disposition::Blocked => {
+            bail!("Cloud request blocked. Remove credentials or select a local model.")
+        }
+        Disposition::Unknown => {
+            bail!("Cloud request blocked. Could not classify a credential field.")
+        }
+    }
+}
+
+#[cfg(test)]
+fn find_secret(s: &str) -> Option<&'static str> {
+    token_pattern(s)
+        .or_else(|| (classify_text(s) >= Disposition::Unknown).then_some("credential assignment"))
 }
 
 pub fn estimate(messages: &[Value]) -> u64 {
@@ -714,6 +861,10 @@ impl Decoder {
                 !self.truncated,
                 "Не хватило токенов для кода. Увеличьте лимит ответа."
             );
+            ensure!(
+                self.tools.len() == 1,
+                "Send exactly one tool call per response"
+            );
             let mut v: Value = if args.trim().is_empty() {
                 json!({})
             } else {
@@ -937,6 +1088,40 @@ mod tests {
         assert_eq!(got[0].context, Some(128_000));
         assert_eq!(got[1].context, None);
     }
+    #[test]
+    fn secret_corpus() {
+        let cases: Vec<(bool, Value)> =
+            serde_json::from_str(include_str!("model/secret_cases.json")).unwrap();
+        let (mut tp, mut fp, mut missed, mut tn) = (0, 0, 0, 0);
+        for (idx, (blocked, value)) in cases.into_iter().enumerate() {
+            let body = json!({"messages":[value],"model":"local","tools":tool_schema(false)});
+            let actual = cloud_body(&body).is_err();
+            if actual != blocked {
+                eprintln!("Unexpected disposition for synthetic case {idx}")
+            }
+            match (actual, blocked) {
+                (true, true) => tp += 1,
+                (true, false) => fp += 1,
+                (false, true) => missed += 1,
+                _ => tn += 1,
+            }
+        }
+        println!("tp={tp} fp={fp} fn={missed} tn={tn}");
+        assert_eq!((fp, missed), (0, 0));
+        assert!(tp > 0 && tn > 0);
+        let fixture = "SYNTHETIC.LITERAL";
+        let err = cloud_body(&json!({"tools":[{"arg":{"token":fixture}}]})).unwrap_err();
+        assert!(!err.to_string().contains(fixture));
+    }
+
+    #[test]
+    fn secret_timing() {
+        let payload = json!({"messages":[{"role":"system","content":"let x = sample::value();\n".repeat(40000)}]});
+        let start = std::time::Instant::now();
+        cloud_body(std::hint::black_box(&payload)).unwrap();
+        println!("1000000 bytes {:?}", start.elapsed());
+    }
+
     #[test]
     fn secret_scan() {
         assert_eq!(

@@ -4,7 +4,9 @@ mod browser;
 mod devices;
 mod lab;
 mod model;
+mod policy;
 mod product;
+mod protocol;
 mod quality;
 mod transaction;
 mod update;
@@ -163,6 +165,9 @@ async fn api(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
+    if !policy::Principal::Owner.allows(&op, app.prefs.lock().unwrap().settings.cloud()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     if op == "devices" {
         return api_result(
             devices::manage(&app, &v)
@@ -214,7 +219,11 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
     let actor = peer.as_ref().map(|p| p.id.clone()).unwrap_or_default();
     if let Some(device) = &peer {
         ensure!(
-            !cfg.cloud() || !matches!(op, "send" | "status"),
+            (policy::Principal::Device {
+                edit: device.edit,
+                browser: device.browser.is_some()
+            })
+            .allows(op, cfg.cloud()),
             "Cloud access is disabled on paired devices"
         );
         ensure!(
@@ -344,7 +353,7 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                         .unwrap()
                         .lab_required
                         .contains(&project.root)
-                        || lab::verified(&project.root, &cfg.runtime, &result)?)
+                        || lab::may_apply(&project.root, &cfg.runtime, &result)?)
             );
             if !id.is_empty() {
                 let mut pending = app.review.lock().unwrap();

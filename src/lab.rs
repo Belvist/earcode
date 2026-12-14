@@ -1,5 +1,6 @@
 //! Project snapshots cross the container boundary over stdin only. Never mount the workspace.
 pub mod deps;
+mod supervisor;
 use crate::{
     quality,
     workspace::{self, Change},
@@ -350,6 +351,25 @@ pub async fn sample() -> Result<Value> {
     run(&root, "python", "python3 -m unittest", Some(change)).await
 }
 pub async fn run(root: &Path, name: &str, command: &str, change: Option<Change>) -> Result<Value> {
+    compare(root, name, command, change, &[]).await
+}
+pub(crate) async fn compare(
+    root: &Path,
+    name: &str,
+    command: &str,
+    change: Option<Change>,
+    history: &[crate::transaction::AppliedChange],
+) -> Result<Value> {
+    let changeset = change.as_ref().map(|change| {
+        let mut changes = history.to_vec();
+        changes.push(crate::transaction::AppliedChange {
+            step: String::new(),
+            path: change.path.clone(),
+            before: change.before.clone(),
+            after: change.after.clone(),
+        });
+        crate::transaction::reviewed_sha(&changes)
+    });
     ensure!(
         !command.trim().is_empty() && command.len() <= 4096 && !command.contains('\0'),
         "Invalid lab command"
@@ -364,7 +384,8 @@ pub async fn run(root: &Path, name: &str, command: &str, change: Option<Change>)
     let harness = runtime == "python" && command.trim() == cmd.trim();
     let paths = workspace::index(root).await?;
     let root = root.to_path_buf();
-    let (baseline, candidate, count, hash) = tokio::task::spawn_blocking(move || {
+    let root_for_suite = root.clone();
+    let (baseline, candidate, count, hash, probe) = tokio::task::spawn_blocking(move || {
         let snap = Snapshot::read(&root, paths, change.as_ref())?;
         let harness_file = harness.then_some(HARNESS_PY);
         let before = if change.is_some() {
@@ -374,18 +395,17 @@ pub async fn run(root: &Path, name: &str, command: &str, change: Option<Change>)
         };
         // Snapshot identity excludes the injected harness file:
         // verify_snapshot recomputes over project files only.
-        let hash = if change.is_some() {
-            snap.archive(None, None)
-                .ok()
-                .map(|b| format!("{:x}", Sha256::digest(b)))
-        } else {
-            None
-        };
+        let hash = format!("{:x}", Sha256::digest(snap.archive(None, None)?));
+        let probe = change
+            .as_ref()
+            .filter(|_| harness)
+            .and_then(|c| supervisor::plan(&snap, c));
         Ok::<_, anyhow::Error>((
             before,
             snap.archive(change.as_ref(), harness_file)?,
             snap.files.len(),
             hash,
+            probe,
         ))
     })
     .await??;
@@ -400,10 +420,25 @@ pub async fn run(root: &Path, name: &str, command: &str, change: Option<Change>)
     } else {
         None
     };
+    let candidate_sha = format!("{:x}", Sha256::digest(&candidate));
     let after = execute(id, effective, candidate, runtime == "rust").await?;
-    Ok(
-        json!({"runtime":runtime,"image":image,"prepared":prepared.is_some(),"image_id":id,"snapshot":hash,"files":count,"command":command,"before":before,"after":after}),
-    )
+    let mut report = json!({"runtime":runtime,"image":image,"prepared":prepared.is_some(),"image_id":id,"snapshot":hash,"candidate_sha":candidate_sha,"changeset_sha":changeset,"files":count,"command":command,"before":before,"after":after});
+    let suite_ok = verified(&root_for_suite, runtime, &report)?;
+    if suite_ok && let Some(probe) = probe {
+        report["supervisor"] = supervisor::observe(id, probe).await?;
+    }
+    let status = supervisor::status(&report, suite_ok, command == cmd);
+    report["status"] = json!(status);
+    report["receipt_sha"] = json!(supervisor::binding(&report));
+    Ok(report)
+}
+
+pub fn may_apply(root: &Path, selected: &str, report: &Value) -> Result<bool> {
+    Ok(report["status"] == "Verified"
+        && report["supervisor"]["matched"] == true
+        && report["changeset_sha"].is_string()
+        && report["receipt_sha"] == supervisor::binding(report)
+        && verified(root, selected, report)?)
 }
 
 fn harness_ids_ok(before: &Value, after: &Value) -> bool {
@@ -425,13 +460,15 @@ fn harness_ids_ok(before: &Value, after: &Value) -> bool {
     }
 }
 
-pub fn verified(root: &Path, selected: &str, report: &Value) -> Result<bool> {
+// Structural suite consistency only. A positive result is necessary but
+// insufficient for protected writes. The public gate is may_apply.
+fn verified(root: &Path, selected: &str, report: &Value) -> Result<bool> {
     let (key, _, cmd) = runtime(root, selected)?;
     // Fail closed: recompute solely from raw output (evidence fields are
     // ignored). Both runs must carry output; omission/null cannot verify.
     // The standard unittest command runs through an injected harness
-    // whose counts and test-id set cannot be produced by printing to
-    // stdout; other commands still rely on hardened text parsing
+    // whose counts and test-id set are observations from project-controlled
+    // stdout. Other commands also rely on hardened text parsing
     // (terminal, single-claim) -- not an attestation.
     let evidence = |section: &Value| -> Option<Value> {
         let output = section["output"].as_str()?;
