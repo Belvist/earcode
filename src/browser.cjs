@@ -397,6 +397,10 @@ async function start(density = 1) {
       const u = valid(ws.url().replace(/^ws/, 'http'))
       if (isLocal(u)) check(new URL(where(focused())).origin === u.origin)
       check(ws.url().startsWith('wss://'))
+      // Validate the public answer set before connecting (the driver
+      // re-resolves itself; this closes the plain private-answer case
+      // and keeps WS behind the same destination policy as HTTP).
+      await destination(ws.url().replace(/^ws/, 'http'))
       ws.connectToServer()
     } catch {
       ws.close()

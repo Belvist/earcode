@@ -24,7 +24,7 @@ Browser access remains opt-in per request. Opening a local site yourself and gra
 
 ## EARAI Lab · 0.3.0-rc.3
 
-With protected writes enabled, only `Verified` authorizes a patch. Independent checking currently supports simple Python unittest examples with integer inputs and expected integer results. Node, Rust and other Python reports can still be inspected, but a passing project log alone cannot authorize protected writes. [Coverage and limitations](SECURITY_MATRIX.md).
+With protected writes enabled, only `Verified` authorizes a patch. Independent checking currently supports simple Python unittest examples with integer inputs and expected integer results. Node, Rust and other Python reports can still be inspected, but a passing project log alone cannot authorize protected writes. [Coverage and limitations](docs/SECURITY_MATRIX.md).
 
 Press **⌘4 → Try the discount example** for two real Python test runs on temporary code. This works without a model. In a patch card, use **Test before applying → Compare**. The same test runs in separate containers on the original and proposed contents. Reject a failed patch or send its report back for revision. Inspect the output first, especially with cloud providers.
 

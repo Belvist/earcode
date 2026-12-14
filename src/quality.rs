@@ -17,6 +17,10 @@ fn assertion(s: &str) -> bool {
     .iter()
     .any(|x| s.contains(x))
 }
+pub(crate) fn is_test_path(path: &str) -> bool {
+    test(path)
+}
+
 fn test(path: &str) -> bool {
     let s = path.to_lowercase();
     let orig: Vec<&str> = path.split(['/', '\\']).collect();

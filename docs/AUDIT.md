@@ -1,7 +1,7 @@
 # EARAI · M2.1 acceptance record
 
 The starting revision was [c50f452](https://github.com/Belvist/earcode/commit/c50f4528c2402ea44b538dcc98d2c0436aec28c8d12d98b8823a148ed8bd137d).
-This is an engineering record. See the [control matrix](../SECURITY_MATRIX.md)
+This is an engineering record. See the [control matrix](SECURITY_MATRIX.md)
 and [threat model](THREAT_MODEL.md) for coverage and residual risks.
 
 ## M1 follow-up
@@ -13,11 +13,12 @@ and [threat model](THREAT_MODEL.md) for coverage and residual risks.
 
 ## Evidence and limits
 
+- `cargo test --locked` on branch `m21/trust-controls`: 75 passed, 0 failed (observed for SECURITY_MATRIX.md; clippy/fmt/Python/Node gates were not run there — see its test-matrix summary).
 - Run `./scripts/self-check.sh` on an installed local toolchain. Run `./scripts/package.sh` and `./scripts/verify.sh` for the bundled macOS application. Run `node tests/network.cjs` with Playwright Chromium installed. Tests use disposable directories and loopback fixtures.
 - `tests/security.py` verifies persisted outcomes through the owner API. It checks unchanged contents after denied actions and after an unrelated passing suite. `tests/network.cjs` counts requests to its local fixture, including after access revocation. A self-signed TLS fixture checks that Chromium sends the original server name and rejects the certificate before any HTTP request.
 - `src/model/secret_cases.json` is synthetic. The positive label means outbound transmission must be denied, including ambiguous credentials. No real keys or user files are required. Run `cargo test --locked secret_corpus -- --nocapture`. Of 37 cases, 21 were denied and 16 were allowed, with zero misclassifications. Precision and recall were both 100% on these examples only.
 - A release-mode Rust test process on Apple Silicon scanned 1,000,000 bytes of repeated ASCII source in a median of 6.22 ms across five fresh processes. The maximum resident size reported by `/usr/bin/time -l` was 11,223,040 bytes for the entire test process. This includes the fixture, runtime and allocator. It does not isolate the scanner's allocations.
-- **M2 remains open**. The only independent test oracle in this revision checks integer examples for simple Python functions. Node, Rust and more complex Python suites report observations. Broader independent coverage, OS network confinement, live public TLS/WSS compatibility and external review remain outstanding.
+- **M2 trust controls are merged on `m21/trust-controls`; broader M2 items remain open**. The only independent test oracle in this revision checks integer examples for simple Python functions. Node, Rust and more complex Python suites report observations. Broader independent coverage, OS network confinement, live public TLS/WSS compatibility and external review remain outstanding.
 
 ## Earlier audit items
 

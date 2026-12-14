@@ -93,11 +93,13 @@ pub(super) fn plan(snap: &Snapshot, change: &Change) -> Option<Probe> {
         return None;
     }
     let driver = format!(
-        r#"import json,runpy
+        r#"import json,os,runpy
+_dumps=json.dumps
 module=runpy.run_path("candidate.py")
 calls={}
 observed=[module[name](*args) for name,args in calls]
-print(json.dumps(observed, allow_nan=False))
+os.write(1,(_dumps(observed,allow_nan=False)+"\n").encode())
+os._exit(0)
 "#,
         json!(inputs)
     );
