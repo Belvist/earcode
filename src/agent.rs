@@ -306,7 +306,7 @@ pub async fn run(
     if cfg.autonomous && project.private.is_none() && outcome.is_ok() && !declined {
         let journal = applied.lock().unwrap().clone();
         let done_idx = chat.turns.len() - 1;
-        write_journal(&project, &chat.id, done_idx, &journal, true);
+        let _ = write_journal(&project, &chat.id, done_idx, &journal, true);
         let _ = fs::remove_file(journal_path(&project, &chat.id, done_idx));
     }
     app.review.lock().unwrap().take();
@@ -562,7 +562,8 @@ enum Verdict {
 }
 
 fn parse_verdict(text: &str) -> Verdict {
-    // Tolerate a short preamble: scan the first three non-empty lines.
+    // Tolerate a short preamble: scan the first three non-empty lines
+    // for a strict verdict token right after the colon.
     for line in text
         .lines()
         .map(str::trim)
@@ -570,12 +571,17 @@ fn parse_verdict(text: &str) -> Verdict {
         .take(3)
     {
         let up = line.to_uppercase();
-        if up.contains("VERDICT: OK") {
+        let Some(rest) = up.strip_prefix("VERDICT:") else {
+            continue;
+        };
+        let rest = rest.trim();
+        if rest == "OK" {
             return Verdict::Approved;
         }
-        if up.contains("VERDICT: ISSUES") {
+        if rest == "ISSUES" || rest.starts_with("ISSUES ") || rest.starts_with("ISSUES:") {
             return Verdict::Rejected(clip(text, 1500).to_string());
         }
+        return Verdict::InvalidResponse;
     }
     Verdict::InvalidResponse
 }
@@ -690,26 +696,30 @@ fn write_journal(
     turn_idx: usize,
     entries: &[AppliedChange],
     committed: bool,
-) {
-    let _ = fs::create_dir_all(&project.data);
+) -> Result<()> {
+    fs::create_dir_all(&project.data)?;
     let value = json!({"chat": chat_id, "turn": turn_idx, "committed": committed, "entries": entries.iter().map(|e| json!({"step": e.step, "path": e.path, "before": e.before, "after": e.after})).collect::<Vec<_>>()});
     let path = journal_path(project, chat_id, turn_idx);
     // Atomic replace: a crash mid-write must not corrupt the
     // previous good journal.
     let tmp = path.with_extension("json.tmp");
-    if let Ok(mut f) = fs::File::create(&tmp) {
+    {
+        let mut f = fs::File::create(&tmp)?;
         use std::io::Write as _;
-        let _ = f.write_all(value.to_string().as_bytes());
-        let _ = f.sync_all();
-        let _ = fs::rename(&tmp, &path);
+        f.write_all(value.to_string().as_bytes())
+            .context("Не удалось записать журнал транзакции")?;
+        f.sync_all()
+            .context("Не удалось синхронизировать журнал транзакции")?;
     }
+    fs::rename(&tmp, &path).context("Не удалось сохранить журнал транзакции")?;
+    Ok(())
 }
 
 /// Restore project files from journals left by crashed autonomous
 /// turns. Committed journals are simply discarded; uncommitted ones
 /// are rolled back entry by entry (CAS-checked) and removed only
 /// when every entry is clean. Returns restored entry count.
-fn recover_transactions(project: &Project) -> usize {
+pub(crate) fn recover_transactions(project: &Project) -> usize {
     let Ok(entries) = fs::read_dir(&project.data) else {
         return 0;
     };
@@ -744,7 +754,18 @@ fn recover_transactions(project: &Project) -> usize {
                 before: e["before"].as_str().map(str::to_string),
                 after: e["after"].as_str().unwrap_or_default().to_string(),
             };
-            let cur = crate::workspace::read(&project.root, &change.path).ok();
+            let exists = project.root.join(&change.path).symlink_metadata().is_ok();
+            let cur = if exists {
+                match crate::workspace::read(&project.root, &change.path) {
+                    Ok(c) => Some(c),
+                    Err(_) => {
+                        clean = false;
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
             let done = match (&change.before, &cur) {
                 (Some(b), Some(c)) if b == c => true,
                 (None, None) => true,
@@ -890,6 +911,7 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
     let turn_idx = chat.turns.len() - 1;
     let mut wrote = false;
     let mut rounds = 0;
+    let mut last_approved = true;
     let mut recent_reads = std::collections::BTreeSet::new();
     for pass in 0..cfg.step_limit {
         if pass + 1 == cfg.step_limit {
@@ -958,15 +980,26 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
                 && team > 0
             {
                 rounds += 1;
-                if let Verdict::Rejected(issues) =
-                    verifier_pass(app, cfg, chat, &answer, tx).await?
-                {
-                    messages.push(json!({"role":"assistant","content":clip(&answer, 1800)}));
-                    messages.push(json!({"role":"user","content":format!("Independent review found issues; fix them or explain why they are not valid, then finish:\n{issues}")}));
-                    chat.turns.last_mut().unwrap().answer.clear();
-                    emit(tx, json!({"event":"retry"}));
-                    continue;
+                match verifier_pass(app, cfg, chat, &answer, tx).await? {
+                    Verdict::Approved => {
+                        last_approved = true;
+                    }
+                    Verdict::Rejected(issues) => {
+                        last_approved = false;
+                        messages.push(json!({"role":"assistant","content":clip(&answer, 1800)}));
+                        messages.push(json!({"role":"user","content":format!("Independent review found issues; fix them or explain why they are not valid, then finish:\n{issues}")}));
+                        chat.turns.last_mut().unwrap().answer.clear();
+                        emit(tx, json!({"event":"retry"}));
+                        continue;
+                    }
+                    _ => {
+                        last_approved = false;
+                    }
                 }
+            }
+            if rounds > 0 && !last_approved {
+                chat.turns.last_mut().unwrap().error =
+                    "Верификатор не одобрил результат или недоступен (см. шаг проверки)".into();
             }
             return Ok(());
         };
@@ -1032,7 +1065,7 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
                     applied.lock().unwrap().push(entry);
                     if cfg.autonomous && project.private.is_none() {
                         let snap = applied.lock().unwrap().clone();
-                        write_journal(project, &chat.id, turn_idx, &snap, false);
+                        write_journal(project, &chat.id, turn_idx, &snap, false)?;
                     }
                 }
                 text
@@ -1470,6 +1503,10 @@ mod tests {
             parse_verdict("Review complete:\nVERDICT: ISSUES\n- missing test"),
             Verdict::Rejected(_)
         ));
+        assert_eq!(
+            parse_verdict("VERDICT: OK is not justified"),
+            Verdict::InvalidResponse
+        );
         assert_eq!(parse_verdict(""), Verdict::InvalidResponse);
     }
     #[test]
@@ -1527,14 +1564,14 @@ mod tests {
             before: Some("one".into()),
             after: "two".into(),
         }];
-        write_journal(&project, "chat1", 0, &entries, false);
+        write_journal(&project, "chat1", 0, &entries, false)?;
         assert_eq!(recover_transactions(&project), 1);
         assert_eq!(fs::read_to_string(root.join("a.txt"))?, "one");
         assert!(!journal_path(&project, "chat1", 0).exists());
         // Conflict: external edit since the journal — file untouched,
         // journal kept for manual resolution.
         fs::write(root.join("a.txt"), "external")?;
-        write_journal(&project, "chat1", 0, &entries, false);
+        write_journal(&project, "chat1", 0, &entries, false)?;
         assert_eq!(recover_transactions(&project), 0);
         assert_eq!(fs::read_to_string(root.join("a.txt"))?, "external");
         assert!(journal_path(&project, "chat1", 0).exists());

@@ -1426,6 +1426,12 @@ async function send(confirmed = '') {
         if (stick) scrollEnd()
       }
     }
+    if (!finished && chat?.id) {
+      try {
+        chat = await api('chat', { id: chat.id })
+        finished = true
+      } catch {}
+    }
     if (!finished) throw Error('Соединение прервано')
   } catch (e) {
     t.error = e.message

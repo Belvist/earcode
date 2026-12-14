@@ -400,6 +400,7 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             app.bridge.lock().unwrap().take();
             app.browser.reset().await;
             app.select(PathBuf::from(param(&v, "path")?))?;
+            agent::recover_transactions(&app.project());
             app.temporary.lock().unwrap().take();
             app.snapshot(v["deferFiles"] == true).await?
         }
@@ -825,6 +826,7 @@ async fn start() -> Result<(String, bool)> {
         browser: Arc::default(),
     });
     app.select(root)?;
+    agent::recover_transactions(&app.project());
     let monitor = Arc::downgrade(&app);
     tokio::spawn(async move {
         loop {

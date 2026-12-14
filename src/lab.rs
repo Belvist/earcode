@@ -446,11 +446,15 @@ pub fn verified(root: &Path, selected: &str, report: &Value) -> Result<bool> {
     let count = after_ev["passed"].as_u64().unwrap_or(0);
     let old = before_ev["discovered"].as_u64().unwrap_or(0);
     let current = after_ev["discovered"].as_u64();
+    let python_std = key == "python" && cmd.trim() == "python3 -m unittest";
+    let harness_required_ok =
+        !python_std || (before_ev["harness"] == true && after_ev["harness"] == true);
     Ok(report["runtime"] == key
         && report["command"] == cmd
         && count > 0
         && current == Some(count)
         && count >= old
+        && harness_required_ok
         && harness_ids_ok(&before_ev, &after_ev)
         && report["after"]["exit"] == 0)
 }
@@ -496,19 +500,42 @@ mod tests {
         assert!(verified(d.path(), "python", &mk(&ids, &ids))?);
         assert!(verified(d.path(), "python", &mk(&ids[..1], &ids))?);
         assert!(!verified(d.path(), "python", &mk(&ids, &ids[..1]))?);
+        // Classic text summaries on both sides no longer verify for
+        // the standard python command: harness evidence is required.
+        let classic = json!({
+            "runtime": "python",
+            "command": "python3 -m unittest",
+            "before": {"exit": 0, "output": "Ran 2 tests in 0.01s\n\nOK"},
+            "after": {"exit": 0, "output": "Ran 2 tests in 0.01s\n\nOK"},
+        });
+        assert!(!verified(d.path(), "python", &classic)?);
         Ok(())
     }
     #[test]
     fn protected_suites_cannot_shrink_or_skip() -> Result<()> {
         let d = tempfile::tempdir()?;
+        // Python standard command: harness evidence required on both sides.
+        let py_line = |ids: &[&str], passed: u64, failed: u64| {
+            let sha = format!(
+                "{:x}",
+                <sha2::Sha256 as sha2::Digest>::digest(ids.join("\n").as_bytes())
+            );
+            format!(
+                "EARAI_HARNESS {}",
+                json!({"earai_harness":true,"discovered":ids.len(),"passed":passed,"failed":failed,"errors":0,"skipped":0,"ids_sha":sha,"ids":ids})
+            )
+        };
+        let py_ids = ["test_a.T.test_one", "test_a.T.test_two"];
+        let py_failed = py_line(&py_ids, 1, 1);
+        let py_ok = py_line(&py_ids, 2, 0);
+        let py_report = |after: &str| json!({"runtime":"python","command":"python3 -m unittest","before":{"exit":1,"output":py_failed},"after":{"exit":0,"output":after}});
+        assert!(verified(d.path(), "python", &py_report(&py_ok))?);
+        assert!(!verified(
+            d.path(),
+            "python",
+            &py_report(&py_line(&py_ids[..1], 1, 0))
+        )?);
         for (engine, failed, smaller, skipped, ok) in [
-            (
-                "python",
-                "Ran 2 tests in 0.01s\n\nFAILED (failures=1)",
-                "Ran 1 test in 0.01s\n\nOK",
-                "Ran 2 tests in 0.01s\n\nOK (skipped=1)",
-                "Ran 2 tests in 0.01s\n\nOK",
-            ),
             (
                 "node",
                 "# tests 2\n# pass 1\n# fail 1",
