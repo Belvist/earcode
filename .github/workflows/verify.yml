@@ -85,7 +85,8 @@ jobs:
       - run: docker pull python:3.12-slim && docker pull rust:1-slim && docker pull node:22-alpine
       - run: |
           export EARAI_EXE=$PWD/target/release/earai
-          for t in access devices autonomy commits lab preview ui layout beta browser performance scroll clarity fault_injection; do
+          node tests/network.cjs
+          for t in access devices autonomy commits lab preview ui layout beta browser performance scroll clarity fault_injection security; do
             echo "== tests/$t.py"
             python3 "tests/$t.py"
           done

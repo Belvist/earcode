@@ -556,7 +556,9 @@ fn classify_text(text: &str) -> Disposition {
     }
     let mut result = Disposition::Allowed;
     for (idx, _) in text.match_indices([':', '=']) {
-        let left = text[..idx].trim_end().trim_end_matches(['"', '\'', '`']);
+        let left = text[..idx]
+            .trim_end()
+            .trim_end_matches(['"', '\'', '`', '\\']);
         let name = left
             .rsplit(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_' && ch != '-')
             .next()
@@ -581,7 +583,15 @@ fn inspect_payload(v: &Value, depth: usize) -> Disposition {
         return Disposition::Unknown;
     }
     match v {
-        Value::String(s) => classify_text(s),
+        Value::String(s) => {
+            let value = s.trim();
+            if value.starts_with(['{', '['])
+                && let Ok(nested) = serde_json::from_str::<Value>(value)
+            {
+                return inspect_payload(&nested, depth + 1);
+            }
+            classify_text(s)
+        }
         Value::Object(map) => map.iter().fold(Disposition::Allowed, |state, (key, val)| {
             let kind = if credential(key) {
                 match val {
@@ -1081,7 +1091,7 @@ mod tests {
     #[test]
     fn secret_corpus() {
         let cases: Vec<(bool, Value)> =
-            serde_json::from_str(include_str!("../tests/secret_cases.json")).unwrap();
+            serde_json::from_str(include_str!("model/secret_cases.json")).unwrap();
         let (mut tp, mut fp, mut missed, mut tn) = (0, 0, 0, 0);
         for (idx, (blocked, value)) in cases.into_iter().enumerate() {
             let body = json!({"messages":[value],"model":"local","tools":tool_schema(false)});

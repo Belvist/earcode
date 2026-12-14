@@ -59,7 +59,7 @@
   "Файлы и чаты проекта": "Project files and chats",
   "Чаты": "Chats",
   "Файлы": "Files",
-  "Ничего не найдено": "No matches",
+  "Ничего не найдено": "Nothing found",
   "Можно добавить до 10 файлов": "Attach up to 10 files",
   "Завершить сеанс": "End session",
   "Сохраните или отмените правки перед сменой проекта": "Save or discard edits before switching projects",
@@ -477,7 +477,6 @@
   "файл проекта мог измениться": "the project file may have changed",
   "Показано 100 из": "Showing 100 of",
   "уточните запрос": "refine your search",
-  "Ничего не найдено": "Nothing found",
   "Авто по провайдеру": "Auto from provider",
   "Авто по серверу": "Auto from server",
   "Текущая модель не найдена у провайдера — выберите из списка или укажите вручную": "Current model was not found at the provider — pick from the list or type it manually",
@@ -491,5 +490,7 @@
   "Установлена актуальная версия": "You are on the latest version",
   "Скачиваю обновление и проверяю контрольную сумму": "Downloading update and verifying checksum…",
   "Обновлено": "Updated",
-  "Шаги агента": "Agent steps"
+  "Шаги агента": "Agent steps",
+  "Для этой правки нет независимой проверки. Запись заблокирована": "No independent check is available for this change. Write blocked",
+  "Независимая проверка не пройдена": "Independent check failed"
 }

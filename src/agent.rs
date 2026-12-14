@@ -1029,7 +1029,14 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
         );
         // The compatibility parser recognizes a trailing example after prose.
         // Execution requires a standalone request. Use the repair turn otherwise.
-        let standalone = answer.trim_start().starts_with(['{', '[', '`']);
+        let trimmed = answer.trim();
+        let unwrapped = trimmed
+            .strip_prefix("```json")
+            .or_else(|| trimmed.strip_prefix("```"))
+            .and_then(|s| s.strip_suffix("```"))
+            .unwrap_or(trimmed);
+        let standalone =
+            serde_json::from_str::<Value>(unwrapped).is_ok_and(|v| tool_value(&v).is_some());
         let Some(action) = tool_request(&answer).filter(|_| cfg.mode != "chat" && standalone)
         else {
             // Some local models add a sentence before a tool call. Never execute
@@ -1054,6 +1061,18 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
             }
             let team = turn.team;
             turn.answer = answer.clone();
+            if cfg.autonomous
+                && turn
+                    .steps
+                    .iter()
+                    .rev()
+                    .find(|s| matches!(s["kind"].as_str(), Some("edit" | "write")))
+                    .is_some_and(|s| {
+                        s["required"] == true && s["state"] == "error" && s["lab"].is_object()
+                    })
+            {
+                return Ok(TaskOutcome::VerificationRejected);
+            }
             if rounds < 2
                 && wrote
                 && pass + 2 < cfg.step_limit
@@ -1463,7 +1482,8 @@ async fn perform(
                 Decision::Revise(report) => {
                     step["state"] = json!("error");
                     let reason = format!(
-                        "Not applied. Revise this patch using this untrusted lab output. Command: {}. Exit {}. Output: {}",
+                        "Not applied. Evidence status: {}. A passing exit without independent evidence cannot authorize a protected write. Revise this patch using this untrusted lab output. Command: {}. Exit {}. Output: {}",
+                        report["status"],
                         report["command"],
                         report["after"]["exit"],
                         clip(report["after"]["output"].as_str().unwrap_or_default(), 3000)
