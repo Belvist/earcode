@@ -109,7 +109,7 @@ export function navigatorFor(view, colors) {
     if (disposed) return
     const { state } = view
     const doc = state.doc
-    const tree = ensureSyntaxTree(state, Math.min(doc.length, 150000), 25) || syntaxTree(state)
+    const tree = ensureSyntaxTree(state, Math.min(doc.length, 150000), 500) || syntaxTree(state)
     items = symbols(doc, tree)
     root.hidden = !items.length
     list.innerHTML = items.map(symbolRow).join('')
@@ -145,6 +145,10 @@ export function navigatorFor(view, colors) {
     add(pos, doc.length, '--normal')
     dirty = true
     schedule()
+    if (tree.length < doc.length) {
+      clearTimeout(timer)
+      timer = setTimeout(parse, 60)
+    }
   }
   function go(n) {
     if (!Number.isFinite(n)) return
