@@ -24,6 +24,24 @@ Numbering (I1–I10) as used in the M1 brief; mechanisms are today's code.
 Nothing is fully open; the partials above are the work list, not
 new promises. AUDIT.md rows A1/A2/A6/A8 carry the residual wording.
 
+## Milestone status notes (M1)
+
+- M1.2 shadow workspace + WAL commit phase: implemented in
+  `src/transaction.rs` as `create_shadow` (prepare_shadow in the
+  brief) / `apply_changeset` (commit_shadow in the brief) /
+  `recover_transactions`. Autonomous execution runs in the isolated
+  shadow copy; the changeset reaches the original only on Completed.
+- M1.3 durable protocol: implemented for the commit phase
+  (write-ahead journal before each apply, atomic rename,
+  committed-marker ordering, recovery at startup/open/turn start).
+  The execution phase is shadow-isolated instead of WAL journaled:
+  the original project is untouched until the commit phase applies
+  the changeset under the journal.
+- M1.4 fault injection: in progress. The python process-kill suite
+  is being added by the main agent (present in the working tree as
+  `tests/fault_injection.py` at the time of writing;
+  `tests/faults.py` was not present then).
+
 ## Target module layout
 
 Current monoliths: `src/agent.rs` (largest module), `src/main.rs`,

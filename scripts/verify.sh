@@ -32,6 +32,7 @@ done
 python3 tests/devices.py
 WK=1 python3 tests/devices.py
 python3 tests/autonomy.py
+python3 tests/fault_injection.py
 TEST_LANG=en CHROMIUM=1 python3 tests/autonomy.py
 python3 tests/performance.py
 python3 tests/scroll.py

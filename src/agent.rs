@@ -72,6 +72,7 @@ pub struct Project {
     pub root: PathBuf,
     pub data: PathBuf,
     pub private: Option<PrivateChats>,
+    pub(crate) origin_root: Option<PathBuf>,
 }
 pub type PrivateChats = std::sync::Arc<std::sync::Mutex<BTreeMap<String, Vec<u8>>>>;
 impl Project {
@@ -80,6 +81,7 @@ impl Project {
         root.hash(&mut h);
         Self {
             private: None,
+            origin_root: None,
             root,
             data: base.join(format!("{:016x}", h.finish())),
         }
@@ -183,6 +185,8 @@ pub(crate) struct Turn {
     pub(crate) steps: Vec<Value>,
     answer: String,
     error: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) outcome: Option<String>,
     elapsed: u64,
     #[serde(default)]
     usage: Option<model::Usage>,
@@ -241,6 +245,10 @@ pub async fn run(
     if recovered > 0 {
         emit(&tx, json!({"event":"recovered","count":recovered}));
     }
+    ensure!(
+        !(cfg.autonomous && project.private.is_some()),
+        "Автономный режим недоступен в приватном чате: изменения нельзя безопасно откатить без журнала"
+    );
     let mut chat = if request.id.is_empty() {
         Chat {
             id: Uuid::new_v4().to_string(),
@@ -255,6 +263,20 @@ pub async fn run(
         }
     } else {
         project.get(&request.id)?
+    };
+    let shadow = if cfg.autonomous && project.private.is_none() {
+        Some(crate::transaction::create_shadow(&project, &chat.id, chat.turns.len()).await?)
+    } else {
+        None
+    };
+    let gen_project = Project {
+        root: shadow
+            .as_ref()
+            .map(|(s, _)| s.clone())
+            .unwrap_or_else(|| project.root.clone()),
+        data: project.data.clone(),
+        private: project.private.clone(),
+        origin_root: Some(project.root.clone()),
     };
     let start = now();
     chat.updated = start;
@@ -288,14 +310,14 @@ pub async fn run(
         _=stop=>Err(anyhow::anyhow!("Остановлено")),
         _=tx.closed()=>Err(anyhow::anyhow!("Остановлено")),
         _=heartbeat=>Err(anyhow::anyhow!("Соединение закрыто")),
-        result=generate(&app,&project,&cfg,&mut chat,&tx,&applied)=>result,
+        result=generate(&app,&gen_project,&cfg,&mut chat,&tx,&applied,shadow.is_some())=>result,
     };
     // Rollback lives here, outside the generate future: cancellation
     // drops that future mid-await, but this code always runs. A
     // declined action in autonomous mode also rolls the turn back.
     let outcome_completed = matches!(outcome, Ok(TaskOutcome::Completed));
     let mut partial_rollback = false;
-    if cfg.autonomous && !outcome_completed {
+    if cfg.autonomous && shadow.is_none() && !outcome_completed {
         let journal = applied.lock().unwrap().clone();
         rollback_turn(&project, &mut chat, &journal);
         partial_rollback = journal.iter().any(|e| chat.undo.contains_key(&e.step));
@@ -305,16 +327,71 @@ pub async fn run(
     }
     let mut journal_committed = false;
     let mut commit_failed = false;
-    if cfg.autonomous && project.private.is_none() && outcome_completed {
-        let journal = applied.lock().unwrap().clone();
-        let done_idx = chat.turns.len() - 1;
-        if write_journal(&project, &chat.id, done_idx, &journal, true).is_ok() {
-            journal_committed = true;
-        } else {
-            commit_failed = true;
-            rollback_turn(&project, &mut chat, &journal);
-            partial_rollback = journal.iter().any(|e| chat.undo.contains_key(&e.step));
+    let mut apply_error: Option<String> = None;
+    if cfg.autonomous && outcome_completed {
+        if let Some((shadow_root, base_root)) = &shadow {
+            match crate::transaction::apply_changeset(
+                &project,
+                shadow_root,
+                base_root,
+                &chat.id,
+                chat.turns.len() - 1,
+            )
+            .await
+            {
+                Ok(()) => {
+                    journal_committed = true;
+                    let _ = fs::remove_dir_all(shadow_root);
+                    let _ = fs::remove_dir_all(base_root);
+                }
+                Err(e) => {
+                    commit_failed = true;
+                    apply_error = Some(e.to_string());
+                    if !matches!(e, crate::transaction::ApplyError::Partial(_)) {
+                        let journal = applied.lock().unwrap().clone();
+                        for entry in &journal {
+                            chat.undo.remove(&entry.step);
+                        }
+                        for s in chat.turns.last_mut().unwrap().steps.iter_mut().filter(|s| {
+                            journal
+                                .iter()
+                                .any(|e| e.step == s["id"].as_str().unwrap_or_default())
+                        }) {
+                            s["state"] = json!("undone");
+                        }
+                    }
+                    let _ = fs::remove_dir_all(shadow_root);
+                    let _ = fs::remove_dir_all(base_root);
+                }
+            }
+        } else if project.private.is_none() {
+            let journal = applied.lock().unwrap().clone();
+            let done_idx = chat.turns.len() - 1;
+            if write_journal(&project, &chat.id, done_idx, &journal, true).is_ok() {
+                journal_committed = true;
+            } else {
+                commit_failed = true;
+                rollback_turn(&project, &mut chat, &journal);
+                partial_rollback = journal.iter().any(|e| chat.undo.contains_key(&e.step));
+            }
         }
+    }
+    if !outcome_completed && let Some((shadow_root, base_root)) = &shadow {
+        // Shadow discarded: its undo entries must not linger as
+        // phantom undoable steps against the untouched original.
+        let journal = applied.lock().unwrap().clone();
+        for e in &journal {
+            chat.undo.remove(&e.step);
+        }
+        for s in chat.turns.last_mut().unwrap().steps.iter_mut().filter(|s| {
+            journal
+                .iter()
+                .any(|e| e.step == s["id"].as_str().unwrap_or_default())
+        }) {
+            s["state"] = json!("undone");
+        }
+        let _ = fs::remove_dir_all(shadow_root);
+        let _ = fs::remove_dir_all(base_root);
     }
     app.review.lock().unwrap().take();
     let turn = chat.turns.last_mut().unwrap();
@@ -355,11 +432,20 @@ pub async fn run(
             }
         }
         Ok(TaskOutcome::Completed) => {
-            if commit_failed {
-                turn.error = "Не удалось сохранить журнал транзакции; изменения откачены".into();
+            if let Some(e) = &apply_error {
+                turn.error = e.clone();
+            } else if commit_failed {
+                turn.error = "Не удалось сохранить журнал транзакции; изменения откащены".into();
             }
         }
     }
+    turn.outcome = Some(match &outcome {
+        Ok(TaskOutcome::Completed) if apply_error.is_none() && !commit_failed => {
+            "completed".to_string()
+        }
+        Ok(_) => "failed".to_string(),
+        Err(_) => "failed".to_string(),
+    });
     turn.elapsed = now().saturating_sub(start);
     project.save(&chat)?;
     if journal_committed {
@@ -606,6 +692,7 @@ enum Verdict {
 fn parse_verdict(text: &str) -> Verdict {
     // Tolerate a short preamble: scan the first three non-empty lines
     // for a strict verdict token right after the colon.
+    let mut ok = false;
     for line in text
         .lines()
         .map(str::trim)
@@ -616,16 +703,19 @@ fn parse_verdict(text: &str) -> Verdict {
         let Some(rest) = up.strip_prefix("VERDICT:") else {
             continue;
         };
-        let rest = rest.trim();
+        let rest = rest.trim().trim_end_matches('.');
         if rest == "OK" {
-            return Verdict::Approved;
+            ok = true;
         }
         if rest == "ISSUES" || rest.starts_with("ISSUES ") || rest.starts_with("ISSUES:") {
             return Verdict::Rejected(clip(text, 1500).to_string());
         }
-        return Verdict::InvalidResponse;
     }
-    Verdict::InvalidResponse
+    if ok {
+        Verdict::Approved
+    } else {
+        Verdict::InvalidResponse
+    }
 }
 
 /// Independent post-work review by a fresh model call. Returns the
@@ -709,6 +799,12 @@ async fn verifier_pass(
     Ok(verdict)
 }
 
+/// Root the lab-required policy keys on: the original project root
+/// for shadow (isolated) execution, else the project root itself.
+fn effective_root(project: &Project) -> &std::path::PathBuf {
+    project.origin_root.as_ref().unwrap_or(&project.root)
+}
+
 /// Unified task outcome: the single source of truth for whether a
 /// turn's changes may be committed. `Err` from generate means Failed;
 /// Ok(_) carries the business result.
@@ -728,8 +824,9 @@ async fn generate(
     chat: &mut Chat,
     tx: &Events,
     applied: &std::sync::Arc<std::sync::Mutex<Vec<AppliedChange>>>,
+    isolated: bool,
 ) -> Result<TaskOutcome> {
-    generate_inner(app, project, cfg, chat, tx, applied).await
+    generate_inner(app, project, cfg, chat, tx, applied, isolated).await
 }
 
 async fn generate_inner(
@@ -739,6 +836,7 @@ async fn generate_inner(
     chat: &mut Chat,
     tx: &Events,
     applied: &std::sync::Arc<std::sync::Mutex<Vec<AppliedChange>>>,
+    isolated: bool,
 ) -> Result<TaskOutcome> {
     let files = if cfg.mode == "chat" {
         Vec::new()
@@ -757,7 +855,7 @@ async fn generate_inner(
             .lock()
             .unwrap()
             .lab_required
-            .contains(&project.root)
+            .contains(effective_root(project))
         {
             system.push_str(" Writes must pass the project's automatic before/after tests. Fix failing revisions before continuing.");
         }
@@ -914,7 +1012,8 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
                     }
                 }
             }
-            if rounds > 0 && !matches!(last_verdict, Some(Verdict::Approved)) {
+            let verification_required = wrote && cfg.mode == "agent" && !cfg.cloud() && team > 0;
+            if verification_required && !matches!(last_verdict, Some(Verdict::Approved)) {
                 chat.turns.last_mut().unwrap().error =
                     "Верификатор не одобрил результат или недоступен (см. шаг проверки)".into();
                 return Ok(match &last_verdict {
@@ -985,7 +1084,7 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
                     };
                     chat.undo.insert(step_id, change);
                     applied.lock().unwrap().push(entry);
-                    if cfg.autonomous && project.private.is_none() {
+                    if cfg.autonomous && !isolated && project.private.is_none() {
                         let snap = applied.lock().unwrap().clone();
                         write_journal(project, &chat.id, turn_idx, &snap, false)?;
                     }
@@ -1206,7 +1305,13 @@ async fn perform(
             };
             if let Some(ch) = &change {
                 crate::quality::agent_check(ch, cfg.protect_tests)?;
-                step["required"] = json!(app.prefs.lock().unwrap().lab_required.contains(root));
+                step["required"] = json!(
+                    app.prefs
+                        .lock()
+                        .unwrap()
+                        .lab_required
+                        .contains(effective_root(project))
+                );
                 step["diff"] = json!(ch.diff());
                 if step["required"] == true {
                     ensure!(
@@ -1430,6 +1535,10 @@ mod tests {
             Verdict::InvalidResponse
         );
         assert_eq!(parse_verdict(""), Verdict::InvalidResponse);
+        assert!(matches!(
+            parse_verdict("VERDICT: OK\nVERDICT: ISSUES\n- x"),
+            Verdict::Rejected(_)
+        ));
     }
     #[test]
     fn rollback_turn_restores_applied_changes() -> Result<()> {

@@ -1321,6 +1321,14 @@ async function send(confirmed = '') {
   let finished = false,
     partial = '',
     nextPaint = 0
+  const snapshotCurrent = (snap) => {
+    const lastTurn = snap?.turns?.[snap.turns.length - 1]
+    return (
+      snap?.turns?.length === chat?.turns.length &&
+      lastTurn?.prompt === prompt &&
+      !!(lastTurn?.error || lastTurn?.elapsed)
+    )
+  }
   try {
     const res = await api(
       'send',
@@ -1428,8 +1436,11 @@ async function send(confirmed = '') {
     }
     if (!finished && chat?.id) {
       try {
-        chat = await api('chat', { id: chat.id })
-        finished = true
+        const snap = await api('chat', { id: chat.id })
+        if (snapshotCurrent(snap)) {
+          chat = snap
+          finished = true
+        }
       } catch {}
     }
     if (!finished) throw Error('Соединение прервано')
@@ -1437,13 +1448,8 @@ async function send(confirmed = '') {
     let resynced = false
     if (chat?.id) {
       try {
-        const snap = await api('chat', { id: chat.id }),
-          lastTurn = snap?.turns?.[snap.turns.length - 1]
-        if (
-          snap?.turns?.length === chat.turns.length &&
-          lastTurn?.prompt === prompt &&
-          (lastTurn.error || lastTurn.elapsed)
-        ) {
+        const snap = await api('chat', { id: chat.id })
+        if (snapshotCurrent(snap)) {
           chat = snap
           resynced = true
         }
