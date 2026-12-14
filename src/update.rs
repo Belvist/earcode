@@ -4,6 +4,8 @@
 //! anything is replaced, and the previous installation is kept
 //! next to the new one.
 use anyhow::{Context, Result, ensure};
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+use anyhow::bail;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
@@ -285,7 +287,7 @@ fn apply(file: &Path, tag: &str) -> Result<String> {
 }
 
 #[cfg(target_os = "linux")]
-fn find_binary(dir: &Path, depth: usize) -> Option<PathBuf> {
+fn find_binary(dir: &Path, depth: usize) -> Option<std::path::PathBuf> {
     if depth == 0 {
         return None;
     }
