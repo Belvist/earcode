@@ -472,6 +472,32 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
         }
         "undo" => {
             let _lock = idle()?;
+            if peer.is_some() {
+                let chat = project.get(param(&v, "id")?)?;
+                let change = chat
+                    .undo
+                    .get(param(&v, "step")?)
+                    .context("Откат недоступен")?;
+                ensure!(
+                    !app.prefs
+                        .lock()
+                        .unwrap()
+                        .lab_required
+                        .contains(&project.root),
+                    "Lab-required projects must be edited from the host"
+                );
+                ensure!(
+                    !change
+                        .path
+                        .split(['/', '\\'])
+                        .any(|c| c.starts_with('.') && c != "."),
+                    "Hidden files require manual review"
+                );
+                ensure!(
+                    !crate::quality::is_test_path(&change.path),
+                    "Existing tests are protected"
+                );
+            }
             project.undo(param(&v, "id")?, param(&v, "step")?)?
         }
         "settings" => {

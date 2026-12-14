@@ -16,8 +16,8 @@ Numbering (I1–I10) as used in the M1 brief; mechanisms are today's code.
 | I4 | Only authentic tool calls execute: line-start/trailing single JSON object, or native `tool_calls` assembled by `Decoder`; truncated calls never execute | `tool_request` parsing, `src/model.rs` `Decoder` (tests `decoder_tool_calls_*`) | met |
 | I5 | Model egress allowlist: loopback HTTP or the three cloud HTTPS hosts; redirects/proxy off | `Settings::check` in `src/model.rs` | met |
 | I6 | Owner API is loopback + `x-earai` token + exact Host/Origin; paired devices get a per-op allowlist, no terminal/open/settings for edit devices, lab-required and existing-test protections apply | `src/main.rs` surface auth, `src/devices.rs`, `quality::agent_check` | met |
-| I7 | Autonomous browser actions: read/find/scroll/hover may auto-run on an owner-opened origin; click/fill/select always ask | `browser_auto_ok` in `src/agent.rs` | partial: DNS-rebinding TOCTOU residual (AUDIT A3) |
-| I8 | Lab evidence is recomputed and fails closed; forged/partial summaries never verify | `lab::verified()` + injected harness (ids/sha, `src/lab.rs`) | partial: residuals in AUDIT A2 |
+| I7 | Autonomous browser actions: read/find/scroll/hover may auto-run on an owner-opened origin; click/fill/select always ask | `browser_auto_ok` in `src/agent.rs`; numeric-destination egress proxy in `src/browser.cjs` | partial: application-level enforcement only, no OS firewall guarantee (AUDIT A3) |
+| I8 | Lab evidence is recomputed and fails closed; forged/partial summaries never verify | `lab::verified()` suite consistency + injected harness (ids/sha) + `lab::may_apply()` with the supervisor oracle and receipt (`src/lab.rs`, `src/lab/supervisor.rs`) | partial: oracle covers simple Python integer examples only (AUDIT A2) |
 | I9 | Typed verifier verdict gates commit when the verifier runs (agent mode, wrote, local, team>0, budget allows): only Approved commits; an outcome-deciding non-Approved verdict marks the turn error and rolls the autonomous turn back (a later declined step supersedes it); otherwise no verdict gate applies; rounds bounded | `Verdict`/`TaskOutcome` in `src/agent.rs` (`rounds < 2`, `pass + 2 < step_limit`) | partial: summary+diffs only, local/team-gated (AUDIT A6) |
 | I10 | Event/memory growth is bounded; dropping telemetry never corrupts state | Agent channel `bounded(512)`, telemetry dropped, critical events 10s backpressure (`emit_critical`); bridge SSE stays unbounded but capped by the Decoder text cap (1,000,000) and `max_tokens` | partial: bridge unbounded by design (AUDIT A8); single global `busy` lock accepted (A7) |
 
@@ -37,10 +37,9 @@ new promises. AUDIT.md rows A1/A2/A6/A8 carry the residual wording.
   The execution phase is shadow-isolated instead of WAL journaled:
   the original project is untouched until the commit phase applies
   the changeset under the journal.
-- M1.4 fault injection: in progress. The python process-kill suite
-  is being added by the main agent (present in the working tree as
-  `tests/fault_injection.py` at the time of writing;
-  `tests/faults.py` was not present then).
+- M1.4 fault injection: present as `tests/fault_injection.py`
+  (five `EARAI_FAULTPOINT` scenarios, crash-during-recovery at
+  `recovery-mid`/`recovery-metadata`, and a real-SIGKILL scenario).
 
 ## Target module layout
 
@@ -119,7 +118,7 @@ Current monoliths: `src/agent.rs` (largest module), `src/main.rs`,
 - Visual/UI features beyond the resync fix already landed.
 - AST/LSP/code intelligence or incremental indexing (AUDIT roadmap 4).
 - New model providers/models or structured tool-result protocol (A5).
-- Per-model scheduler/queues revisiting A7; browser IP pinning (A3).
+- Per-model scheduler/queues revisiting A7; OS-level network confinement (AUDIT A3 residual).
 - Any change to the wire protocol, journal format, or commit order.
 
 ## Status after M1 stabilization
@@ -133,10 +132,10 @@ the anchors. Anything not re-checked this pass is marked unchanged.
 | I2 | partial | Shadow + WAL verified: `create_shadow`, `apply_changeset` journals before each entry (`write_journal`, `src/transaction.rs`), atomic rename + dir sync. Residuals unchanged: non-shadow apply→journal window, browser side effects not journaled, shadow deletions not in the changeset |
 | I3 | met | `tokio::select!` in `run()` (stop / tx closed / heartbeat / generate) with rollback after the select, outside the generate future; declined step returns `TaskOutcome::Declined` |
 | I4 | met | `tool_request` (line-start/trailing-only) in `src/agent.rs`; `Decoder` assembles native `tool_calls` in `src/model.rs`, truncated calls never execute (existing `decoder_tool_calls_*` tests) |
-| I5 | met, extended | `Settings::check` allowlist (three cloud HTTPS hosts / loopback HTTP, no URL credentials). Egress scan present in `src/model.rs`: cloud-only, fail-closed in `complete()` via `scan_messages`/`find_secret` (with a `secret_scan` test); the suite was verified green (`cargo test --locked`: 64 passed) when this note was corrected |
+| I5 | met, extended | `Settings::check` allowlist (three cloud HTTPS hosts / loopback HTTP, no URL credentials). Egress scan present in `src/model.rs`: cloud-only, fail-closed in `complete()` via `cloud_body`/`inspect_payload` on both attempts (`find_secret` is test-only; see `secret_scan`/`secret_corpus` tests); `cargo test --locked` observed green at 75 passed when this note was corrected |
 | I6 | met | Owner API loopback + `x-earai` token + exact Host/Origin (`api()` in `src/main.rs`); paired tiers in `src/devices.rs` (approval on host, session set to 8h `SESSION` at approve, per-op allowlist, shell off for devices in `perform()`); `quality::agent_check` protections |
-| I7 | partial | `browser_auto_ok` (`src/agent.rs`): read/find/scroll/hover may auto-run, click/fill/select always ask. DNS-rebinding TOCTOU residual unchanged (AUDIT A3) |
-| I8 | partial | Injected harness + `verified()` fail-closed for the standard python command (`src/lab.rs`); residuals unchanged (AUDIT A2: custom commands, framework subversion, >2000-test sha-only) |
+| I7 | partial | `browser_auto_ok` (`src/agent.rs`): read/find/scroll/hover may auto-run, click/fill/select always ask. DNS-rebinding addressed at the application layer by the authenticated numeric-destination egress proxy (`src/browser.cjs`); no OS firewall guarantee (AUDIT A3) |
+| I8 | partial | Injected harness + `verified()` suite consistency (necessary, not sufficient) and the `may_apply()` gate: `Verified` status + supervisor integer-oracle match + changeset-bound receipt (`src/lab.rs`, `src/lab/supervisor.rs`); residuals unchanged in scope (AUDIT A2: non-standard/custom commands and non-Python-integer suites never reach `Verified`) |
 | I9 | partial (by design) | `verification_required = wrote && mode==agent && !cloud && team>0` classified at `generate_inner` finish (`src/agent.rs`): only `Approved` yields `Completed`, otherwise `VerificationRejected/Unavailable/Incomplete`; rounds `< 2` plus `pass + 2 < step_limit`; `Turn.outcome` persisted in `run()` (`completed` only when Completed with no apply/commit failure, else `failed`). Still summary+diffs only, local/team-gated (AUDIT A6) |
 | I10 | partial (unchanged) | As recorded above: bridge SSE unbounded by design, single global `busy` lock accepted (AUDIT A7/A8) |
 
@@ -146,7 +145,7 @@ list, with this actual state:
 
 - P0 characterization: pins exist (`rollback_turn_restores_applied_changes`,
   journal recovery tests in `src/transaction.rs`, harness and verdict
-  tests); `cargo test --locked` verified green (64 passed) when
+  tests); `cargo test --locked` verified green (75 passed) when
   this note was corrected — clippy/fmt/python gates not re-run here.
 - P1 (transaction extraction): partially done — a single
   `src/transaction.rs` holds journal/recovery/changeset/shadow and
@@ -157,6 +156,6 @@ list, with this actual state:
   `src/events/` or `src/security/` directory.
 - P2–P5: not started as module moves.
 - M1.4 fault injection: `tests/fault_injection.py` is present with
-  seven fault scenarios (five `EARAI_FAULTPOINT` points + recovery-mid + sigkill-mid-turn) (`after-shadow`, `before-apply`,
+  eight scenario executions (five `EARAI_FAULTPOINT` points + recovery-mid/recovery-metadata + sigkill-mid-turn) (`after-shadow`, `before-apply`,
   `apply-mid`, `after-apply` converge to the pre-task state;
   `after-mark` converges to the committed changeset).
