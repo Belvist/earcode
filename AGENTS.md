@@ -67,7 +67,7 @@ easier over time; still verify every change with the gates above.
 
 ## State
 
-- 0.3.0-rc.3 in progress (Cargo.toml; docs aligned). Ad-hoc signing
+- 0.3.0-rc.4 in progress (Cargo.toml; docs aligned). Ad-hoc signing
   only — no Developer ID/notarization unless `scripts/notarize.sh`.
 - Uncommitted WIP at audit time (browser DPR frames/zoom, scroll and
   clarity tests) was completed and verified together with the audit
