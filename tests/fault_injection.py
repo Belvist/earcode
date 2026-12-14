@@ -148,50 +148,51 @@ scenario("after-mark", expect_new=True)
 
 # Crash DURING recovery: first crash at apply-mid leaves an uncommitted
 # journal; second launch crashes mid-recovery; third must converge.
-with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), FakeProvider) as srv:
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    root = Path(tmp) / "proj"
-    root.mkdir()
-    (root / "a.txt").write_text("one\n")
-    home = Path(tmp) / "profile"
-    (home / "chats").mkdir(parents=True)
-    (home / "preferences.json").write_text(
-        json.dumps({
-            "settings": {"endpoint": f"http://127.0.0.1:{srv.server_port}/v1", "model": "demo"},
-            "recent": [],
-        })
-    )
-    exe = os.getenv("EARAI_EXE", "target/release/earai")
-    p1 = launch(exe, root, home, "apply-mid")
-    try:
-        base, token = read_url(p1)
+for checkpoint in ("recovery-mid","recovery-metadata"):
+    with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), FakeProvider) as srv:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        root = Path(tmp) / "proj"
+        root.mkdir()
+        (root / "a.txt").write_text("one\n")
+        home = Path(tmp) / "profile"
+        (home / "chats").mkdir(parents=True)
+        (home / "preferences.json").write_text(
+            json.dumps({
+                "settings": {"endpoint": f"http://127.0.0.1:{srv.server_port}/v1", "model": "demo"},
+                "recent": [],
+            })
+        )
+        exe = os.getenv("EARAI_EXE", "target/release/earai")
+        p1 = launch(exe, root, home, "apply-mid")
         try:
-            api(base, token, "send", prompt="Change files", autonomous=True, root=str(root.resolve()))
-        except Exception:
-            pass
-        assert p1.wait(timeout=30) == 137
-    finally:
-        if p1.poll() is None:
-            p1.terminate(); p1.wait(timeout=5)
-    p2 = launch(exe, root, home, "recovery-mid")
-    try:
-        code = p2.wait(timeout=30)
-        assert code == 137, code
-    finally:
-        if p2.poll() is None:
-            p2.terminate(); p2.wait(timeout=5)
-    p3 = launch(exe, root, home)
-    try:
-        base, token = read_url(p3)
-        assert (root / "a.txt").read_text() == "one\n"
-        assert not (root / "c.txt").exists()
-        assert not journals(home), journals(home)
-        chats = api(base, token, "list")
-        full = api(base, token, "chat", id=chats[0]["id"])
-        assert full["turns"][-1].get("outcome") == "rolled_back", full["turns"][-1].get("outcome")
-        print("FAULT recovery-mid: OK (converged after repeated crash)", flush=True)
-    finally:
-        p3.terminate(); p3.wait(timeout=5)
+            base, token = read_url(p1)
+            try:
+                api(base, token, "send", prompt="Change files", autonomous=True, root=str(root.resolve()))
+            except Exception:
+                pass
+            assert p1.wait(timeout=30) == 137
+        finally:
+            if p1.poll() is None:
+                p1.terminate(); p1.wait(timeout=5)
+        p2 = launch(exe, root, home, checkpoint)
+        try:
+            code = p2.wait(timeout=30)
+            assert code == 137, code
+        finally:
+            if p2.poll() is None:
+                p2.terminate(); p2.wait(timeout=5)
+        p3 = launch(exe, root, home)
+        try:
+            base, token = read_url(p3)
+            assert (root / "a.txt").read_text() == "one\n"
+            assert not (root / "c.txt").exists()
+            assert not journals(home), journals(home)
+            chats = api(base, token, "list")
+            full = api(base, token, "chat", id=chats[0]["id"])
+            assert full["turns"][-1].get("outcome") == "rolled_back", full["turns"][-1].get("outcome")
+            print(f"FAULT {checkpoint}: OK (converged after repeated crash)", flush=True)
+        finally:
+            p3.terminate(); p3.wait(timeout=5)
 
 # Real external SIGKILL mid-turn: the provider stalls on its second
 # call, so the kill lands after the first edit was applied in shadow.

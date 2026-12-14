@@ -315,6 +315,36 @@ pub async fn run(
     // Rollback lives here, outside the generate future: cancellation
     // drops that future mid-await, but this code always runs. A
     // declined action in autonomous mode also rolls the turn back.
+    let outcome = if cfg.autonomous && matches!(outcome, Ok(TaskOutcome::Completed)) {
+        let changes = applied.lock().unwrap().clone();
+        let digest = crate::transaction::reviewed_sha(&changes);
+        let turn = chat.turns.last().unwrap();
+        let approved = turn
+            .steps
+            .iter()
+            .rev()
+            .find(|s| s["kind"] == "verifier")
+            .is_some_and(|s| s["state"] == "ok" && s["changeset_sha"] == digest);
+        let require_lab = app
+            .prefs
+            .lock()
+            .unwrap()
+            .lab_required
+            .contains(effective_root(&project));
+        let tested = turn
+            .steps
+            .iter()
+            .rev()
+            .find(|s| matches!(s["kind"].as_str(), Some("write" | "edit")) && s["state"] == "ok")
+            .is_some_and(|s| s["lab"]["changeset_sha"] == digest);
+        if !changes.is_empty() && ((turn.team > 0 && !approved) || (require_lab && !tested)) {
+            Ok(TaskOutcome::VerificationIncomplete)
+        } else {
+            outcome
+        }
+    } else {
+        outcome
+    };
     let outcome_completed = matches!(outcome, Ok(TaskOutcome::Completed));
     let mut partial_rollback = false;
     if cfg.autonomous && shadow.is_none() && !outcome_completed {
@@ -327,27 +357,33 @@ pub async fn run(
     }
     let mut journal_committed = false;
     let mut commit_failed = false;
+    let mut recovery_required = false;
+    let mut conflict = false;
     let mut apply_error: Option<String> = None;
     if cfg.autonomous && outcome_completed {
         if let Some((shadow_root, base_root)) = &shadow {
+            let digest = crate::transaction::reviewed_sha(&applied.lock().unwrap());
             match crate::transaction::apply_changeset(
                 &project,
                 shadow_root,
                 base_root,
                 &chat.id,
                 chat.turns.len() - 1,
+                &digest,
             )
             .await
             {
                 Ok(()) => {
                     journal_committed = true;
-                    let _ = fs::remove_dir_all(shadow_root);
-                    let _ = fs::remove_dir_all(base_root);
                 }
                 Err(e) => {
                     commit_failed = true;
                     apply_error = Some(e.to_string());
-                    if !matches!(e, crate::transaction::ApplyError::Partial(_)) {
+                    partial_rollback = matches!(e, crate::transaction::ApplyError::Partial(_));
+                    recovery_required =
+                        matches!(e, crate::transaction::ApplyError::RecoveryRequired(_));
+                    conflict = matches!(e, crate::transaction::ApplyError::Conflict(_));
+                    if !partial_rollback && !recovery_required {
                         let journal = applied.lock().unwrap().clone();
                         for entry in &journal {
                             chat.undo.remove(&entry.step);
@@ -360,8 +396,6 @@ pub async fn run(
                             s["state"] = json!("undone");
                         }
                     }
-                    let _ = fs::remove_dir_all(shadow_root);
-                    let _ = fs::remove_dir_all(base_root);
                 }
             }
         } else if project.private.is_none() {
@@ -376,7 +410,7 @@ pub async fn run(
             }
         }
     }
-    if !outcome_completed && let Some((shadow_root, base_root)) = &shadow {
+    if !outcome_completed && shadow.is_some() {
         // Shadow discarded: its undo entries must not linger as
         // phantom undoable steps against the untouched original.
         let journal = applied.lock().unwrap().clone();
@@ -390,8 +424,6 @@ pub async fn run(
         }) {
             s["state"] = json!("undone");
         }
-        let _ = fs::remove_dir_all(shadow_root);
-        let _ = fs::remove_dir_all(base_root);
     }
     app.review.lock().unwrap().take();
     let turn = chat.turns.last_mut().unwrap();
@@ -439,15 +471,27 @@ pub async fn run(
             }
         }
     }
-    turn.outcome = Some(match &outcome {
-        Ok(TaskOutcome::Completed) if apply_error.is_none() && !commit_failed => {
-            "completed".to_string()
+    turn.outcome = Some(
+        match &outcome {
+            _ if partial_rollback => "partial",
+            _ if recovery_required => "recovery_required",
+            _ if conflict => "conflict",
+            _ if commit_failed => "failed",
+            Ok(TaskOutcome::Completed) => "completed",
+            Ok(TaskOutcome::VerificationRejected) => "verification_rejected",
+            Ok(TaskOutcome::VerificationUnavailable) => "verification_unavailable",
+            Ok(TaskOutcome::VerificationIncomplete) => "verification_incomplete",
+            Ok(TaskOutcome::Declined) => "declined",
+            Err(_) => "failed",
         }
-        Ok(_) => "failed".to_string(),
-        Err(_) => "failed".to_string(),
-    });
+        .into(),
+    );
     turn.elapsed = now().saturating_sub(start);
     project.save(&chat)?;
+    if let Some((shadow_root, base_root)) = &shadow {
+        let _ = fs::remove_dir_all(shadow_root);
+        let _ = fs::remove_dir_all(base_root);
+    }
     if journal_committed {
         let _ = fs::remove_file(journal_path(&project, &chat.id, chat.turns.len() - 1));
     }
@@ -730,6 +774,7 @@ async fn verifier_pass(
     chat: &mut Chat,
     answer: &str,
     tx: &Events,
+    digest: &str,
 ) -> Result<Verdict> {
     let turn = chat.turns.last().unwrap();
     let summary: Vec<String> = turn
@@ -763,7 +808,7 @@ async fn verifier_pass(
         })
         .collect();
     let prompt = format!(
-        "Task:\n{}\n\nSteps:\n{}\n\nDiffs:\n{}\n\nFinal answer:\n{}",
+        "Changeset SHA-256 {digest}\nTask:\n{}\n\nSteps:\n{}\n\nDiffs:\n{}\n\nFinal answer:\n{}",
         clip(&turn.prompt, 600),
         summary.join("\n"),
         clip(&diffs.join("\n"), 6000usize.min(cfg.context_limit as usize)),
@@ -796,7 +841,7 @@ async fn verifier_pass(
     if let Ok((_, usage, _)) = &output {
         chat.turns.last_mut().unwrap().account(*usage);
     }
-    let step = json!({"kind":"verifier","title":"Verifier","state":state,"result":clip(&result, 600),"tokens":tokens,"id":Uuid::new_v4().to_string()});
+    let step = json!({"kind":"verifier","changeset_sha":digest,"title":"Verifier","state":state,"result":clip(&result, 600),"tokens":tokens,"id":Uuid::new_v4().to_string()});
     chat.turns.last_mut().unwrap().steps.push(step.clone());
     emit(tx, json!({"event":"step","step":step}));
     Ok(verdict)
@@ -998,7 +1043,8 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
                 && team > 0
             {
                 rounds += 1;
-                match verifier_pass(app, cfg, chat, &answer, tx).await? {
+                let digest = crate::transaction::reviewed_sha(&applied.lock().unwrap());
+                match verifier_pass(app, cfg, chat, &answer, tx, &digest).await? {
                     Verdict::Approved => {
                         last_verdict = Some(Verdict::Approved);
                     }
@@ -1062,6 +1108,7 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
             // Lab Revise also returns Ok but applies nothing.
             if matches!(&outcome, Ok((_, Some(_)))) {
                 wrote = true;
+                last_verdict = None;
             }
             recent_reads.clear();
         }
@@ -1087,6 +1134,11 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
                     };
                     chat.undo.insert(step_id, change);
                     applied.lock().unwrap().push(entry);
+                    let digest = crate::transaction::reviewed_sha(&applied.lock().unwrap());
+                    step["changeset_sha"] = json!(digest);
+                    if step["lab"].is_object() {
+                        step["lab"]["changeset_sha"] = json!(digest);
+                    }
                     if cfg.autonomous && !isolated && project.private.is_none() {
                         let snap = applied.lock().unwrap().clone();
                         write_journal(project, &chat.id, turn_idx, &snap, false, None)?;

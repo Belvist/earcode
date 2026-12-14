@@ -85,6 +85,9 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),F
                 assert [s['state'] for s in turn['steps']]==['error','ok','ok'],turn['steps']
                 assert all(s['automatic'] for s in turn['steps'])
                 assert turn['steps'][1]['lab']['after']['evidence']['passed']==1
+                assert turn['outcome']=='completed'
+                change=turn['steps'][1]
+                assert len(change['changeset_sha'])==64 and change['lab']['changeset_sha']==change['changeset_sha']
                 assert turn['steps'][2]['evidence']['passed']==1
                 assert 'a + b' in (project/'total.py').read_text()
                 failed=p.locator('#messages .step').filter(has=p.locator('.stepReport')).first

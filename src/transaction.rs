@@ -69,6 +69,21 @@ fn changeset_sha(entries: &[AppliedChange]) -> String {
     format!("{:x}", Sha256::digest(canonical.as_bytes()))
 }
 
+/// Collapse repeated edits, preserving the initial base and final bytes.
+pub(crate) fn reviewed_sha(applied: &[AppliedChange]) -> String {
+    let mut by_path = std::collections::BTreeMap::new();
+    for e in applied {
+        let row = by_path.entry(&e.path).or_insert_with(|| e.clone());
+        row.after.clone_from(&e.after);
+    }
+    changeset_sha(
+        &by_path
+            .into_values()
+            .filter(|e| e.before.as_ref() != Some(&e.after))
+            .collect::<Vec<_>>(),
+    )
+}
+
 /// Recompute the changeset identity from parsed journal entries
 /// (same canonicalization; a null before/after encodes as
 /// NUL+ABSENT). None on any malformed entry (treated as mismatch).
@@ -109,7 +124,7 @@ pub(crate) fn write_journal(
     committed: bool,
     changeset_sha: Option<&str>,
 ) -> Result<()> {
-    let mut value = json!({"chat": chat_id, "turn": turn_idx, "committed": committed, "entries": entries.iter().map(|e| json!({"step": e.step, "path": e.path, "before": e.before, "after": e.after})).collect::<Vec<_>>()});
+    let mut value = json!({"kind":RecoveryKind::FilesystemRecovery,"chat": chat_id, "turn": turn_idx, "committed": committed, "entries": entries.iter().map(|e| json!({"step": e.step, "path": e.path, "before": e.before, "after": e.after})).collect::<Vec<_>>()});
     if !entries.is_empty() && entries.iter().all(|e| e.step.is_empty()) {
         value["phase"] = json!("applying");
     }
@@ -255,6 +270,7 @@ fn files_equal(a: &Path, b: &Path) -> bool {
 pub(crate) enum ApplyError {
     Conflict(String),
     Partial(String),
+    RecoveryRequired(String),
     Failed(anyhow::Error),
 }
 
@@ -270,6 +286,7 @@ impl std::fmt::Display for ApplyError {
             ApplyError::Partial(m) => {
                 write!(f, "Применение изменений прервано и откачено частично: {m}")
             }
+            ApplyError::RecoveryRequired(m) => write!(f, "Recovery required · {m}"),
             ApplyError::Failed(e) => write!(f, "{e}"),
         }
     }
@@ -295,6 +312,7 @@ pub(crate) async fn apply_changeset(
     base: &Path,
     chat_id: &str,
     turn_idx: usize,
+    expected: &str,
 ) -> std::result::Result<(), ApplyError> {
     let now_files = workspace::index(shadow).await?;
     let mut entries: Vec<AppliedChange> = Vec::new();
@@ -320,6 +338,12 @@ pub(crate) async fn apply_changeset(
             before,
             after,
         });
+    }
+    // Consume this exact vector below, never reopen shadow files after the check.
+    if changeset_sha(&entries) != expected {
+        return Err(ApplyError::Conflict(
+            "Changeset changed since review".into(),
+        ));
     }
     faultpoint("before-apply");
     let mut wal: Vec<AppliedChange> = Vec::new();
@@ -389,12 +413,14 @@ pub(crate) async fn apply_changeset(
     if let Err(jerr) = write_journal(project, chat_id, turn_idx, &wal, true, Some(&changeset_sha)) {
         // The rename may have landed before a parent-dir sync
         // failure: if the journal on disk already says committed,
-        // the mark effectively succeeded — do not revert.
+        // preserve it for recovery without reporting durable success.
         let on_disk_committed = fs::read_to_string(journal_path(project, chat_id, turn_idx))
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
             .is_some_and(|v| v["committed"].as_bool() == Some(true));
-        if !on_disk_committed {
+        if on_disk_committed {
+            return Err(ApplyError::RecoveryRequired(jerr.to_string()));
+        } else {
             let mut partial = false;
             for d in done.iter().rev() {
                 let rev = workspace::Change {
@@ -471,6 +497,50 @@ fn apply_commit_entry(root: &Path, e: &CommitEntry, reverse: bool) -> Result<()>
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum RecoveryKind {
+    MetadataRecovery,
+    FilesystemRecovery,
+}
+
+fn pending_metadata(chat: &str, turn: usize) -> Value {
+    json!({"kind":RecoveryKind::MetadataRecovery,"phase":"recovery_metadata_pending",
+           "chat":chat,"turn":turn,"committed":false,"entries":[]})
+}
+
+// No access to project.root or file operations in this phase.
+fn finish_recovery(project: &Project, id: &str, idx: usize, discard_writes: bool) -> bool {
+    let Ok(mut chat) = project.get(id) else {
+        return project
+            .data
+            .join(format!("{id}.json"))
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    };
+    let Some(turn) = chat.turns.get_mut(idx) else {
+        return true;
+    };
+    if !matches!(
+        turn.outcome.as_deref(),
+        None | Some("partial" | "recovery_required")
+    ) {
+        return true;
+    }
+    if discard_writes {
+        for step in &mut turn.steps {
+            if matches!(step["kind"].as_str(), Some("write" | "edit")) && step["state"] == "ok" {
+                if let Some(key) = step["id"].as_str() {
+                    chat.undo.remove(key);
+                }
+                step["state"] = json!("undone");
+            }
+        }
+    }
+    turn.outcome = Some("rolled_back".into());
+    project.save(&chat).is_ok()
+}
+
 pub(crate) fn recover_transactions(project: &Project) -> usize {
     // Collect shadow dir names before the wholesale removal below:
     // orphan dirs (crash before any journal) still need their turn
@@ -482,10 +552,35 @@ pub(crate) fn recover_transactions(project: &Project) -> usize {
                 .collect()
         })
         .unwrap_or_default();
-    // Wholesale worktrees removal covers orphans: journals
-    // processed below carry their own contents, so no per-journal
-    // shadow-dir cleanup is needed.
-    let _ = fs::remove_dir_all(project.data.join("worktrees"));
+    // Never remove the last reference to an orphan before the metadata
+    // retry is on disk. A retry can never carry shadow undo bytes.
+    for name in &worktree_names {
+        let key = name.strip_suffix("-base").unwrap_or(name);
+        let Some((id, idx)) = key.rsplit_once('-') else {
+            continue;
+        };
+        let Ok(idx) = idx.parse::<usize>() else {
+            continue;
+        };
+        if uuid::Uuid::parse_str(id).is_err() {
+            // Pre-UUID worktrees cannot identify a persisted chat.
+            let _ = fs::remove_dir_all(project.data.join("worktrees").join(name));
+            continue;
+        }
+        let path = journal_path(project, id, idx);
+        match path.try_exists() {
+            Ok(true) => {}
+            Ok(false) => {
+                if write_atomic_json(&path, &pending_metadata(id, idx)).is_err() {
+                    continue;
+                }
+            }
+            Err(_) => continue,
+        }
+        let _ = fs::remove_dir_all(project.data.join("worktrees").join(name));
+    }
+    // Only remove an empty parent. Preserve unresolved orphans on I/O failure.
+    let _ = fs::remove_dir(project.data.join("worktrees"));
     let Ok(rd) = fs::read_dir(&project.data) else {
         return 0;
     };
@@ -517,6 +612,22 @@ pub(crate) fn recover_transactions(project: &Project) -> usize {
                 journal["turn"].as_u64().unwrap_or_default() as usize,
             ),
         };
+        if let Some(k) = journal.get("kind") {
+            match serde_json::from_value::<RecoveryKind>(k.clone()) {
+                Ok(RecoveryKind::MetadataRecovery) => {
+                    if journal["phase"] == "recovery_metadata_pending"
+                        && journal["committed"] == false
+                        && journal["entries"] == json!([])
+                        && finish_recovery(project, &chat_id, turn_idx, true)
+                    {
+                        let _ = fs::remove_file(&path);
+                    }
+                    continue;
+                }
+                Ok(RecoveryKind::FilesystemRecovery) => {}
+                Err(_) => continue,
+            }
+        }
         // Changeset identity: a journal whose changeset_sha does
         // not match the recomputed value is not clean in either
         // branch — keep it, do not delete it, do not set outcome.
@@ -566,7 +677,9 @@ pub(crate) fn recover_transactions(project: &Project) -> usize {
                             .and_then(Value::as_array_mut)
                             .and_then(|turns| turns.get_mut(turn_idx))
                             .map(|t| {
-                                if t.get("outcome").is_none_or(Value::is_null) {
+                                if t.get("outcome").is_none_or(Value::is_null)
+                                    || t["outcome"] == "recovery_required"
+                                {
                                     t["outcome"] = json!("completed");
                                     true
                                 } else {
@@ -686,7 +799,7 @@ pub(crate) fn recover_transactions(project: &Project) -> usize {
             // Persist progress: rewrite the journal with only the
             // entries not yet restored, preserving the raw entry
             // shape (execution- or commit-phase) and phase field.
-            let mut value = json!({"chat": chat_id, "turn": turn_idx, "committed": false, "entries": remaining});
+            let mut value = json!({"kind":RecoveryKind::FilesystemRecovery,"chat": chat_id, "turn": turn_idx, "committed": false, "entries": remaining});
             if is_commit {
                 value["phase"] = json!("applying");
             }
@@ -698,117 +811,18 @@ pub(crate) fn recover_transactions(project: &Project) -> usize {
             {
                 value["changeset_sha"] = json!(sha);
             }
+            if remaining.is_empty() && is_commit {
+                value = pending_metadata(&chat_id, turn_idx);
+            }
             if write_atomic_json(&path, &value).is_err() {
                 clean = false;
                 break;
             }
         }
         if clean {
-            let mut durable = true;
-            if (restored > 0 || !list.is_empty())
-                && project.get(&chat_id).is_err()
-                && project
-                    .data
-                    .join(format!("{chat_id}.json"))
-                    .symlink_metadata()
-                    .is_ok_and(|m| m.is_file())
-            {
-                // Chat present but unloadable: keep the journal so
-                // the outcome marking is retried next recovery.
-                durable = false;
-            }
-            if (restored > 0 || !list.is_empty())
-                && let Ok(mut chat) = project.get(&chat_id)
-            {
-                if let Some(turn) = chat.turns.get_mut(turn_idx) {
-                    if is_commit {
-                        let step_ids: Vec<String> = turn
-                            .steps
-                            .iter()
-                            .filter(|s| {
-                                matches!(s["kind"].as_str(), Some("write" | "edit"))
-                                    && s["state"] == "ok"
-                            })
-                            .filter_map(|s| s["id"].as_str().map(str::to_string))
-                            .collect();
-                        for s in turn.steps.iter_mut() {
-                            if matches!(s["kind"].as_str(), Some("write" | "edit"))
-                                && s["state"] == "ok"
-                            {
-                                s["state"] = json!("undone");
-                            }
-                        }
-                        for id in step_ids {
-                            chat.undo.remove(&id);
-                        }
-                    }
-                    if turn.outcome.is_none() {
-                        turn.outcome = Some("rolled_back".into());
-                    }
-                }
-                durable = project.save(&chat).is_ok();
-            }
-            if durable {
+            faultpoint("recovery-metadata");
+            if finish_recovery(project, &chat_id, turn_idx, is_commit) {
                 let _ = fs::remove_file(&path);
-            }
-        }
-    }
-    // Orphan shadow dirs (crash before any journal, e.g. at
-    // before-apply): originals were never touched; mark the turn
-    // rolled_back so history does not claim phantom applies.
-    let mut seen: Vec<(String, usize)> = Vec::new();
-    for name in &worktree_names {
-        let base_name = name.strip_suffix("-base").unwrap_or(name);
-        let Some((chat_id, turn_raw)) = base_name.rsplit_once('-') else {
-            continue;
-        };
-        let Ok(turn_idx) = turn_raw.parse::<usize>() else {
-            continue;
-        };
-        if seen.contains(&(chat_id.to_string(), turn_idx)) {
-            continue;
-        }
-        seen.push((chat_id.to_string(), turn_idx));
-        if journal_path(project, chat_id, turn_idx).exists() {
-            continue;
-        }
-        if let Ok(mut chat) = project.get(chat_id)
-            && let Some(turn) = chat.turns.get_mut(turn_idx)
-            && turn.outcome.is_none()
-        {
-            let step_ids: Vec<String> = turn
-                .steps
-                .iter()
-                .filter(|s| {
-                    matches!(s["kind"].as_str(), Some("write" | "edit")) && s["state"] == "ok"
-                })
-                .filter_map(|s| s["id"].as_str().map(str::to_string))
-                .collect();
-            for s in turn.steps.iter_mut() {
-                if matches!(s["kind"].as_str(), Some("write" | "edit")) && s["state"] == "ok" {
-                    s["state"] = json!("undone");
-                }
-            }
-            let retry_entries: Vec<AppliedChange> = step_ids
-                .iter()
-                .filter_map(|id| {
-                    chat.undo.get(id).map(|c| AppliedChange {
-                        step: id.clone(),
-                        path: c.path.clone(),
-                        before: c.before.clone(),
-                        after: c.after.clone(),
-                    })
-                })
-                .collect();
-            for id in step_ids {
-                chat.undo.remove(&id);
-            }
-            turn.outcome = Some("rolled_back".into());
-            if project.save(&chat).is_err() {
-                // Dirs are already gone; leave a journal so the next
-                // recovery retries the marking (entries were captured
-                // from the undo map above before it was pruned).
-                let _ = write_journal(project, chat_id, turn_idx, &retry_entries, false, None);
             }
         }
     }
@@ -1289,6 +1303,92 @@ mod tests {
         assert_eq!(recover_transactions(&project), 0);
         assert!(!journal_path(&project, absent_id, 0).exists());
         assert!(journal_path(&project, corrupt_id, 0).exists());
+        Ok(())
+    }
+    #[test]
+    fn m21_empty_applying_journal_finishes_metadata() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let p = Project::new(dir.path().canonicalize()?, dir.path().join("profile"));
+        fs::create_dir_all(&p.data)?;
+        let id = "22222222-2222-4222-8222-222222222222";
+        seed_chat(&p, id)?;
+        fs::write(
+            journal_path(&p, id, 0),
+            r#"{"committed":false,"phase":"applying","entries":[]}"#,
+        )?;
+        assert_eq!(recover_transactions(&p), 0);
+        assert_eq!(p.get(id)?.turns[0].outcome.as_deref(), Some("rolled_back"));
+        assert!(p.get(id)?.undo.is_empty());
+        Ok(())
+    }
+
+    fn seed_chat(p: &Project, id: &str) -> Result<()> {
+        fs::write(p.data.join(format!("{id}.json")),json!({"id":id,"title":"t","updated":1,
+          "turns":[{"prompt":"p","mode":"agent","model":"m","files":[],"steps":[{"id":"s","kind":"edit","state":"ok"}],"answer":"","error":"","elapsed":0}],
+          "undo":{"s":{"path":"a.txt","before":"one","after":"two"}}}).to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn m21_orphan_retry_never_reverts_user_content() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let p = Project::new(dir.path().canonicalize()?, dir.path().join("profile"));
+        let id = "22222222-2222-4222-8222-222222222222";
+        fs::create_dir_all(p.data.join(format!("worktrees/{id}-0")))?;
+        fs::write(p.root.join("a.txt"), "two")?;
+        seed_chat(&p, id)?;
+        let chat = p.data.join(format!("{id}.json"));
+        #[cfg(target_os = "macos")]
+        assert!(
+            std::process::Command::new("chflags")
+                .arg("uchg")
+                .arg(&chat)
+                .status()?
+                .success()
+        );
+        #[cfg(not(target_os = "macos"))]
+        fs::write(&chat, "unreadable")?;
+        recover_transactions(&p);
+        #[cfg(target_os = "macos")]
+        assert!(
+            std::process::Command::new("chflags")
+                .arg("nouchg")
+                .arg(&chat)
+                .status()?
+                .success()
+        );
+        seed_chat(&p, id)?;
+        recover_transactions(&p);
+        assert_eq!(fs::read_to_string(p.root.join("a.txt"))?, "two");
+        assert_eq!(p.get(id)?.turns[0].outcome.as_deref(), Some("rolled_back"));
+        assert!(p.get(id)?.undo.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn m21_change_after_review_never_reaches_original() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("src");
+        let base = dir.path().join("base");
+        let shadow = dir.path().join("shadow");
+        for d in [&root, &base, &shadow] {
+            fs::create_dir(d)?;
+            fs::write(d.join("a.txt"), "old")?;
+        }
+        let p = Project::new(root.canonicalize()?, dir.path().join("metadata"));
+        let sha = reviewed_sha(&[AppliedChange {
+            path: "a.txt".into(),
+            step: "1".into(),
+            before: Some("old".into()),
+            after: "reviewed".into(),
+        }]);
+        fs::write(shadow.join("a.txt"), "different")?;
+        assert!(matches!(
+            apply_changeset(&p, &shadow, &base, "test", 0, &sha).await,
+            Err(ApplyError::Conflict(_))
+        ));
+        assert_eq!(fs::read_to_string(root.join("a.txt"))?, "old");
+        assert!(!journal_path(&p, "test", 0).exists());
         Ok(())
     }
 }
