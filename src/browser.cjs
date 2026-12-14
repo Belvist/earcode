@@ -143,43 +143,127 @@ async function frameFor(p, a) {
   return { frame: snap.toString('base64'), frameId: stream?.id || ++frameSerial }
 }
 const isLocal = (u) => ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname)
-// Reject private DNS answers as well as literal private addresses. This is
-// a preflight filter only: answers are cached for 5s, yet Chromium resolves
-// again when connecting, so a rebinding TOCTOU window remains. Pinning the
-// checked IP would break TLS hostname verification, so it is not attempted.
-// Not a replacement for OS-level network isolation.
+// Browser egress. Retain the URL and Host header for origin policy and TLS.
+// Only open TCP sockets to numeric addresses from the validated answer set.
+const http = require('node:http')
+const net = require('node:net')
 const privateNet = new BlockList()
-for (const [address, mask] of [
+for (const [network, n] of [
   ['0.0.0.0', 8],
   ['10.0.0.0', 8],
   ['100.64.0.0', 10],
   ['127.0.0.0', 8],
   ['169.254.0.0', 16],
   ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.0.2.0', 24],
+  ['192.88.99.0', 24],
   ['192.168.0.0', 16],
   ['198.18.0.0', 15],
+  ['198.51.100.0', 24],
+  ['203.0.113.0', 24],
   ['224.0.0.0', 3],
-]) {
-  privateNet.addSubnet(address, mask)
+])
+  privateNet.addSubnet(network, n)
+for (const [network, n] of [
+  ['2001::', 23],
+  ['2001:db8::', 32],
+  ['2002::', 16],
+  ['3fff::', 20],
+])
+  privateNet.addSubnet(network, n, 'ipv6')
+function publicAddress({ address, family }) {
+  if (isIP(address) !== family || address.includes('%')) return false
+  if (family === 4) return !privateNet.check(address)
+  return family === 6 && /^[23][a-f0-9]{3}:/i.test(address) && !privateNet.check(address, 'ipv6')
 }
-const hosts = new Map()
-async function publicHost(u) {
-  if (isLocal(u)) return
-  const h = u.hostname
-  let entry = hosts.get(h)
-  if (!entry || entry.until < Date.now()) {
-    if (hosts.size >= 300) hosts.delete(hosts.keys().next().value)
-    entry = { until: Date.now() + 5000, result: lookup(h, { all: true }).catch(() => []) }
-    hosts.set(h, entry)
-  }
-  const addresses = await entry.result
-  check(addresses.length, 'Не удалось найти сайт. Проверьте адрес и соединение.')
-  check(
-    addresses.every(({ address, family }) =>
-      family === 6 ? /^[23][a-f0-9]{3}:/i.test(address) : !privateNet.check(address),
-    ),
-    'Домен указывает на закрытую сеть.',
-  )
+async function destination(raw, resolve = lookup) {
+  const u = valid(raw)
+  const port = Number(u.port || (u.protocol === 'https:' ? 443 : 80))
+  if (isLocal(u)) return { u, port, address: u.hostname === '[::1]' ? '::1' : '127.0.0.1' }
+  const answers = await resolve(u.hostname, { all: true })
+  check(answers.length > 0 && answers.every(publicAddress), 'Домен указывает на закрытую сеть.')
+  const address = (answers.find((a) => a.family === 4) || answers[0]).address
+  return { u, port, address }
+}
+let egress
+async function browserEgress() {
+  if (egress) return egress
+  const username = 'earai',
+    password = randomUUID()
+  const auth = 'Basic ' + Buffer.from(username + ':' + password).toString('base64')
+  const challenge = { 'Proxy-Authenticate': 'Basic realm="EARAI"' }
+  const server = http.createServer({ maxHeaderSize: 32768 }, async (req, res) => {
+    if (req.headers['proxy-authorization'] !== auth) {
+      res.writeHead(407, challenge).end()
+      return
+    }
+    try {
+      const { u, port, address } = await destination(req.url)
+      check(u.protocol === 'http:' && req.headers.host === u.host && !req.headers.upgrade)
+      if (res.destroyed) return
+      const headers = { ...req.headers, host: u.host, connection: 'close' }
+      for (const name of [
+        'proxy-authorization',
+        'proxy-connection',
+        'proxy-authenticate',
+        'keep-alive',
+        'upgrade',
+      ])
+        delete headers[name]
+      const upstream = http.request(
+        { host: address, port, path: u.pathname + u.search, method: req.method, headers, agent: false },
+        (reply) => {
+          // A remote site cannot challenge for the local proxy password.
+          if (reply.statusCode === 407) {
+            reply.destroy()
+            res.writeHead(502).end()
+            return
+          }
+          delete reply.headers['proxy-authenticate']
+          res.writeHead(reply.statusCode, reply.headers)
+          reply.on('error', () => res.destroy()).pipe(res)
+        },
+      )
+      upstream.on('error', () => res.destroy())
+      res.on('close', () => upstream.destroy())
+      req.on('error', () => upstream.destroy()).pipe(upstream)
+    } catch {
+      res.writeHead(403).end()
+    }
+  })
+  server.on('connect', async (req, client, head) => {
+    client.on('error', () => client.destroy())
+    if (req.headers['proxy-authorization'] !== auth) {
+      client.end(
+        'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="EARAI"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n',
+      )
+      return
+    }
+    try {
+      check(/^(?:\[[0-9a-f:]+\]|[\w.-]+):[0-9]+$/i.test(req.url))
+      const { port, address } = await destination('https://' + req.url)
+      if (client.destroyed) return
+      const upstream = net.connect({ host: address, port })
+      upstream.setTimeout(15000, () => upstream.destroy())
+      client.on('close', () => upstream.destroy())
+      upstream.on('error', () => client.destroy()).on('close', () => client.destroy())
+      upstream.once('connect', () => {
+        upstream.setTimeout(0)
+        client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+        if (head.length) upstream.write(head)
+        upstream.pipe(client)
+        client.pipe(upstream)
+      })
+    } catch {
+      client.destroy()
+    }
+  })
+  server.on('upgrade', (_, socket) => socket.destroy())
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
+  server.unref()
+  egress = { server: 'http://127.0.0.1:' + server.address().port, username, password, bypass: '<-loopback>' }
+  return egress
 }
 const localNavigation = new WeakMap()
 function valid(raw, manual = false) {
@@ -259,12 +343,17 @@ async function start(density = 1) {
   check(executablePath, 'Установите Google Chrome или Chromium и повторите попытку.')
   browser = await chromium.launch({
     headless: true,
+    proxy: await browserEgress(),
     executablePath,
     chromiumSandbox: true,
     timeout: 9500,
     args: [
       '--disable-background-networking',
       '--disable-sync',
+      '--disable-quic',
+      '--disable-http2',
+      '--disable-dns-prefetch',
+      '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
       '--force-device-scale-factor=' + displayScale,
       '--disable-extensions',
       '--disable-external-intent-requests',
@@ -295,7 +384,7 @@ async function start(density = 1) {
           localNavigation.get(parent) === u.origin
         check(manual || (from && new URL(from).origin === u.origin))
         if (req.redirectedFrom()) check(new URL(req.redirectedFrom().url()).origin === u.origin)
-      } else await publicHost(u)
+      }
       await route.continue()
     } catch {
       await route.abort().catch(() => {})
@@ -305,7 +394,7 @@ async function start(density = 1) {
     try {
       const u = valid(ws.url().replace(/^ws/, 'http'))
       if (isLocal(u)) check(new URL(where(focused())).origin === u.origin)
-      else await publicHost(u)
+      check(ws.url().startsWith('wss://'))
       ws.connectToServer()
     } catch {
       ws.close()
@@ -552,7 +641,6 @@ async function run(a, agent, ref) {
   let found, selectionText, typing
   if (action === 'open' || action === 'new') {
     const u = valid(a.url, !agent)
-    await publicHost(u)
     const created = action === 'new' || !p
     const previous = active
     if (created) {
