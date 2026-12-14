@@ -316,6 +316,13 @@ pub async fn run(
     // drops that future mid-await, but this code always runs. A
     // declined action in autonomous mode also rolls the turn back.
     let outcome = if cfg.autonomous && matches!(outcome, Ok(TaskOutcome::Completed)) {
+        let owner = app
+            .cancel
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|(id, _)| id.is_empty());
+        let grant = crate::policy::can_commit(&cfg, project.private.is_some(), owner);
         let changes = applied.lock().unwrap().clone();
         let digest = crate::transaction::reviewed_sha(&changes);
         let turn = chat.turns.last().unwrap();
@@ -337,7 +344,9 @@ pub async fn run(
             .rev()
             .find(|s| matches!(s["kind"].as_str(), Some("write" | "edit")) && s["state"] == "ok")
             .is_some_and(|s| s["lab"]["changeset_sha"] == digest);
-        if !changes.is_empty() && ((turn.team > 0 && !approved) || (require_lab && !tested)) {
+        if !grant
+            || !changes.is_empty() && ((turn.team > 0 && !approved) || (require_lab && !tested))
+        {
             Ok(TaskOutcome::VerificationIncomplete)
         } else {
             outcome
@@ -1235,6 +1244,7 @@ async fn perform(
             .with_context(|| format!("Missing string: {key} in {tool_name} tool call"))
     };
     let kind = field("tool")?;
+    let _permission = crate::policy::tool(cfg, kind)?;
     let result = match kind {
         "plan" => {
             let rows = a["items"].as_array().context("Plan needs items")?;
@@ -1269,7 +1279,7 @@ async fn perform(
         "consult" => {
             let role = field("role")?;
             let question = field("question")?;
-            ensure!(!cfg.cloud(), "Consultations require a local model");
+
             ensure!(
                 matches!(role, "architecture" | "security" | "tests"),
                 "Unknown consultant role. Use architecture, security or tests."
@@ -1324,10 +1334,6 @@ async fn perform(
             s
         }
         "write" | "edit" | "run" | "browser" if cfg.mode == "agent" => {
-            ensure!(
-                kind != "run" || cfg.allow_shell,
-                "Commands are disabled for this session"
-            );
             let web = if kind == "browser" {
                 let browser = cfg
                     .browser

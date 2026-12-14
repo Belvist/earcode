@@ -34,7 +34,10 @@ pub fn configure(app: &App, action: &str) -> Value {
     }
     json!({"url":format!("http://{}/v1",app.host),"key":active.as_ref().map(|a|a.key.as_str())})
 }
-fn authorized(app: &App, h: &HeaderMap) -> Option<(Settings, watch::Receiver<()>)> {
+fn authorized(app: &App, h: &HeaderMap, op: &str) -> Option<(Settings, watch::Receiver<()>)> {
+    if !crate::policy::Principal::Bridge.allows(op, app.prefs.lock().unwrap().settings.cloud()) {
+        return None;
+    }
     if h.get("host")?.to_str().ok()? != app.host || h.contains_key("origin") {
         return None;
     }
@@ -56,7 +59,7 @@ fn authorized(app: &App, h: &HeaderMap) -> Option<(Settings, watch::Receiver<()>
     (!cfg.cloud()).then(|| (cfg, grant.lifetime.subscribe()))
 }
 pub async fn models(State(app): State<App>, h: HeaderMap) -> Response {
-    let Some((cfg, _)) = authorized(&app, &h) else {
+    let Some((cfg, _)) = authorized(&app, &h, "v1/models") else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     Json(json!({"object":"list","data":[{"id":cfg.model,"object":"model","owned_by":"local"}]}))
@@ -66,7 +69,7 @@ pub async fn chat(State(app): State<App>, h: HeaderMap, Json(body): Json<Value>)
     let Ok(lease) = app.busy.clone().try_lock_owned() else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
-    let Some((cfg, mut revoked)) = authorized(&app, &h) else {
+    let Some((cfg, mut revoked)) = authorized(&app, &h, "v1/chat/completions") else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     let Some(input) = body["messages"].as_array() else {

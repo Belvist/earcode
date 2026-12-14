@@ -4,6 +4,7 @@ mod browser;
 mod devices;
 mod lab;
 mod model;
+mod policy;
 mod product;
 mod quality;
 mod transaction;
@@ -163,6 +164,9 @@ async fn api(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
+    if !policy::Principal::Owner.allows(&op, app.prefs.lock().unwrap().settings.cloud()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     if op == "devices" {
         return api_result(
             devices::manage(&app, &v)
@@ -214,7 +218,11 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
     let actor = peer.as_ref().map(|p| p.id.clone()).unwrap_or_default();
     if let Some(device) = &peer {
         ensure!(
-            !cfg.cloud() || !matches!(op, "send" | "status"),
+            (policy::Principal::Device {
+                edit: device.edit,
+                browser: device.browser.is_some()
+            })
+            .allows(op, cfg.cloud()),
             "Cloud access is disabled on paired devices"
         );
         ensure!(

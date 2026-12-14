@@ -413,7 +413,7 @@ fn authorize(
     {
         return Err(deny());
     }
-    if op == "pair" {
+    if crate::policy::Principal::Guest.allows(op, false) {
         return Err(Box::new(api_result(n.claim(v))));
     }
     let token = header("cookie")
@@ -429,7 +429,7 @@ fn authorize(
     if v.get("session").is_some_and(|s| s != &d.id) {
         return Err(deny());
     }
-    if op == "access" {
+    if crate::policy::Principal::Pending.allows(op, false) {
         return Err(Box::new(
             Json(json!({"check":d.check,"edit":d.edit,"session":d.id})).into_response(),
         ));
@@ -437,6 +437,14 @@ fn authorize(
     let edit = d.edit.ok_or_else(deny)?;
     let id = d.id.clone();
     let browser = d.browser.clone();
+    if !(crate::policy::Principal::Device {
+        edit,
+        browser: browser.is_some(),
+    })
+    .allows(op, false)
+    {
+        return Err(deny());
+    }
     if op == "logout" {
         n.devices.retain(|d| d.id != id);
         cancel_remote(app, Some(&id));
@@ -450,12 +458,6 @@ fn authorize(
             )
                 .into_response(),
         ));
-    }
-    match op {
-        "init" | "read" | "files" | "list" | "chat" | "status" | "send" | "stop" => (),
-        "save" | "review" | "undo" if edit => (),
-        "browser" | "frames" if edit && browser.is_some() => (),
-        _ => return Err(deny()),
     }
     Ok(Access {
         id,
