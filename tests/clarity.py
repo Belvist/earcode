@@ -44,22 +44,25 @@ with tempfile.TemporaryDirectory() as tmp,ThreadingHTTPServer(('127.0.0.1',0),Si
             page.wait_for_timeout(600)
             def measure():
                 return page.locator('#livePage').evaluate('''im=>{
-                    // Sample at natural resolution (no rescaling): the
-                    // canvas element occupies the top-left 360x80 natural
-                    // pixels with 1px black/white stripes.
+                    // The test chart occupies 180x40 CSS pixels. Read one
+                    // physical pixel per stripe in BOTH bands at each DPR.
+                    const dpr=window.devicePixelRatio, width=180*dpr
                     const c=document.createElement("canvas")
                     c.width=im.naturalWidth;c.height=im.naturalHeight
                     const ctx=c.getContext('2d')
                     ctx.drawImage(im,0,0)
-                    const row=ctx.getImageData(0,20,360,1).data
-                    let diff=0
-                    for(let i=0;i<359;i+=2)diff+=Math.abs(row[i*4]-row[(i+1)*4])
-                    return {css:im.clientWidth,pixels:im.naturalWidth,contrast:Math.round(diff/180)}
+                    function contrast(y,channel){
+                        const row=ctx.getImageData(0,y*dpr,width,1).data
+                        let diff=0
+                        for(let i=0;i<width;i+=2)diff+=Math.abs(row[i*4+channel]-row[(i+1)*4+channel])
+                        return Math.round(diff*2/width)
+                    }
+                    return {css:im.clientWidth,pixels:im.naturalWidth,contrast:contrast(10,0),color:contrast(30,1)}
                 }''')
             result=measure()
             print('EARAI',dpr,result,flush=True)
             page.locator('#livePage').screenshot(path='/tmp/earai-browser-detail.png')
-            assert result['contrast']>=245 and result['pixels']>=round(result['css']*dpr*0.98),result
+            assert result['contrast']>=245 and result['color']>=185 and result['pixels']>=round(result['css']*dpr*0.98),result
             page.click('#pageZoom')
             page.click('[data-web=larger]')
             page.click('[data-web=larger]')
@@ -73,7 +76,8 @@ with tempfile.TemporaryDirectory() as tmp,ThreadingHTTPServer(('127.0.0.1',0),Si
             page.wait_for_selector('#pageZoom:has-text("100%")')
             page.set_viewport_size({'width':1232,'height':787})
             page.wait_for_timeout(1000)
-            assert measure()['contrast']>=245,measure()
+            resized=measure()
+            assert resized['contrast']>=245 and resized['color']>=185,resized
             assert not errors,errors
             engine.close()
     finally:
