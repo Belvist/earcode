@@ -121,3 +121,42 @@ Current monoliths: `src/agent.rs` (largest module), `src/main.rs`,
 - New model providers/models or structured tool-result protocol (A5).
 - Per-model scheduler/queues revisiting A7; browser IP pinning (A3).
 - Any change to the wire protocol, journal format, or commit order.
+
+## Status after M1 stabilization
+
+Verified against `src/` when this section was appended; symbols are
+the anchors. Anything not re-checked this pass is marked unchanged.
+
+| ID | Status now | Evidence / residual |
+|----|-----------|---------------------|
+| I1 | met (engine side, unchanged UI claims) | `run()` in `src/agent.rs` emits `begin` (id/title) and `end` with the full public chat; seq/resync behaviour as recorded in the table above |
+| I2 | partial | Shadow + WAL verified: `create_shadow`, `apply_changeset` journals before each entry (`write_journal`, `src/transaction.rs`), atomic rename + dir sync. Residuals unchanged: non-shadow apply→journal window, browser side effects not journaled, shadow deletions not in the changeset |
+| I3 | met | `tokio::select!` in `run()` (stop / tx closed / heartbeat / generate) with rollback after the select, outside the generate future; declined step returns `TaskOutcome::Declined` |
+| I4 | met | `tool_request` (line-start/trailing-only) in `src/agent.rs`; `Decoder` assembles native `tool_calls` in `src/model.rs`, truncated calls never execute (existing `decoder_tool_calls_*` tests) |
+| I5 | met, extended | `Settings::check` allowlist (three cloud HTTPS hosts / loopback HTTP, no URL credentials). Egress scan present in `src/model.rs`: cloud-only, fail-closed in `complete()` via `scan_messages`/`find_secret` (with a `secret_scan` test); the suite was verified green (`cargo test --locked`: 64 passed) when this note was corrected |
+| I6 | met | Owner API loopback + `x-earai` token + exact Host/Origin (`api()` in `src/main.rs`); paired tiers in `src/devices.rs` (approval on host, session set to 8h `SESSION` at approve, per-op allowlist, shell off for devices in `perform()`); `quality::agent_check` protections |
+| I7 | partial | `browser_auto_ok` (`src/agent.rs`): read/find/scroll/hover may auto-run, click/fill/select always ask. DNS-rebinding TOCTOU residual unchanged (AUDIT A3) |
+| I8 | partial | Injected harness + `verified()` fail-closed for the standard python command (`src/lab.rs`); residuals unchanged (AUDIT A2: custom commands, framework subversion, >2000-test sha-only) |
+| I9 | partial (by design) | `verification_required = wrote && mode==agent && !cloud && team>0` classified at `generate_inner` finish (`src/agent.rs`): only `Approved` yields `Completed`, otherwise `VerificationRejected/Unavailable/Incomplete`; rounds `< 2` plus `pass + 2 < step_limit`; `Turn.outcome` persisted in `run()` (`completed` only when Completed with no apply/commit failure, else `failed`). Still summary+diffs only, local/team-gated (AUDIT A6) |
+| I10 | partial (unchanged) | As recorded above: bridge SSE unbounded by design, single global `busy` lock accepted (AUDIT A7/A8) |
+
+M2 phases: this plan defines none — there is no M2 phase list above
+to mark met/open, and none is invented here. P0–P5 remain the phase
+list, with this actual state:
+
+- P0 characterization: pins exist (`rollback_turn_restores_applied_changes`,
+  journal recovery tests in `src/transaction.rs`, harness and verdict
+  tests); `cargo test --locked` verified green (64 passed) when
+  this note was corrected — clippy/fmt/python gates not re-run here.
+- P1 (transaction extraction): partially done — a single
+  `src/transaction.rs` holds journal/recovery/changeset/shadow and
+  `src/agent.rs` re-exports those symbols. The further split into
+  `transaction/journal.rs`, `recovery.rs`, `changeset.rs` has not
+  happened; `src/agent.rs` is still one monolithic module (no
+  `task.rs`/`orchestrator.rs`/`reviewer.rs`), and there is no
+  `src/events/` or `src/security/` directory.
+- P2–P5: not started as module moves.
+- M1.4 fault injection: `tests/fault_injection.py` is present with
+  seven fault scenarios (five `EARAI_FAULTPOINT` points + recovery-mid + sigkill-mid-turn) (`after-shadow`, `before-apply`,
+  `apply-mid`, `after-apply` converge to the pre-task state;
+  `after-mark` converges to the committed changeset).

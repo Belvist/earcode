@@ -227,6 +227,13 @@ impl Settings {
         allow_tools: bool,
         mut update: impl FnMut(&str),
     ) -> Result<(String, Usage, Option<String>)> {
+        if self.cloud()
+            && let Some(kind) = scan_messages(messages)
+        {
+            bail!(
+                "Обнаружены признаки секрета ({kind}) в данных для облачной модели; отправка заблокирована. Уберите секрет из истории или вложений либо используйте локальную модель."
+            );
+        }
         let mut payload = json!({"model":self.model,"messages":messages,"temperature":self.temperature,
                                "max_tokens":self.max_tokens,"stream":true});
         if self.endpoint == CLOUD[0] {
@@ -362,6 +369,124 @@ fn tool_schema(consult: bool) -> Value {
             .retain(|t| t["function"]["name"] != "consult");
     }
     value
+}
+
+/// High-confidence secret patterns in outbound text. Returns a kind
+/// label only (never the matched value) so errors/logs stay clean.
+fn find_secret(text: &str) -> Option<&'static str> {
+    if text.contains("-----BEGIN") && text.contains("PRIVATE KEY-----") {
+        return Some("private key");
+    }
+    for p in ["sk-proj-", "sk-ant-", "github_pat_"] {
+        if text.contains(p) {
+            return Some("api key");
+        }
+    }
+    let has_run = |needle: &str, min: usize, ok: fn(u8) -> bool| -> bool {
+        let mut from = 0;
+        while let Some(pos) = text[from..].find(needle) {
+            let at = from + pos + needle.len();
+            if text[at..].bytes().take_while(|b| ok(*b)).count() >= min {
+                return true;
+            }
+            from = at;
+        }
+        false
+    };
+    if has_run("ghp_", 20, |b| b.is_ascii_alphanumeric()) {
+        return Some("github token");
+    }
+    if has_run("sk-", 20, |b| {
+        b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
+    }) {
+        return Some("api key");
+    }
+    if text.split("AKIA").skip(1).any(|rest| {
+        rest.bytes()
+            .take(16)
+            .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+            && rest.len() >= 16
+    }) {
+        return Some("aws access key");
+    }
+    for p in ["xoxb-", "xoxp-", "xoxs-", "xoxa-"] {
+        if text.contains(p) {
+            return Some("slack token");
+        }
+    }
+    if has_run("Bearer ", 16, |b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'=')
+    }) {
+        return Some("bearer token");
+    }
+    // JWT: two base64url segments starting with eyJ
+    if text.contains(".eyJ") && text.contains("eyJ") {
+        let mut segs = text.split('.');
+        if segs
+            .by_ref()
+            .take(3)
+            .filter(|s| s.starts_with("eyJ"))
+            .count()
+            >= 2
+        {
+            return Some("jwt");
+        }
+    }
+    // key = value assignments with a substantial, non-placeholder value
+    let lower = text.to_lowercase();
+    for marker in [
+        "password",
+        "passwd",
+        "client_secret",
+        "access_token",
+        "api_key",
+        "apikey",
+        "secret",
+    ] {
+        let mut from = 0;
+        while let Some(pos) = lower[from..].find(marker) {
+            let at = from + pos + marker.len();
+            let rest = lower[at..].trim_start();
+            if let Some(rest) = rest.strip_prefix([':', '=']) {
+                let val: String = rest
+                    .trim_start()
+                    .trim_matches(|c| c == '"' || c == '\'' || c == '`')
+                    .chars()
+                    .take_while(|c| !c.is_whitespace() && *c != ',' && *c != ';')
+                    .collect();
+                let v = val.trim_matches(|c| c == '"' || c == '\'' || c == '`');
+                let placeholder = v.is_empty()
+                    || v.len() < 8
+                    || v.chars().all(|c| c == 'x' || c == '*')
+                    || v.contains('.')
+                    || ["your", "example", "null", "none", "true", "false", "<"]
+                        .iter()
+                        .any(|p| v.to_lowercase().starts_with(p));
+                if !placeholder {
+                    return Some("credential assignment");
+                }
+            }
+            from = at;
+        }
+    }
+    None
+}
+
+fn scan_messages(messages: &[Value]) -> Option<&'static str> {
+    fn scan_value(v: &Value) -> Option<&'static str> {
+        match v {
+            Value::String(s) => find_secret(s),
+            Value::Array(items) => items.iter().find_map(scan_value),
+            Value::Object(map) => ["content", "text"]
+                .iter()
+                .find_map(|k| map.get(*k).and_then(scan_value)),
+            _ => None,
+        }
+    }
+    messages
+        .iter()
+        .filter(|m| m["role"] != "system")
+        .find_map(|m| scan_value(&m["content"]))
 }
 
 pub fn estimate(messages: &[Value]) -> u64 {
@@ -811,6 +936,25 @@ mod tests {
         let got = parse_models(&known);
         assert_eq!(got[0].context, Some(128_000));
         assert_eq!(got[1].context, None);
+    }
+    #[test]
+    fn secret_scan() {
+        assert_eq!(
+            find_secret("key is sk-proj-abcdefghijklmnop"),
+            Some("api key")
+        );
+        assert_eq!(
+            find_secret("-----BEGIN RSA PRIVATE KEY-----"),
+            Some("private key")
+        );
+        assert_eq!(
+            find_secret("password: correcthorsebatterystaple"),
+            Some("credential assignment")
+        );
+        assert_eq!(find_secret("the password policy is strict"), None);
+        assert_eq!(find_secret("your api_key here"), None);
+        assert_eq!(find_secret("ordinary code about secrets management"), None);
+        assert_eq!(find_secret("AKIAIOSFODNN7EXAMPLE"), Some("aws access key"));
     }
     #[test]
     fn loopback_only() {

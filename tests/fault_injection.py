@@ -10,6 +10,7 @@ never to a silent partial state.
 """
 import json
 import os
+import signal
 import subprocess
 import tempfile
 import threading
@@ -120,10 +121,18 @@ def scenario(point, expect_new):
                 full = api(base, token, "chat", id=chats[0]["id"])
                 turn = full["turns"][-1]
                 assert turn.get("outcome") == "completed", (point, turn.get("outcome"))
+                assert all(s["state"] == "ok" for s in turn["steps"] if s["kind"] in ("edit", "write")), turn["steps"]
             else:
                 assert a_now == "one\n", (point, a_now)
                 assert not c_exists, (point, "c.txt survived rollback")
                 assert not leftovers, (point, leftovers)
+                chats = api(base, token, "list")
+                if chats:
+                    full = api(base, token, "chat", id=chats[0]["id"])
+                    turn = full["turns"][-1]
+                    assert turn.get("outcome") in ("rolled_back", None), (point, turn.get("outcome"))
+                    if point != "after-shadow":
+                        assert turn.get("outcome") == "rolled_back", (point, turn.get("outcome"))
             assert (root / "b.txt").read_text() == "keep\n", point
             print(f"FAULT {point}: OK (new={expect_new})", flush=True)
         finally:
@@ -177,8 +186,80 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
         assert (root / "a.txt").read_text() == "one\n"
         assert not (root / "c.txt").exists()
         assert not journals(home), journals(home)
+        chats = api(base, token, "list")
+        full = api(base, token, "chat", id=chats[0]["id"])
+        assert full["turns"][-1].get("outcome") == "rolled_back", full["turns"][-1].get("outcome")
         print("FAULT recovery-mid: OK (converged after repeated crash)", flush=True)
     finally:
         p3.terminate(); p3.wait(timeout=5)
 
-print("FAULT INJECTION PASS: after-shadow, before-apply, apply-mid, after-apply, after-mark, recovery-mid")
+# Real external SIGKILL mid-turn: the provider stalls on its second
+# call, so the kill lands after the first edit was applied in shadow.
+class SlowProvider(FakeProvider):
+    seen = 0
+
+    def do_POST(self):
+        SlowProvider.seen += 1
+        if SlowProvider.seen == 2:
+            import time
+
+            time.sleep(20)
+        super().do_POST()
+
+
+with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), SlowProvider) as srv:
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    root = Path(tmp) / "proj"
+    root.mkdir()
+    (root / "a.txt").write_text("one\n")
+    home = Path(tmp) / "profile"
+    (home / "chats").mkdir(parents=True)
+    (home / "preferences.json").write_text(
+        json.dumps({
+            "settings": {"endpoint": f"http://127.0.0.1:{srv.server_port}/v1", "model": "demo"},
+            "recent": [],
+        })
+    )
+    exe = os.getenv("EARAI_EXE", "target/release/earai")
+    proc = launch(exe, root, home)
+    try:
+        base, token = read_url(proc)
+
+        def send_thread():
+            try:
+                api(base, token, "send", prompt="Change files", autonomous=True, root=str(root.resolve()))
+            except Exception:
+                pass
+
+        th = threading.Thread(target=send_thread, daemon=True)
+        th.start()
+        import time as _time
+
+        deadline = _time.time() + 20
+        while SlowProvider.seen < 2 and _time.time() < deadline:
+            _time.sleep(0.1)
+        assert SlowProvider.seen >= 2, "provider never reached the stalling call"
+        os.kill(proc.pid, signal.SIGKILL)
+        assert proc.wait(timeout=10) == -9
+        th.join(timeout=5)
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=5)
+    clean = launch(exe, root, home)
+    try:
+        base, token = read_url(clean)
+        assert (root / "a.txt").read_text() == "one\n"
+        assert not (root / "c.txt").exists()
+        assert not journals(home), journals(home)
+        assert not list(home.rglob("worktrees")), list(home.rglob("worktrees"))
+        chats = api(base, token, "list")
+        full = api(base, token, "chat", id=chats[0]["id"])
+        turn = full["turns"][-1]
+        assert turn.get("outcome") == "rolled_back", turn.get("outcome")
+        print("FAULT sigkill-mid-turn: OK (original intact, rolled_back)", flush=True)
+    finally:
+        clean.terminate()
+        clean.wait(timeout=5)
+
+print("FAULT INJECTION PASS: after-shadow, before-apply, apply-mid, after-apply, after-mark, recovery-mid, sigkill-mid-turn")

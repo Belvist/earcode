@@ -4,6 +4,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -42,12 +43,62 @@ fn write_atomic_json(path: &Path, value: &Value) -> Result<()> {
     }
     fs::rename(tmp, path).context("Не удалось сохранить журнал транзакции")?;
     #[cfg(unix)]
-    if let Some(parent) = path.parent()
-        && let Ok(d) = fs::File::open(parent)
-    {
-        let _ = d.sync_all();
+    if let Some(parent) = path.parent() {
+        let d = fs::File::open(parent).context("Не удалось синхронизировать журнал транзакции")?;
+        d.sync_all()
+            .context("Не удалось синхронизировать журнал транзакции")?;
     }
     Ok(())
+}
+
+/// Canonical changeset identity: sha256 over lines sorted by path,
+/// each line is path, NUL, before, NUL, after, LF with an absent
+/// before encoded as NUL+ABSENT.
+fn changeset_sha(entries: &[AppliedChange]) -> String {
+    let mut sorted: Vec<&AppliedChange> = entries.iter().collect();
+    sorted.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut canonical = String::new();
+    for e in sorted {
+        canonical.push_str(&e.path);
+        canonical.push('\0');
+        canonical.push_str(e.before.as_deref().unwrap_or("\0ABSENT"));
+        canonical.push('\0');
+        canonical.push_str(&e.after);
+        canonical.push('\n');
+    }
+    format!("{:x}", Sha256::digest(canonical.as_bytes()))
+}
+
+/// Recompute the changeset identity from parsed journal entries
+/// (same canonicalization; a null before/after encodes as
+/// NUL+ABSENT). None on any malformed entry (treated as mismatch).
+fn changeset_sha_of_values(entries: &[Value]) -> Option<String> {
+    fn opt(v: &Value) -> Option<&str> {
+        match v {
+            Value::String(s) => Some(s.as_str()),
+            Value::Null => Some("\0ABSENT"),
+            _ => None,
+        }
+    }
+    let mut rows: Vec<(&str, &str, &str)> = Vec::with_capacity(entries.len());
+    for e in entries {
+        rows.push((
+            e.get("path")?.as_str()?,
+            opt(e.get("before")?)?,
+            opt(e.get("after")?)?,
+        ));
+    }
+    rows.sort_by(|a, b| a.0.cmp(b.0));
+    let mut canonical = String::new();
+    for (path, before, after) in rows {
+        canonical.push_str(path);
+        canonical.push('\0');
+        canonical.push_str(before);
+        canonical.push('\0');
+        canonical.push_str(after);
+        canonical.push('\n');
+    }
+    Some(format!("{:x}", Sha256::digest(canonical.as_bytes())))
 }
 
 pub(crate) fn write_journal(
@@ -56,10 +107,14 @@ pub(crate) fn write_journal(
     turn_idx: usize,
     entries: &[AppliedChange],
     committed: bool,
+    changeset_sha: Option<&str>,
 ) -> Result<()> {
     let mut value = json!({"chat": chat_id, "turn": turn_idx, "committed": committed, "entries": entries.iter().map(|e| json!({"step": e.step, "path": e.path, "before": e.before, "after": e.after})).collect::<Vec<_>>()});
     if !entries.is_empty() && entries.iter().all(|e| e.step.is_empty()) {
         value["phase"] = json!("applying");
+    }
+    if let Some(sha) = changeset_sha {
+        value["changeset_sha"] = json!(sha);
     }
     write_atomic_json(&journal_path(project, chat_id, turn_idx), &value)
 }
@@ -93,37 +148,71 @@ pub(crate) async fn create_shadow(
         .data
         .join("worktrees")
         .join(format!("{chat_id}-{turn_idx}-base"));
+    let files = workspace::index(&project.root).await?;
+    ensure!(
+        files.len() < 5000,
+        "Проект слишком большой для изолированного запуска: лимит индекса 5000 файлов"
+    );
     let _ = fs::remove_dir_all(&base);
     let _ = fs::remove_dir_all(&orig_base);
     fs::create_dir_all(&base)?;
     fs::create_dir_all(&orig_base)?;
-    let files = workspace::index(&project.root).await?;
-    let mut total: u64 = 0;
-    for f in &files {
-        let src = project.root.join(f);
-        let meta = fs::metadata(&src)?;
-        total += meta.len();
-        ensure!(
-            total <= 1024 * 1024 * 1024,
-            "Проект слишком большой для изолированной копии"
-        );
-        let dst = base.join(f);
-        if let Some(p) = dst.parent() {
-            fs::create_dir_all(p)?;
-        }
-        fs::copy(&src, &dst)?;
-        let odst = orig_base.join(f);
-        if let Some(p) = odst.parent() {
-            fs::create_dir_all(p)?;
-        }
-        fs::copy(&src, &odst)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if meta.permissions().mode() & 0o111 != 0 {
+    // Single read per file: the same bytes go to both the shadow
+    // copy and the baseline copy, so an external edit between the
+    // two writes can never make baseline != shadow.
+    let copy_result = (|| -> Result<()> {
+        let mut total: u64 = 0;
+        for f in &files {
+            let handle = workspace::open_file(&project.root, f)?;
+            // Fail fast on the declared size before buffering the
+            // whole file in memory; rechecked on actual bytes below.
+            let meta = handle.metadata()?;
+            let declared = meta.len();
+            ensure!(
+                total + declared <= 1024 * 1024 * 1024,
+                "Проект слишком большой для изолированной копии"
+            );
+            #[cfg(unix)]
+            let exec = {
+                use std::os::unix::fs::PermissionsExt;
+                meta.permissions().mode() & 0o111 != 0
+            };
+            let mut bytes = Vec::new();
+            {
+                use std::io::Read as _;
+                handle.take(declared + 1).read_to_end(&mut bytes)?;
+            }
+            ensure!(
+                bytes.len() as u64 == declared,
+                "Файл изменился во время копирования: {f}"
+            );
+            total += bytes.len() as u64;
+            ensure!(
+                total <= 1024 * 1024 * 1024,
+                "Проект слишком большой для изолированной копии"
+            );
+            let dst = base.join(f);
+            if let Some(p) = dst.parent() {
+                fs::create_dir_all(p)?;
+            }
+            fs::write(&dst, &bytes)?;
+            let odst = orig_base.join(f);
+            if let Some(p) = odst.parent() {
+                fs::create_dir_all(p)?;
+            }
+            fs::write(&odst, &bytes)?;
+            #[cfg(unix)]
+            if exec {
+                use std::os::unix::fs::PermissionsExt;
                 let _ = fs::set_permissions(&dst, fs::Permissions::from_mode(0o755));
             }
         }
+        Ok(())
+    })();
+    if let Err(e) = copy_result {
+        let _ = fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&orig_base);
+        return Err(e);
     }
     faultpoint("after-shadow");
     Ok((base, orig_base))
@@ -237,7 +326,11 @@ pub(crate) async fn apply_changeset(
     let mut done: Vec<AppliedChange> = Vec::new();
     for (i, e) in entries.into_iter().enumerate() {
         wal.push(e.clone());
-        if let Err(jerr) = write_journal(project, chat_id, turn_idx, &wal, false) {
+        // Identity of the journal as written now: a crash here
+        // leaves exactly this prefix, and recovery recomputes the
+        // sha over the entries present in the journal.
+        let wal_sha = changeset_sha(&wal);
+        if let Err(jerr) = write_journal(project, chat_id, turn_idx, &wal, false, Some(&wal_sha)) {
             let mut partial = false;
             for d in done.iter().rev() {
                 let rev = workspace::Change {
@@ -292,27 +385,37 @@ pub(crate) async fn apply_changeset(
         }
     }
     faultpoint("after-apply");
-    if let Err(jerr) = write_journal(project, chat_id, turn_idx, &wal, true) {
-        let mut partial = false;
-        for d in done.iter().rev() {
-            let rev = workspace::Change {
-                path: d.path.clone(),
-                before: d.before.clone(),
-                after: d.after.clone(),
-            };
-            if rev.apply(&project.root, true).is_err() {
-                partial = true;
+    let changeset_sha = changeset_sha(&wal);
+    if let Err(jerr) = write_journal(project, chat_id, turn_idx, &wal, true, Some(&changeset_sha)) {
+        // The rename may have landed before a parent-dir sync
+        // failure: if the journal on disk already says committed,
+        // the mark effectively succeeded — do not revert.
+        let on_disk_committed = fs::read_to_string(journal_path(project, chat_id, turn_idx))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .is_some_and(|v| v["committed"].as_bool() == Some(true));
+        if !on_disk_committed {
+            let mut partial = false;
+            for d in done.iter().rev() {
+                let rev = workspace::Change {
+                    path: d.path.clone(),
+                    before: d.before.clone(),
+                    after: d.after.clone(),
+                };
+                if rev.apply(&project.root, true).is_err() {
+                    partial = true;
+                }
             }
+            if partial {
+                return Err(ApplyError::Partial(format!(
+                    "Журнал недоступен и откат частичный: {jerr}"
+                )));
+            }
+            let _ = fs::remove_file(journal_path(project, chat_id, turn_idx));
+            return Err(ApplyError::Failed(
+                jerr.context("Не удалось сохранить журнал транзакции"),
+            ));
         }
-        if partial {
-            return Err(ApplyError::Partial(format!(
-                "Журнал недоступен и откат частичный: {jerr}"
-            )));
-        }
-        let _ = fs::remove_file(journal_path(project, chat_id, turn_idx));
-        return Err(ApplyError::Failed(
-            jerr.context("Не удалось сохранить журнал транзакции"),
-        ));
     }
     faultpoint("after-mark");
     Ok(())
@@ -324,8 +427,10 @@ pub(crate) async fn apply_changeset(
 /// Uncommitted: revert entries reverse with tri-state logic,
 /// persisting progress after each entry; handles both legacy
 /// execution-phase entries (step + string after) and commit-phase
-/// entries (phase "applying", after may be null). Orphan work-*
-/// dirs (no journal) are removed. Returns restored entry count.
+/// entries (phase "applying", after may be null). Orphans are
+/// covered by the wholesale worktrees removal at entry (journals
+/// processed afterwards carry their own contents). Returns
+/// restored entry count.
 /// Apply one commit-phase entry (or revert it when reverse=true),
 /// CAS-checking the expected current contents first.
 fn apply_commit_entry(root: &Path, e: &CommitEntry, reverse: bool) -> Result<()> {
@@ -367,6 +472,19 @@ fn apply_commit_entry(root: &Path, e: &CommitEntry, reverse: bool) -> Result<()>
 }
 
 pub(crate) fn recover_transactions(project: &Project) -> usize {
+    // Collect shadow dir names before the wholesale removal below:
+    // orphan dirs (crash before any journal) still need their turn
+    // marked rolled_back so history does not claim phantom applies.
+    let worktree_names: Vec<String> = fs::read_dir(project.data.join("worktrees"))
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    // Wholesale worktrees removal covers orphans: journals
+    // processed below carry their own contents, so no per-journal
+    // shadow-dir cleanup is needed.
     let _ = fs::remove_dir_all(project.data.join("worktrees"));
     let Ok(rd) = fs::read_dir(&project.data) else {
         return 0;
@@ -399,7 +517,23 @@ pub(crate) fn recover_transactions(project: &Project) -> usize {
                 journal["turn"].as_u64().unwrap_or_default() as usize,
             ),
         };
-        let work_dir = project.data.join(format!("work-{chat_id}-{turn_idx}"));
+        // Changeset identity: a journal whose changeset_sha does
+        // not match the recomputed value is not clean in either
+        // branch — keep it, do not delete it, do not set outcome.
+        // Integrity check only (unkeyed sha, absent on legacy
+        // journals), not forgery resistance.
+        if let Some(sha) = journal.get("changeset_sha") {
+            let verified = sha
+                .as_str()
+                .zip(journal["entries"].as_array())
+                .and_then(|(expected, list)| {
+                    changeset_sha_of_values(list).map(|actual| actual == expected)
+                })
+                .unwrap_or(false);
+            if !verified {
+                continue;
+            }
+        }
         if journal["committed"].as_bool() == Some(true) {
             // The change committed but the chat save may not have
             // happened: persist the final outcome before discarding
@@ -410,7 +544,21 @@ pub(crate) fn recover_transactions(project: &Project) -> usize {
             // chat); a failed save keeps it for the next recovery.
             let mut durable = false;
             match project.get(&chat_id) {
-                Err(_) => durable = true,
+                Err(_) => {
+                    // Only a truly absent chat file is durable
+                    // (nothing to persist; a malformed filename id
+                    // can have no file either). A present but
+                    // unreadable/unparseable chat keeps the journal.
+                    durable = match project
+                        .data
+                        .join(format!("{chat_id}.json"))
+                        .symlink_metadata()
+                    {
+                        Ok(_) => false,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+                        Err(_) => false,
+                    };
+                }
                 Ok(chat) => {
                     if let Ok(mut v) = serde_json::to_value(&chat) {
                         let needs_set = v
@@ -439,7 +587,6 @@ pub(crate) fn recover_transactions(project: &Project) -> usize {
             }
             if durable {
                 let _ = fs::remove_file(&path);
-                let _ = fs::remove_dir_all(&work_dir);
             }
             continue;
         }
@@ -543,6 +690,14 @@ pub(crate) fn recover_transactions(project: &Project) -> usize {
             if is_commit {
                 value["phase"] = json!("applying");
             }
+            // Rebind the identity to the remaining entries: the
+            // journal shrank, so the previous sha would no longer
+            // verify on a rerun.
+            if journal.get("changeset_sha").is_some()
+                && let Some(sha) = changeset_sha_of_values(&remaining)
+            {
+                value["changeset_sha"] = json!(sha);
+            }
             if write_atomic_json(&path, &value).is_err() {
                 clean = false;
                 break;
@@ -550,6 +705,18 @@ pub(crate) fn recover_transactions(project: &Project) -> usize {
         }
         if clean {
             let mut durable = true;
+            if (restored > 0 || !list.is_empty())
+                && project.get(&chat_id).is_err()
+                && project
+                    .data
+                    .join(format!("{chat_id}.json"))
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_file())
+            {
+                // Chat present but unloadable: keep the journal so
+                // the outcome marking is retried next recovery.
+                durable = false;
+            }
             if (restored > 0 || !list.is_empty())
                 && let Ok(mut chat) = project.get(&chat_id)
             {
@@ -583,13 +750,68 @@ pub(crate) fn recover_transactions(project: &Project) -> usize {
             }
             if durable {
                 let _ = fs::remove_file(&path);
-                let _ = fs::remove_dir_all(&work_dir);
             }
         }
     }
-    // Orphan shadow dirs were removed wholesale above; journals
-    // referencing them have been processed (their contents live in
-    // the journal entries, not the shadow copy).
+    // Orphan shadow dirs (crash before any journal, e.g. at
+    // before-apply): originals were never touched; mark the turn
+    // rolled_back so history does not claim phantom applies.
+    let mut seen: Vec<(String, usize)> = Vec::new();
+    for name in &worktree_names {
+        let base_name = name.strip_suffix("-base").unwrap_or(name);
+        let Some((chat_id, turn_raw)) = base_name.rsplit_once('-') else {
+            continue;
+        };
+        let Ok(turn_idx) = turn_raw.parse::<usize>() else {
+            continue;
+        };
+        if seen.contains(&(chat_id.to_string(), turn_idx)) {
+            continue;
+        }
+        seen.push((chat_id.to_string(), turn_idx));
+        if journal_path(project, chat_id, turn_idx).exists() {
+            continue;
+        }
+        if let Ok(mut chat) = project.get(chat_id)
+            && let Some(turn) = chat.turns.get_mut(turn_idx)
+            && turn.outcome.is_none()
+        {
+            let step_ids: Vec<String> = turn
+                .steps
+                .iter()
+                .filter(|s| {
+                    matches!(s["kind"].as_str(), Some("write" | "edit")) && s["state"] == "ok"
+                })
+                .filter_map(|s| s["id"].as_str().map(str::to_string))
+                .collect();
+            for s in turn.steps.iter_mut() {
+                if matches!(s["kind"].as_str(), Some("write" | "edit")) && s["state"] == "ok" {
+                    s["state"] = json!("undone");
+                }
+            }
+            let retry_entries: Vec<AppliedChange> = step_ids
+                .iter()
+                .filter_map(|id| {
+                    chat.undo.get(id).map(|c| AppliedChange {
+                        step: id.clone(),
+                        path: c.path.clone(),
+                        before: c.before.clone(),
+                        after: c.after.clone(),
+                    })
+                })
+                .collect();
+            for id in step_ids {
+                chat.undo.remove(&id);
+            }
+            turn.outcome = Some("rolled_back".into());
+            if project.save(&chat).is_err() {
+                // Dirs are already gone; leave a journal so the next
+                // recovery retries the marking (entries were captured
+                // from the undo map above before it was pruned).
+                let _ = write_journal(project, chat_id, turn_idx, &retry_entries, false, None);
+            }
+        }
+    }
 
     restored
 }
@@ -635,7 +857,7 @@ mod tests {
             before: None,
             after: "one".into(),
         }];
-        let err = write_journal(&project, "chat1", 0, &entries, false)
+        let err = write_journal(&project, "chat1", 0, &entries, false, None)
             .expect_err("journal write into a file-backed data dir must fail");
         assert!(
             format!("{err:#}").contains("Не удалось записать журнал транзакции"),
@@ -666,7 +888,7 @@ mod tests {
                 after: "two".into(),
             },
         ];
-        write_journal(&project, "chat1", 0, &entries, false)?;
+        write_journal(&project, "chat1", 0, &entries, false, None)?;
         // Simulate a crash mid-recovery: the newest entry is already
         // restored and the journal holds only the remaining entry.
         Change {
@@ -675,7 +897,7 @@ mod tests {
             after: "two".into(),
         }
         .apply(&root, true)?;
-        write_journal(&project, "chat1", 0, &entries[..1], false)?;
+        write_journal(&project, "chat1", 0, &entries[..1], false, None)?;
         assert_eq!(recover_transactions(&project), 1);
         assert!(!root.join("a.txt").exists());
         assert!(!journal_path(&project, "chat1", 0).exists());
@@ -712,7 +934,7 @@ mod tests {
             before: Some("one".into()),
             after: "two".into(),
         }];
-        write_journal(&project, "chat1", 0, &entries, false)?;
+        write_journal(&project, "chat1", 0, &entries, false, None)?;
         assert_eq!(recover_transactions(&project), 0);
         assert!(journal_path(&project, "chat1", 0).exists());
         Ok(())
@@ -741,7 +963,7 @@ mod tests {
                 after: "two".into(),
             },
         ];
-        write_journal(&project, "chat1", 0, &entries, false)?;
+        write_journal(&project, "chat1", 0, &entries, false, None)?;
         // Read-only data dir: the progress rewrite fails, recovery
         // stops after the first restored entry and keeps the journal.
         fs::set_permissions(&project.data, fs::Permissions::from_mode(0o500))?;
@@ -805,7 +1027,7 @@ mod tests {
                 after: "two".into(),
             },
         ];
-        write_journal(&project, chat_id, 0, &entries, false)?;
+        write_journal(&project, chat_id, 0, &entries, false, None)?;
         // Immutable chat file: get() reads it fine and the journal
         // rewrite (different filename in a writable dir) succeeds,
         // but save()'s rename onto the uchg file fails. Recovery
@@ -851,16 +1073,12 @@ mod tests {
         fs::write(root.join("a.txt"), "two")?;
         let journal = json!({"chat": "chat1", "turn": 0, "committed": false, "phase": "applying", "entries": [{"path": "a.txt", "before": "one", "after": "two"}, {"path": "b.txt", "before": null, "after": "new"}]});
         fs::write(journal_path(&project, "chat1", 0), journal.to_string())?;
-        let work = project.data.join("work-chat1-0");
-        fs::create_dir_all(&work)?;
-        fs::write(work.join("a.txt"), "two")?;
         let orphan = project.data.join("worktrees").join("orphan-9");
         fs::create_dir_all(&orphan)?;
         assert_eq!(recover_transactions(&project), 2);
         assert_eq!(fs::read_to_string(root.join("a.txt"))?, "one");
         assert!(!root.join("b.txt").exists());
         assert!(!journal_path(&project, "chat1", 0).exists());
-        assert!(!work.exists());
         assert!(!orphan.exists());
         Ok(())
     }
@@ -929,6 +1147,148 @@ mod tests {
         assert_eq!(recover_transactions(&project), 0);
         assert!(journal_path(&project, "chat1", 0).exists());
         assert_eq!(fs::read_to_string(outside.join("evil.txt"))?, "safe");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn shadow_single_read_consistency() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let root = d.path().canonicalize()?;
+        fs::create_dir_all(root.join("sub"))?;
+        fs::write(root.join("a.txt"), "alpha")?;
+        fs::write(root.join("sub/b.txt"), "beta")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::write(root.join("run.sh"), "#!/bin/sh\n")?;
+            fs::set_permissions(root.join("run.sh"), fs::Permissions::from_mode(0o755))?;
+        }
+        let project = Project::new(root.clone(), d.path().join("data"));
+        let (shadow, base) = create_shadow(&project, "chat1", 0).await?;
+        for f in ["a.txt", "sub/b.txt"] {
+            let original = fs::read(root.join(f))?;
+            assert_eq!(fs::read(shadow.join(f))?, original);
+            assert_eq!(fs::read(base.join(f))?, original);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(shadow.join("run.sh"))?.permissions().mode();
+            assert_ne!(mode & 0o111, 0);
+            assert_eq!(
+                fs::read(shadow.join("run.sh"))?,
+                fs::read(base.join("run.sh"))?
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_keeps_journal_with_wrong_changeset_sha() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let root = d.path().canonicalize()?;
+        let project = Project::new(root.clone(), d.path().join("data"));
+        fs::create_dir_all(&project.data)?;
+        let wrong = "0".repeat(64);
+        // Uncommitted: entry must not be reverted, journal kept.
+        fs::write(root.join("a.txt"), "two")?;
+        let journal = json!({"chat": "chat1", "turn": 0, "committed": false, "phase": "applying", "changeset_sha": wrong, "entries": [{"path": "a.txt", "before": "one", "after": "two"}]});
+        fs::write(journal_path(&project, "chat1", 0), journal.to_string())?;
+        // Committed: outcome must not be persisted, journal kept.
+        let chat_id = "33333333-3333-4333-8333-333333333333";
+        let chat = json!({"id": chat_id, "title": "t", "updated": 1, "turns": [{"prompt": "p", "model": "m", "mode": "agent", "files": [], "steps": [], "answer": "", "error": "", "elapsed": 0}], "undo": {}});
+        fs::write(
+            project.data.join(format!("{chat_id}.json")),
+            chat.to_string(),
+        )?;
+        let journal2 = json!({"chat": chat_id, "turn": 0, "committed": true, "phase": "applying", "changeset_sha": wrong, "entries": [{"path": "a.txt", "before": "one", "after": "two"}]});
+        fs::write(journal_path(&project, chat_id, 0), journal2.to_string())?;
+        assert_eq!(recover_transactions(&project), 0);
+        assert_eq!(fs::read_to_string(root.join("a.txt"))?, "two");
+        assert!(journal_path(&project, "chat1", 0).exists());
+        assert!(journal_path(&project, chat_id, 0).exists());
+        let chat = project.get(chat_id)?;
+        assert!(chat.turns[0].outcome.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_accepts_correct_changeset_sha() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let root = d.path().canonicalize()?;
+        let project = Project::new(root.clone(), d.path().join("data"));
+        fs::create_dir_all(&project.data)?;
+        fs::write(root.join("a.txt"), "two")?;
+        fs::write(root.join("b.txt"), "new")?;
+        let entries = vec![
+            AppliedChange {
+                step: String::new(),
+                path: "a.txt".into(),
+                before: Some("one".into()),
+                after: "two".into(),
+            },
+            AppliedChange {
+                step: String::new(),
+                path: "b.txt".into(),
+                before: None,
+                after: "new".into(),
+            },
+        ];
+        let sha = changeset_sha(&entries);
+        write_journal(&project, "chat1", 0, &entries, false, Some(&sha))?;
+        let kept: Value =
+            serde_json::from_str(&fs::read_to_string(journal_path(&project, "chat1", 0))?)?;
+        assert_eq!(kept["changeset_sha"].as_str(), Some(sha.as_str()));
+        assert_eq!(recover_transactions(&project), 2);
+        assert_eq!(fs::read_to_string(root.join("a.txt"))?, "one");
+        assert!(!root.join("b.txt").exists());
+        assert!(!journal_path(&project, "chat1", 0).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_reverts_prefix_wal_journal() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let root = d.path().canonicalize()?;
+        let project = Project::new(root.clone(), d.path().join("data"));
+        fs::create_dir_all(&project.data)?;
+        // Crash mid-apply: only the first changeset entry was
+        // applied and journaled (prefix WAL with its own sha).
+        fs::write(root.join("a.txt"), "two")?;
+        let wal = vec![AppliedChange {
+            step: String::new(),
+            path: "a.txt".into(),
+            before: Some("one".into()),
+            after: "two".into(),
+        }];
+        let sha = changeset_sha(&wal);
+        write_journal(&project, "chat1", 0, &wal, false, Some(&sha))?;
+        assert_eq!(recover_transactions(&project), 1);
+        assert_eq!(fs::read_to_string(root.join("a.txt"))?, "one");
+        assert!(!root.join("b.txt").exists());
+        assert!(!journal_path(&project, "chat1", 0).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn committed_journal_durable_only_when_chat_absent() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let root = d.path().canonicalize()?;
+        let project = Project::new(root.clone(), d.path().join("data"));
+        fs::create_dir_all(&project.data)?;
+        let entry = |path: &str| json!([{"path": path, "before": "one", "after": "two"}]);
+        // Chat file truly absent: durable, journal dropped.
+        let absent_id = "44444444-4444-4444-8444-444444444444";
+        let j1 = json!({"chat": absent_id, "turn": 0, "committed": true, "phase": "applying", "entries": entry("a.txt")});
+        fs::write(journal_path(&project, absent_id, 0), j1.to_string())?;
+        // Chat file present but unparseable: get fails, journal kept.
+        let corrupt_id = "55555555-5555-4555-8555-555555555555";
+        fs::write(project.data.join(format!("{corrupt_id}.json")), "not json")?;
+        let j2 = json!({"chat": corrupt_id, "turn": 0, "committed": true, "phase": "applying", "entries": entry("a.txt")});
+        fs::write(journal_path(&project, corrupt_id, 0), j2.to_string())?;
+        assert_eq!(recover_transactions(&project), 0);
+        assert!(!journal_path(&project, absent_id, 0).exists());
+        assert!(journal_path(&project, corrupt_id, 0).exists());
         Ok(())
     }
 }
