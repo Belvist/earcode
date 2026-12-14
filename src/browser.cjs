@@ -346,7 +346,9 @@ async function start(density = 1) {
     proxy: await browserEgress(),
     executablePath,
     chromiumSandbox: true,
-    timeout: 9500,
+    // The system Chrome installation on a cold Linux host can spend
+    // several seconds loading libraries before the DevTools pipe opens.
+    timeout: process.platform === 'linux' ? 18000 : 9500,
     args: [
       '--disable-background-networking',
       '--disable-sync',

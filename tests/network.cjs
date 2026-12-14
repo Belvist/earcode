@@ -12,6 +12,7 @@ function worker(remote = false, answers = []) {
       return require(name)
     },
     process: {
+      platform: process.platform,
       argv: ['node', require.resolve('playwright-core'), '127.0.0.1:9123', remote ? 'remote' : 'owner'],
       env: {},
     },

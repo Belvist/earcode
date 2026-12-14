@@ -242,6 +242,13 @@ impl Browser {
         let mut guard = self.worker.lock().await;
         // Taking the worker makes cancellation safe. An interrupted read can
         // never become the following request's reply.
+        // Allow for the initial Linux Chrome launch plus the first navigation.
+        // Do not lengthen the deadline for interaction with an existing worker.
+        let deadline = if cfg!(target_os = "linux") && guard.is_none() {
+            34
+        } else {
+            24
+        };
         let mut worker = match guard.take() {
             Some(w) => w,
             None if kind == "execute" => {
@@ -251,7 +258,7 @@ impl Browser {
             None => Worker::launch(host, self.remote)?,
         };
         let cmd = json!({"kind":kind,"args":args});
-        let mut reply = timeout(Duration::from_secs(24), worker.exchange(&cmd))
+        let mut reply = timeout(Duration::from_secs(deadline), worker.exchange(&cmd))
             .await
             .context("Браузер не ответил. Откройте страницу заново.")??;
         *guard = Some(worker);
