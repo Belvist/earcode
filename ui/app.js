@@ -1434,7 +1434,22 @@ async function send(confirmed = '') {
     }
     if (!finished) throw Error('Соединение прервано')
   } catch (e) {
-    t.error = e.message
+    let resynced = false
+    if (chat?.id) {
+      try {
+        const snap = await api('chat', { id: chat.id }),
+          lastTurn = snap?.turns?.[snap.turns.length - 1]
+        if (
+          snap?.turns?.length === chat.turns.length &&
+          lastTurn?.prompt === prompt &&
+          (lastTurn.error || lastTurn.elapsed)
+        ) {
+          chat = snap
+          resynced = true
+        }
+      } catch {}
+    }
+    if (!resynced) t.error = e.message
   } finally {
     web.clearReview()
     busy = false

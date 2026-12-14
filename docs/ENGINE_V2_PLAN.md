@@ -1,0 +1,105 @@
+# Engine v2 plan (M1)
+
+Status: proposal. Refactors only — no behavior change is accepted
+unless a phase says so. Line numbers drift during the parallel
+agent.rs work; symbols below are the stable anchors.
+
+## Invariants and current status
+
+Numbering (I1–I10) as used in the M1 brief; mechanisms are today's code.
+
+| ID | Invariant | Current mechanism | Status |
+|----|-----------|-------------------|--------|
+| I1 | Server chat snapshot is authoritative; client resyncs from it, seq gaps are telemetry only | `begin`/`end` events carry id/full chat (`src/agent.rs` `run`); NDJSON `seq` via `with_seq`; UI resyncs on `!finished` and, since this change, in the `catch` block too (`ui/app.js` send flow) | met |
+| I2 | Autonomous turn is atomic: all-or-nothing across file writes | Journal `txn-{chat}-{turn}.json` (`write_journal`, temp+sync+rename) written as changes apply; `rollback_turn` (reverse, CAS-checked) in `run()` outside the generate future; commit = mark `committed=true`, save chat, delete journal | partial: crash between an apply and its journal write is unrecoverable by design; browser side effects are not journaled |
+| I3 | Decline/error/stop rolls the autonomous turn back even when the generate future is dropped | `tokio::select!` in `run()` (stop / tx closed / heartbeat / generate) with rollback after it; declined step returns `TaskOutcome::Declined` | met |
+| I4 | Only authentic tool calls execute: line-start/trailing single JSON object, or native `tool_calls` assembled by `Decoder`; truncated calls never execute | `tool_request` parsing, `src/model.rs` `Decoder` (tests `decoder_tool_calls_*`) | met |
+| I5 | Model egress allowlist: loopback HTTP or the three cloud HTTPS hosts; redirects/proxy off | `Settings::check` in `src/model.rs` | met |
+| I6 | Owner API is loopback + `x-earai` token + exact Host/Origin; paired devices get a per-op allowlist, no terminal/open/settings for edit devices, lab-required and existing-test protections apply | `src/main.rs` surface auth, `src/devices.rs`, `quality::agent_check` | met |
+| I7 | Autonomous browser actions: read/find/scroll/hover may auto-run on an owner-opened origin; click/fill/select always ask | `browser_auto_ok` in `src/agent.rs` | partial: DNS-rebinding TOCTOU residual (AUDIT A3) |
+| I8 | Lab evidence is recomputed and fails closed; forged/partial summaries never verify | `lab::verified()` + injected harness (ids/sha, `src/lab.rs`) | partial: residuals in AUDIT A2 |
+| I9 | Typed verifier verdict gates commit when the verifier runs (agent mode, wrote, local, team>0, budget allows): only Approved commits; an outcome-deciding non-Approved verdict marks the turn error and rolls the autonomous turn back (a later declined step supersedes it); otherwise no verdict gate applies; rounds bounded | `Verdict`/`TaskOutcome` in `src/agent.rs` (`rounds < 2`, `pass + 2 < step_limit`) | partial: summary+diffs only, local/team-gated (AUDIT A6) |
+| I10 | Event/memory growth is bounded; dropping telemetry never corrupts state | Agent channel `bounded(512)`, telemetry dropped, critical events 10s backpressure (`emit_critical`); bridge SSE stays unbounded but capped by the Decoder text cap (1,000,000) and `max_tokens` | partial: bridge unbounded by design (AUDIT A8); single global `busy` lock accepted (A7) |
+
+Nothing is fully open; the partials above are the work list, not
+new promises. AUDIT.md rows A1/A2/A6/A8 carry the residual wording.
+
+## Target module layout
+
+Current monoliths: `src/agent.rs` (largest module), `src/main.rs`,
+`src/model.rs`, `src/workspace.rs`, `src/lab.rs`, `src/quality.rs`.
+
+- `src/agent/task.rs` — `run()`/`generate()`/`generate_inner()` loop,
+  step application, `TaskOutcome` production.
+- `src/agent/orchestrator.rs` — the commit gate in `run()`: rollback
+  vs `committed=true` → save → delete ordering, `journal_committed`.
+- `src/agent/reviewer.rs` — `Verdict`, `parse_verdict`, `verifier_pass`.
+- `src/agent/recall.rs` — exists today, unchanged in M1.
+- `src/transaction/journal.rs` — `journal_path`, `write_journal`.
+- `src/transaction/recovery.rs` — `recover_transactions`.
+- `src/transaction/changeset.rs` — `AppliedChange`, `rollback_turn`.
+- `src/transaction/workspace.rs` — re-export/shim over
+  `src/workspace.rs` `Change::apply` (CAS) until workspace moves.
+- `src/events/mod.rs` — `emit`, `with_seq`, `emit_critical`, `Events`.
+- `src/security/egress.rs` — `Settings::check` allowlist (from model.rs).
+- `src/security/access.rs` — owner/device allowlist helpers (from
+  `src/main.rs`, `src/devices.rs`); API surface stays in main.rs.
+
+## Phases (each independently testable; suites green to proceed)
+
+- P0 Characterization: pin current behavior with the existing tests
+  (`rollback_turn_restores_applied_changes`,
+  `journal_recovery_restores_after_crash`, verdict-parsing tests)
+  plus UI/autonomy suites. Accept: `cargo test --locked`, clippy,
+  fmt, autonomy+ui suites green.
+- P1 Extract `transaction/`: move journal/recovery/changeset out of
+  agent.rs verbatim. (Started in the working tree as a single
+  `src/transaction.rs`, re-exported from agent.rs; recovery gained
+  a progress rewrite there, so re-verify semantics, not just moves.)
+  Accept: journal/recovery/changeset tests pass (including the new
+  transaction.rs tests); remaining moves are moves + visibility only.
+- P2 Extract `events/`: move emit/seq/critical. Accept: autonomy,
+  scroll, clarity suites green (seq/resync behavior unchanged).
+- P3 Split agent: `reviewer.rs` then `task.rs`/`orchestrator.rs`;
+  `TaskOutcome` becomes the only commit input. Accept: verdict and
+  rollback tests green; non-Approved autonomous turns roll back.
+- P4 Extract `security/`: egress check + access helpers, call sites
+  unchanged. Accept: access + devices suites green.
+- P5 Fault-injection matrix below, one row per test (temp-project
+  unit tests simulating post-crash journal states; no process kill
+  needed except where noted). Accept: every row has a named test;
+  full `scripts/verify.sh` gate on the packaged app.
+
+## Fault-injection matrix (crash / failure points)
+
+1. After file apply, before journal write — documented residual (I2):
+   change survives, no journal entry. Test asserts current behavior.
+2. Mid journal temp-write — previous journal intact (atomic rename).
+3. After journal rename, before next apply — recovery rolls back entry.
+4. External edit during rollback (CAS mismatch) — file left alone,
+   journal kept; partial-rollback note only on the Err (error) and
+   Declined (answer) paths, not on verification/commit-failed errors.
+5. After `committed=true` write, before chat save — recovery discards
+   committed journal; per-step saves persisted tool-step states, but
+   the verifier step and final elapsed/answer are lost (saved only
+   at the final save).
+6. After chat save, before journal delete — recovery discards it.
+7. Crash mid-recovery — re-running recovery is idempotent; journal
+   deleted only when every entry is clean.
+8. Recovery at each entry point: startup, project `open`, run start.
+9. Stop/disconnect during generate — rollback runs outside the future.
+10. Verifier Rejected / Unavailable / InvalidResponse after writes
+    (when the verifier ran) — outcome-deciding verdict turn error
+    set, autonomous changes rolled back, no commit.
+11. Committed-marker write failure at commit — `commit_failed` path:
+    rollback + turn error, journal not deleted as committed.
+12. Client disconnect mid-stream (UI) — snapshot resync in the
+    `!finished` path and in the send `catch` path (ui/app.js).
+
+## Non-goals this milestone
+
+- Visual/UI features beyond the resync fix already landed.
+- AST/LSP/code intelligence or incremental indexing (AUDIT roadmap 4).
+- New model providers/models or structured tool-result protocol (A5).
+- Per-model scheduler/queues revisiting A7; browser IP pinning (A3).
+- Any change to the wire protocol, journal format, or commit order.

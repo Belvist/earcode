@@ -1,4 +1,7 @@
 mod recall;
+pub(crate) use crate::transaction::{
+    AppliedChange, journal_path, recover_transactions, rollback_turn, write_journal,
+};
 use crate::{
     App,
     model::{self, Settings},
@@ -161,8 +164,8 @@ pub struct Chat {
     pub id: String,
     pub title: String,
     updated: u64,
-    turns: Vec<Turn>,
-    undo: BTreeMap<String, Change>,
+    pub(crate) turns: Vec<Turn>,
+    pub(crate) undo: BTreeMap<String, Change>,
 }
 impl Chat {
     pub fn public(&self) -> Value {
@@ -170,14 +173,14 @@ impl Chat {
     }
 }
 #[derive(Default, Serialize, Deserialize)]
-struct Turn {
+pub(crate) struct Turn {
     prompt: String,
     model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reported_model: Option<String>,
     mode: String,
     files: Vec<String>,
-    steps: Vec<Value>,
+    pub(crate) steps: Vec<Value>,
     answer: String,
     error: String,
     elapsed: u64,
@@ -290,12 +293,9 @@ pub async fn run(
     // Rollback lives here, outside the generate future: cancellation
     // drops that future mid-await, but this code always runs. A
     // declined action in autonomous mode also rolls the turn back.
-    let declined = chat
-        .turns
-        .last()
-        .is_some_and(|t| t.steps.iter().any(|s| s["state"] == "declined"));
+    let outcome_completed = matches!(outcome, Ok(TaskOutcome::Completed));
     let mut partial_rollback = false;
-    if cfg.autonomous && (outcome.is_err() || declined) {
+    if cfg.autonomous && !outcome_completed {
         let journal = applied.lock().unwrap().clone();
         rollback_turn(&project, &mut chat, &journal);
         partial_rollback = journal.iter().any(|e| chat.undo.contains_key(&e.step));
@@ -303,26 +303,68 @@ pub async fn run(
             let _ = fs::remove_file(journal_path(&project, &chat.id, chat.turns.len() - 1));
         }
     }
-    if cfg.autonomous && project.private.is_none() && outcome.is_ok() && !declined {
+    let mut journal_committed = false;
+    let mut commit_failed = false;
+    if cfg.autonomous && project.private.is_none() && outcome_completed {
         let journal = applied.lock().unwrap().clone();
         let done_idx = chat.turns.len() - 1;
-        let _ = write_journal(&project, &chat.id, done_idx, &journal, true);
-        let _ = fs::remove_file(journal_path(&project, &chat.id, done_idx));
+        if write_journal(&project, &chat.id, done_idx, &journal, true).is_ok() {
+            journal_committed = true;
+        } else {
+            commit_failed = true;
+            rollback_turn(&project, &mut chat, &journal);
+            partial_rollback = journal.iter().any(|e| chat.undo.contains_key(&e.step));
+        }
     }
     app.review.lock().unwrap().take();
     let turn = chat.turns.last_mut().unwrap();
-    if let Err(e) = outcome {
-        turn.error = if partial_rollback {
-            format!("{e} (откат выполнен частично: файлы изменены снаружи)")
-        } else {
-            e.to_string()
-        };
-    } else if partial_rollback {
-        turn.answer
-            .push_str("\n(откат выполнен частично: файлы изменены снаружи)");
+    match &outcome {
+        Err(e) => {
+            turn.error = if partial_rollback {
+                format!("{e} (откат выполнен частично: файлы изменены снаружи)")
+            } else {
+                e.to_string()
+            };
+        }
+        Ok(TaskOutcome::VerificationRejected) => {
+            turn.error = if cfg.autonomous {
+                "Верификатор отклонил результат; автономные изменения откачены".into()
+            } else {
+                "Верификатор отклонил результат (см. шаг проверки)".into()
+            };
+        }
+        Ok(TaskOutcome::VerificationUnavailable) => {
+            turn.error = if cfg.autonomous {
+                "Верификатор недоступен — результат не проверен; автономные изменения откачены"
+                    .into()
+            } else {
+                "Верификатор недоступен — результат не проверен (см. шаг проверки)".into()
+            };
+        }
+        Ok(TaskOutcome::VerificationIncomplete) => {
+            turn.error = if cfg.autonomous {
+                "Проверка не завершена: бюджет шагов исчерпан; автономные изменения откачены".into()
+            } else {
+                "Проверка не завершена: бюджет шагов исчерпан (см. шаг проверки)".into()
+            };
+        }
+        Ok(TaskOutcome::Declined) => {
+            if partial_rollback {
+                turn.answer
+                    .push_str("\n(откат выполнен частично: файлы изменены снаружи)");
+            }
+        }
+        Ok(TaskOutcome::Completed) => {
+            if commit_failed {
+                turn.error = "Не удалось сохранить журнал транзакции; изменения откачены".into();
+            }
+        }
     }
     turn.elapsed = now().saturating_sub(start);
     project.save(&chat)?;
+    if journal_committed {
+        let _ = fs::remove_file(journal_path(&project, &chat.id, chat.turns.len() - 1));
+    }
     let _ = emit_critical(&tx, json!({"event":"end","chat":chat.public()})).await;
     Ok(())
 }
@@ -667,6 +709,18 @@ async fn verifier_pass(
     Ok(verdict)
 }
 
+/// Unified task outcome: the single source of truth for whether a
+/// turn's changes may be committed. `Err` from generate means Failed;
+/// Ok(_) carries the business result.
+#[derive(Clone, Debug, PartialEq)]
+enum TaskOutcome {
+    Completed,
+    VerificationRejected,
+    VerificationUnavailable,
+    VerificationIncomplete,
+    Declined,
+}
+
 async fn generate(
     app: &App,
     project: &Project,
@@ -674,145 +728,8 @@ async fn generate(
     chat: &mut Chat,
     tx: &Events,
     applied: &std::sync::Arc<std::sync::Mutex<Vec<AppliedChange>>>,
-) -> Result<()> {
+) -> Result<TaskOutcome> {
     generate_inner(app, project, cfg, chat, tx, applied).await
-}
-
-#[derive(Clone)]
-struct AppliedChange {
-    step: String,
-    path: String,
-    before: Option<String>,
-    after: String,
-}
-
-fn journal_path(project: &Project, chat_id: &str, turn_idx: usize) -> std::path::PathBuf {
-    project.data.join(format!("txn-{chat_id}-{turn_idx}.json"))
-}
-
-fn write_journal(
-    project: &Project,
-    chat_id: &str,
-    turn_idx: usize,
-    entries: &[AppliedChange],
-    committed: bool,
-) -> Result<()> {
-    fs::create_dir_all(&project.data)?;
-    let value = json!({"chat": chat_id, "turn": turn_idx, "committed": committed, "entries": entries.iter().map(|e| json!({"step": e.step, "path": e.path, "before": e.before, "after": e.after})).collect::<Vec<_>>()});
-    let path = journal_path(project, chat_id, turn_idx);
-    // Atomic replace: a crash mid-write must not corrupt the
-    // previous good journal.
-    let tmp = path.with_extension("json.tmp");
-    {
-        let mut f = fs::File::create(&tmp)?;
-        use std::io::Write as _;
-        f.write_all(value.to_string().as_bytes())
-            .context("Не удалось записать журнал транзакции")?;
-        f.sync_all()
-            .context("Не удалось синхронизировать журнал транзакции")?;
-    }
-    fs::rename(&tmp, &path).context("Не удалось сохранить журнал транзакции")?;
-    Ok(())
-}
-
-/// Restore project files from journals left by crashed autonomous
-/// turns. Committed journals are simply discarded; uncommitted ones
-/// are rolled back entry by entry (CAS-checked) and removed only
-/// when every entry is clean. Returns restored entry count.
-pub(crate) fn recover_transactions(project: &Project) -> usize {
-    let Ok(entries) = fs::read_dir(&project.data) else {
-        return 0;
-    };
-    let mut restored = 0;
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if !name.starts_with("txn-") || !name.ends_with(".json") {
-            continue;
-        }
-        let path = entry.path();
-        let Ok(text) = fs::read_to_string(&path) else {
-            continue;
-        };
-        let Ok(journal) = serde_json::from_str::<Value>(&text) else {
-            continue;
-        };
-        if journal["committed"].as_bool() == Some(true) {
-            let _ = fs::remove_file(&path);
-            continue;
-        }
-        let Some(list) = journal["entries"].as_array() else {
-            continue;
-        };
-        let mut clean = true;
-        for e in list.iter().rev() {
-            let Some(step) = e["step"].as_str() else {
-                clean = false;
-                continue;
-            };
-            let change = crate::workspace::Change {
-                path: e["path"].as_str().unwrap_or_default().to_string(),
-                before: e["before"].as_str().map(str::to_string),
-                after: e["after"].as_str().unwrap_or_default().to_string(),
-            };
-            let exists = project.root.join(&change.path).symlink_metadata().is_ok();
-            let cur = if exists {
-                match crate::workspace::read(&project.root, &change.path) {
-                    Ok(c) => Some(c),
-                    Err(_) => {
-                        clean = false;
-                        continue;
-                    }
-                }
-            } else {
-                None
-            };
-            let done = match (&change.before, &cur) {
-                (Some(b), Some(c)) if b == c => true,
-                (None, None) => true,
-                _ => change.apply(&project.root, true).is_ok(),
-            };
-            if done {
-                restored += 1;
-                if let Ok(mut chat) = project.get(journal["chat"].as_str().unwrap_or_default()) {
-                    for s in chat.turns.iter_mut().flat_map(|t| &mut t.steps) {
-                        if s["id"] == step {
-                            s["state"] = json!("undone");
-                        }
-                    }
-                    chat.undo.remove(step);
-                    let _ = project.save(&chat);
-                }
-            } else {
-                clean = false;
-            }
-        }
-        if clean {
-            let _ = fs::remove_file(&path);
-        }
-    }
-    restored
-}
-
-/// Undo every change applied during this turn, newest first. Used when
-/// an autonomous task fails partway: the project returns to its
-/// pre-task state instead of keeping a half-applied changeset.
-/// Files changed underneath us since (CAS mismatch) are left alone.
-fn rollback_turn(project: &Project, chat: &mut Chat, applied: &[AppliedChange]) {
-    for entry in applied.iter().rev() {
-        let id = &entry.step;
-        let ok = chat
-            .undo
-            .get(id)
-            .is_some_and(|c| c.apply(&project.root, true).is_ok());
-        if ok {
-            chat.undo.remove(id);
-            for s in chat.turns.iter_mut().flat_map(|t| &mut t.steps) {
-                if s["id"] == *id {
-                    s["state"] = json!("undone");
-                }
-            }
-        }
-    }
 }
 
 async fn generate_inner(
@@ -822,7 +739,7 @@ async fn generate_inner(
     chat: &mut Chat,
     tx: &Events,
     applied: &std::sync::Arc<std::sync::Mutex<Vec<AppliedChange>>>,
-) -> Result<()> {
+) -> Result<TaskOutcome> {
     let files = if cfg.mode == "chat" {
         Vec::new()
     } else {
@@ -911,7 +828,7 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
     let turn_idx = chat.turns.len() - 1;
     let mut wrote = false;
     let mut rounds = 0;
-    let mut last_approved = true;
+    let mut last_verdict: Option<Verdict> = None;
     let mut recent_reads = std::collections::BTreeSet::new();
     for pass in 0..cfg.step_limit {
         if pass + 1 == cfg.step_limit {
@@ -982,26 +899,31 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
                 rounds += 1;
                 match verifier_pass(app, cfg, chat, &answer, tx).await? {
                     Verdict::Approved => {
-                        last_approved = true;
+                        last_verdict = Some(Verdict::Approved);
                     }
                     Verdict::Rejected(issues) => {
-                        last_approved = false;
+                        last_verdict = Some(Verdict::Rejected(issues.clone()));
                         messages.push(json!({"role":"assistant","content":clip(&answer, 1800)}));
                         messages.push(json!({"role":"user","content":format!("Independent review found issues; fix them or explain why they are not valid, then finish:\n{issues}")}));
                         chat.turns.last_mut().unwrap().answer.clear();
                         emit(tx, json!({"event":"retry"}));
                         continue;
                     }
-                    _ => {
-                        last_approved = false;
+                    other => {
+                        last_verdict = Some(other);
                     }
                 }
             }
-            if rounds > 0 && !last_approved {
+            if rounds > 0 && !matches!(last_verdict, Some(Verdict::Approved)) {
                 chat.turns.last_mut().unwrap().error =
                     "Верификатор не одобрил результат или недоступен (см. шаг проверки)".into();
+                return Ok(match &last_verdict {
+                    Some(Verdict::Rejected(_)) => TaskOutcome::VerificationRejected,
+                    Some(Verdict::Unavailable) => TaskOutcome::VerificationUnavailable,
+                    _ => TaskOutcome::VerificationIncomplete,
+                });
             }
-            return Ok(());
+            return Ok(TaskOutcome::Completed);
         };
         turn.answer.clear();
         if pass + 1 == cfg.step_limit {
@@ -1098,7 +1020,7 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
         if declined {
             chat.turns.last_mut().unwrap().answer =
                 "Действие отклонено. Выполнение остановлено.".into();
-            return Ok(());
+            return Ok(TaskOutcome::Declined);
         }
         let record =
             if cfg.compact && matches!(kind, "edit" | "write" | "run") && answer.len() > 480 {

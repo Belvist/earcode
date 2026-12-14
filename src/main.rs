@@ -6,6 +6,7 @@ mod lab;
 mod model;
 mod product;
 mod quality;
+mod transaction;
 mod update;
 mod workspace;
 
