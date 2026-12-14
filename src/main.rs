@@ -6,6 +6,7 @@ mod lab;
 mod model;
 mod policy;
 mod product;
+mod protocol;
 mod quality;
 mod transaction;
 mod update;

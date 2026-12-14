@@ -851,6 +851,10 @@ impl Decoder {
                 !self.truncated,
                 "Не хватило токенов для кода. Увеличьте лимит ответа."
             );
+            ensure!(
+                self.tools.len() == 1,
+                "Send exactly one tool call per response"
+            );
             let mut v: Value = if args.trim().is_empty() {
                 json!({})
             } else {
