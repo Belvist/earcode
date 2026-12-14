@@ -5,6 +5,8 @@ use crate::{
     workspace::{self, Change, clip},
 };
 use anyhow::{Context, Result, bail, ensure};
+#[cfg(test)]
+use recall::lesson;
 use recall::{digest, specialists, trim_context};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1002,6 +1004,46 @@ mod tests {
         assert!(!messages[2]["content"].as_str().unwrap().contains("partial"));
         assert_eq!(messages[3]["content"], "continue");
         Ok(())
+    }
+    #[test]
+    fn digest_remembers_lessons_from_failed_then_fixed() {
+        let t = Turn {
+            prompt: "fix total".into(),
+            answer: "Fixed with a + b".into(),
+            steps: vec![
+                json!({"kind":"edit","title":"total.py","state":"error","result":"Lab failed: 18 != 9"}),
+                json!({"kind":"edit","title":"total.py","state":"ok"}),
+            ],
+            ..Default::default()
+        };
+        let d = digest(&t);
+        assert!(d.contains("Урок:"), "{d}");
+        assert!(d.contains("18 != 9"), "{d}");
+        assert!(lesson(&t).is_some());
+        let clean = Turn {
+            prompt: "hi".into(),
+            ..Default::default()
+        };
+        assert!(lesson(&clean).is_none());
+        assert!(!digest(&clean).contains("Урок:"));
+        let specialist = Turn {
+            prompt: "task".into(),
+            steps: vec![
+                json!({"kind":"specialist","title":"Architecture","state":"error","result":"connection refused"}),
+                json!({"kind":"specialist","title":"Security","state":"ok"}),
+            ],
+            ..Default::default()
+        };
+        assert!(lesson(&specialist).is_none());
+        let unrelated = Turn {
+            prompt: "task".into(),
+            steps: vec![
+                json!({"kind":"edit","title":"total.py","state":"error","result":"Lab failed"}),
+                json!({"kind":"read","title":"README.md","state":"ok"}),
+            ],
+            ..Default::default()
+        };
+        assert!(lesson(&unrelated).is_none());
     }
     #[test]
     fn parser_avoids_prose() {

@@ -51,8 +51,10 @@ export function preferences({
         <div class="providers">${presets.map(([name], i) => `<button type="button" data-provider="${i}">${name}</button>`).join('')}</div>
         <label for="address">API URL</label><input id="address" spellcheck="false" value="${esc(s.endpoint)}" required>
         <label for="modelId">Модель</label>
-        <div class="line"><input id="modelId" autocomplete="off" spellcheck="false" list="models" value="${esc(s.model)}" required><datalist id="models"></datalist>
+        <div class="line"><input id="modelId" autocomplete="off" spellcheck="false" value="${esc(s.model)}" required>
         <button type="button" data-do="test" class="secondary">Проверить</button></div>
+        <div id="modelList" class="modelList" hidden></div>
+        <small id="modelNote" role="status"></small>
         <label for="keyField">API key</label>
         <div class="line"><input id="keyField" type="password" autocomplete="new-password" spellcheck="false" maxlength="4096"><button type="button" class="secondary" id="forgetKey">Забыть</button></div>
         <p id="connectionNote"></p>
@@ -85,7 +87,7 @@ export function preferences({
       </section>
       <section hidden><h3>Генерация</h3>
         <div class="prefGrid"><div><label for="limit">Лимит ответа</label><input id="limit" type="number" min="256" max="16384" value="${s.max_tokens}" required></div>
-        <div><label for="ctx">Окно контекста</label><input id="ctx" type="number" min="1024" max="2097152" value="${s.context_limit}" required></div>
+        <div><label for="ctx">Окно контекста</label><input id="ctx" type="number" min="1024" max="2097152" value="${s.context_limit}" required><small id="ctxHint"></small></div>
         <div><label for="temp">Температура</label><input type="number" id="temp" min="0" max="2" step="0.01" value="${Number(s.temperature.toFixed(2))}" required></div>
         <div><label for="budget">Мысли Qwen4</label><select id="budget">${options(
           [0, 32, 128, 256, 512, 1024, 2048].map((k) => [k, k]),
@@ -250,7 +252,9 @@ export function preferences({
     $('temp').disabled = url === presets[3][1]
     $('budget').disabled = url !== presets[0][1]
     $('testResult').textContent = ''
-    $('models').innerHTML = ''
+    discovered = []
+    renderModels()
+    $('modelNote').textContent = ''
     $('connectionNote').textContent = external
       ? 'Проверка отправит ключ провайдеру. История и файлы отправляются только после отдельного подтверждения.'
       : 'Ключ хранится до смены сервера или выхода из EARAI.'
@@ -280,6 +284,57 @@ export function preferences({
       update()
       if (!url) $('address').focus()
     }
+  let discovered = []
+  let modelDirty = false
+  let ctxDirty = false
+  const fmtCtx = (n) => (n >= 1024 ? `${Math.round(n / 1024)}K` : `${n}`)
+  function applyModelContext(id, source) {
+    if (ctxDirty) return
+    const info = discovered.find((m) => m.id === id)
+    const hint = $('ctxHint')
+    if (info?.context && info.context >= 1024) {
+      $('ctx').value = Math.min(info.context, 2097152)
+      if (hint) hint.textContent = `${source}: ${fmtCtx(info.context)}`
+    }
+  }
+  function renderModels(filter) {
+    const box = $('modelList')
+    if (!box) return
+    const q = (filter ?? $('modelId').value).trim().toLowerCase()
+    const hits = discovered.filter((m) => !q || m.id.toLowerCase().includes(q))
+    box.hidden = !discovered.length
+    box.innerHTML =
+      hits
+        .slice(0, 100)
+        .map(
+          (m) =>
+            `<button type="button" tabindex="-1" class="modelRow" data-model="${esc(m.id)}"><span>${esc(m.id)}</span>${m.context ? `<small>${fmtCtx(m.context)}</small>` : ''}</button>`,
+        )
+        .join('') +
+      (hits.length > 100
+        ? `<div class="modelMore">Показано 100 из ${hits.length} — уточните запрос</div>`
+        : '') +
+      (!hits.length && discovered.length ? '<div class="modelMore">Ничего не найдено</div>' : '')
+    box.querySelectorAll('[data-model]').forEach((b) => {
+      b.onclick = () => {
+        $('modelId').value = b.dataset.model
+        box.hidden = true
+        applyModelContext(b.dataset.model, 'Авто по провайдеру')
+        $('modelId').focus()
+      }
+    })
+  }
+  $('ctx').addEventListener('input', () => {
+    ctxDirty = true
+  })
+  $('modelId').addEventListener('input', () => {
+    modelDirty = true
+    renderModels()
+  })
+  $('modelId').addEventListener('focus', () => renderModels(''))
+  $('modelId').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') $('modelList').hidden = true
+  })
   const test = modal.querySelector('[data-do="test"]')
   test.onclick = safe(async (e) => {
     e.stopPropagation()
@@ -288,12 +343,32 @@ export function preferences({
     $('testResult').textContent = 'Проверяю…'
     const result = await api('status', { endpoint: ep, ...credentials() })
     if (n !== attempt || !modal.open) return
-    $('models').innerHTML = result.models.map((m) => `<option value="${esc(m)}"></option>`).join('')
+    discovered = (result.model_info || result.models.map((id) => ({ id }))).map((m) => ({
+      id: m.id,
+      context: m.context || null,
+    }))
+    renderModels()
     $('testResult').textContent = result.online
-      ? `Сервер подключён · Моделей: ${result.models.length}`
+      ? `Сервер подключён · Моделей: ${discovered.length}`
       : result.message
-    if (result.online && !result.models.includes($('modelId').value))
-      $('modelId').value = result.models[0]
+    if (!result.online) return
+    applyModelContext($('modelId').value, 'Авто по провайдеру')
+    if (!ctxDirty && result.context >= 1024) {
+      $('ctx').value = Math.min(result.context, 2097152)
+      $('ctxHint').textContent = `Авто по серверу: ${fmtCtx(result.context)}`
+    }
+    if (discovered.some((m) => m.id === $('modelId').value)) {
+      $('modelNote').textContent = ''
+    } else if (!modelDirty && discovered.length) {
+      // Fresh endpoint, user has not typed a model: default to the
+      // provider's first model instead of saving a stale ID.
+      $('modelId').value = discovered[0].id
+      applyModelContext($('modelId').value, 'Авто по провайдеру')
+      $('modelNote').textContent = ''
+    } else {
+      $('modelNote').textContent =
+        'Текущая модель не найдена у провайдера — выберите из списка или укажите вручную'
+    }
   })
   modal.addEventListener(
     'close',

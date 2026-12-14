@@ -1,5 +1,32 @@
 //! Retrieval from saved project turns. No second copy of a conversation outlives deletion.
 use super::*;
+/// A failed step followed by a successful one is a lesson worth
+/// remembering: what failed, and what finally worked.
+pub(super) fn lesson(turn: &Turn) -> Option<String> {
+    let mut failed: Option<&Value> = None;
+    for s in &turn.steps {
+        if s["state"] == "error" && failed.is_none() {
+            failed = Some(s);
+        } else if s["state"] == "ok" && failed.is_some() {
+            let f = failed?;
+            if s["kind"] != f["kind"] || s["title"] != f["title"] {
+                continue;
+            }
+            let what = format!(
+                "{}: {}",
+                f["title"].as_str().unwrap_or_default(),
+                f["result"].as_str().unwrap_or_default()
+            );
+            let fixed = clip(s["title"].as_str().unwrap_or_default(), 60);
+            return Some(format!(
+                "Урок: {} → исправлено ({fixed})",
+                clip(&what.replace('\n', " "), 170)
+            ));
+        }
+    }
+    None
+}
+
 pub(super) fn digest(turn: &Turn) -> String {
     if !turn.error.is_empty() && turn.steps.is_empty() {
         return String::new();
@@ -15,6 +42,10 @@ pub(super) fn digest(turn: &Turn) -> String {
     {
         out.push_str(" · ");
         out.push_str(clip(s["title"].as_str().unwrap_or_default(), 90))
+    }
+    if let Some(l) = lesson(turn) {
+        out.push_str(" · ");
+        out.push_str(&l);
     }
     if turn.error.is_empty() && !turn.answer.is_empty() {
         out.push_str(" — ");
@@ -56,16 +87,18 @@ impl Project {
                 if !keys.is_empty() && rank == 0 {
                     continue;
                 }
+                let has_lesson = lesson(t).is_some();
                 found.push((
                     rank,
+                    has_lesson,
                     c.updated,
                     i,
                     json!({"id":c.id,"title":c.title,"text":text}),
                 ));
             }
         }
-        found.sort_by_key(|(score, when, i, _)| std::cmp::Reverse((*score, *when, *i)));
-        found.into_iter().take(count).map(|e| e.3).collect()
+        found.sort_by_key(|(score, has, when, i, _)| std::cmp::Reverse((*score, *has, *when, *i)));
+        found.into_iter().take(count).map(|e| e.4).collect()
     }
 }
 

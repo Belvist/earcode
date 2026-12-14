@@ -153,7 +153,7 @@ impl Settings {
             req
         })
     }
-    pub async fn models(&self, client: &Client) -> Result<Vec<String>> {
+    pub async fn models(&self, client: &Client) -> Result<Vec<ModelInfo>> {
         let response = self
             .authorize(client.get(format!("{}/models", self.endpoint)))?
             .timeout(Duration::from_secs(4))
@@ -175,20 +175,13 @@ impl Settings {
             bytes.extend_from_slice(&chunk);
         }
         let data: Value = serde_json::from_slice(&bytes)?;
-        let names: Vec<_> = data["data"]
-            .as_array()
-            .context("Сервер не вернул список моделей")?
-            .iter()
-            .filter_map(|m| {
-                m["id"]
-                    .as_str()
-                    .filter(|s| s.len() <= 300)
-                    .map(String::from)
-            })
-            .take(2000)
-            .collect();
-        ensure!(!names.is_empty(), "Нет загруженных моделей");
-        Ok(names)
+        ensure!(
+            data["data"].as_array().is_some(),
+            "Сервер не вернул список моделей"
+        );
+        let models = parse_models(&data);
+        ensure!(!models.is_empty(), "Нет загруженных моделей");
+        Ok(models)
     }
     pub async fn active_context(&self, client: &Client) -> Option<u32> {
         if !self.qwen() {
@@ -354,6 +347,47 @@ pub fn estimate(messages: &[Value]) -> u64 {
         .map(|m| 6 + (m["content"].as_str().unwrap_or_default().len() as u64).div_ceil(3))
         .sum()
 }
+#[derive(Clone, Serialize)]
+pub struct ModelInfo {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<u32>,
+}
+
+/// Parse an OpenAI-compatible /models payload, keeping per-model
+/// context lengths where the provider reports them (OpenRouter
+/// `context_length`, vLLM `max_model_len`, and variants).
+fn parse_models(data: &Value) -> Vec<ModelInfo> {
+    let Some(items) = data["data"].as_array() else {
+        return vec![];
+    };
+    items
+        .iter()
+        .filter_map(|m| {
+            let id = m["id"].as_str()?.to_string();
+            if id.len() > 300 {
+                return None;
+            }
+            let context = [
+                "context_length",
+                "context_window",
+                "max_model_len",
+                "max_context_length",
+            ]
+            .iter()
+            .find_map(|k| {
+                let raw = m[k]
+                    .as_u64()
+                    .or_else(|| m[k].as_str().and_then(|s| s.trim().parse().ok()))?;
+                let v = u32::try_from(raw).ok()?;
+                (v >= 1024).then_some(v)
+            });
+            Some(ModelInfo { id, context })
+        })
+        .take(2000)
+        .collect()
+}
+
 #[derive(Default, Clone, Copy, Serialize, Deserialize, Debug)]
 pub struct Usage {
     pub prompt: u64,
@@ -696,6 +730,38 @@ mod tests {
         assert_eq!(v["tool"], "read");
         assert_eq!(v["path"], "a.rs");
         Ok(())
+    }
+    #[test]
+    fn parse_models_reads_provider_contexts() {
+        let v: Value = serde_json::json!({"data":[
+            {"id":"openai/gpt-x","context_length":131072},
+            {"id":"local-model","max_model_len":32768},
+            {"id":"plain"},
+            {"id":"wind","context_window":200000},
+            {"id":42},
+            {"id":"tiny","context_length":512},
+        ]});
+        let got = parse_models(&v);
+        assert_eq!(got.len(), 5);
+        assert_eq!(got[0].context, Some(131072));
+        assert_eq!(got[1].context, Some(32768));
+        assert_eq!(got[2].context, None);
+        assert_eq!(got[3].context, Some(200000));
+        assert_eq!(got[4].context, None);
+    }
+    #[test]
+    fn parse_models_context_fallbacks() {
+        let v: Value = serde_json::json!({"data":[
+            {"id":"a","context_length":0,"max_model_len":32768},
+            {"id":"b","context_length":"128000"},
+            {"id":"c","max_context_length":1024},
+            {"id":"d","context_length":5000000000u64,"context_window":65536},
+        ]});
+        let got = parse_models(&v);
+        assert_eq!(got[0].context, Some(32768));
+        assert_eq!(got[1].context, Some(128000));
+        assert_eq!(got[2].context, Some(1024));
+        assert_eq!(got[3].context, Some(65536));
     }
     #[test]
     fn loopback_only() {

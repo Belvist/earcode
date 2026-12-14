@@ -490,7 +490,8 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             }
             match s.models(&app.client).await {
                 Ok(models) => {
-                    json!({"online":true,"models":models,"context":s.active_context(&app.client).await})
+                    let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+                    json!({"online":true,"models":ids,"model_info":models,"context":s.active_context(&app.client).await})
                 }
                 Err(e) => json!({"online":false,"models":[],"message":e.to_string()}),
             }
