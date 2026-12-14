@@ -55,6 +55,17 @@ macOS app (`native/`, `scripts/package.sh`); Linux via `--web` binary.
   (IP pinning would break TLS). Secret-file denylist is name-based
   (`.env.example` deliberately readable); no content scanning.
 
+## Self-development (EARAI improving EARAI)
+
+This repository is EARAI's own codebase. When the built-in agent works
+here: keep changes scoped, run `scripts/self-check.sh` before
+committing, and never enable autonomous mode on this repo without a
+disposable worktree/copy (agent writes are real). CI
+(`.github/workflows/verify.yml`) re-runs the gates on every push/PR —
+treat red CI as a failed review. Lessons from failed Lab/test runs are
+recorded in chat digests and reused via recall, so fixes should get
+easier over time; still verify every change with the gates above.
+
 ## State
 
 - 0.3.0-rc.3 in progress (Cargo.toml; docs aligned). Ad-hoc signing
