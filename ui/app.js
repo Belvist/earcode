@@ -1337,7 +1337,8 @@ async function send(confirmed = '') {
       true,
     )
     const reader = res.body.getReader(),
-      decoder = new TextDecoder()
+      decoder = new TextDecoder(),
+      lastSeq = { v: 0 }
     while (true) {
       const { done, value } = await reader.read()
       if (done) break
@@ -1348,6 +1349,10 @@ async function send(confirmed = '') {
         if (!line.trim()) continue
         const e = JSON.parse(line),
           stick = isAtEnd()
+        if (typeof e.seq === 'number') {
+          // Gaps mean dropped telemetry; the end event resyncs chat.
+          lastSeq.v = Math.max(lastSeq.v, e.seq)
+        }
         switch (e.event) {
           case 'begin':
             chat.id = e.id

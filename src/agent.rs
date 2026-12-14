@@ -24,24 +24,32 @@ use uuid::Uuid;
 pub type Events = mpsc::Sender<Result<String, Infallible>>;
 pub fn emit(tx: &Events, event: Value) {
     // Bounded channel: drop UI projection events under backpressure
-    // instead of growing memory without limit. Critical events
-    // (begin/review/end) retry briefly: losing a review event would
-    // hang the turn waiting for a decision nobody can send.
-    let critical = matches!(event["event"].as_str(), Some("begin" | "review" | "end"));
-    let mut msg = Ok(format!("{event}\n"));
-    if critical {
-        for _ in 0..200 {
-            match tx.try_send(msg) {
-                Ok(()) => return,
-                Err(tokio::sync::mpsc::error::TrySendError::Full(m)) => {
-                    msg = m;
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                Err(_) => return,
-            }
-        }
+    // instead of growing memory without limit. Authoritative state
+    // reloads from the saved chat on completion (and on reconnect).
+    let _ = tx.try_send(Ok(format!("{}\n", with_seq(event))));
+}
+
+/// Assign a monotonic sequence number so clients can detect dropped
+/// telemetry; resync happens authoritatively on begin/end snapshots.
+fn with_seq(mut event: Value) -> Value {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    if let Some(obj) = event.as_object_mut() {
+        obj.insert(
+            "seq".into(),
+            json!(SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
+        );
     }
-    let _ = tx.try_send(msg);
+    event
+}
+
+/// Critical events (begin/review/end) use real backpressure with a
+/// timeout instead of dropping: losing a review event would hang
+/// the turn waiting for a decision nobody can send.
+pub async fn emit_critical(tx: &Events, event: Value) -> bool {
+    let msg = Ok(format!("{}\n", with_seq(event)));
+    tokio::time::timeout(std::time::Duration::from_secs(10), tx.send(msg))
+        .await
+        .is_ok_and(|r| r.is_ok())
 }
 
 pub struct Review {
@@ -226,6 +234,10 @@ pub async fn run(
         request.files.len() <= 10,
         "К одному сообщению можно добавить до 10 файлов"
     );
+    let recovered = recover_transactions(&project);
+    if recovered > 0 {
+        emit(&tx, json!({"event":"recovered","count":recovered}));
+    }
     let mut chat = if request.id.is_empty() {
         Chat {
             id: Uuid::new_v4().to_string(),
@@ -252,10 +264,11 @@ pub async fn run(
         ..Default::default()
     });
     project.save(&chat)?;
-    emit(
+    let _ = emit_critical(
         &tx,
         json!({"event":"begin","id":chat.id,"title":chat.title}),
-    );
+    )
+    .await;
     // Keep the connection alive during model loading and when the user reviews an action.
     // An empty line is a heartbeat in our NDJSON transport.
     let heartbeat = async {
@@ -266,7 +279,7 @@ pub async fn run(
             }
         }
     };
-    let applied = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let applied = std::sync::Arc::new(std::sync::Mutex::new(Vec::<AppliedChange>::new()));
     let outcome = tokio::select! {
         biased;
         _=stop=>Err(anyhow::anyhow!("Остановлено")),
@@ -275,12 +288,26 @@ pub async fn run(
         result=generate(&app,&project,&cfg,&mut chat,&tx,&applied)=>result,
     };
     // Rollback lives here, outside the generate future: cancellation
-    // drops that future mid-await, but this code always runs.
+    // drops that future mid-await, but this code always runs. A
+    // declined action in autonomous mode also rolls the turn back.
+    let declined = chat
+        .turns
+        .last()
+        .is_some_and(|t| t.steps.iter().any(|s| s["state"] == "declined"));
     let mut partial_rollback = false;
-    if cfg.autonomous && outcome.is_err() {
+    if cfg.autonomous && (outcome.is_err() || declined) {
         let journal = applied.lock().unwrap().clone();
         rollback_turn(&project, &mut chat, &journal);
-        partial_rollback = journal.iter().any(|id| chat.undo.contains_key(id));
+        partial_rollback = journal.iter().any(|e| chat.undo.contains_key(&e.step));
+        if !partial_rollback {
+            let _ = fs::remove_file(journal_path(&project, &chat.id, chat.turns.len() - 1));
+        }
+    }
+    if cfg.autonomous && project.private.is_none() && outcome.is_ok() && !declined {
+        let journal = applied.lock().unwrap().clone();
+        let done_idx = chat.turns.len() - 1;
+        write_journal(&project, &chat.id, done_idx, &journal, true);
+        let _ = fs::remove_file(journal_path(&project, &chat.id, done_idx));
     }
     app.review.lock().unwrap().take();
     let turn = chat.turns.last_mut().unwrap();
@@ -290,10 +317,13 @@ pub async fn run(
         } else {
             e.to_string()
         };
+    } else if partial_rollback {
+        turn.answer
+            .push_str("\n(откат выполнен частично: файлы изменены снаружи)");
     }
     turn.elapsed = now().saturating_sub(start);
     project.save(&chat)?;
-    emit(&tx, json!({"event":"end","chat":chat.public()}));
+    let _ = emit_critical(&tx, json!({"event":"end","chat":chat.public()})).await;
     Ok(())
 }
 
@@ -523,24 +553,31 @@ fn browser_auto_ok(kind: &str, a: &Value) -> bool {
         )
 }
 
-fn parse_verdict(text: &str) -> Option<String> {
+#[derive(Debug, PartialEq)]
+enum Verdict {
+    Approved,
+    Rejected(String),
+    Unavailable,
+    InvalidResponse,
+}
+
+fn parse_verdict(text: &str) -> Verdict {
     // Tolerate a short preamble: scan the first three non-empty lines.
-    let head: Option<String> = text
+    for line in text
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .take(3)
-        .find_map(|l| {
-            let up = l.to_uppercase();
-            if up.contains("VERDICT: OK") {
-                Some(String::new())
-            } else if up.contains("VERDICT: ISSUES") {
-                Some(clip(text, 1500).to_string())
-            } else {
-                None
-            }
-        });
-    head.filter(|s| !s.is_empty())
+    {
+        let up = line.to_uppercase();
+        if up.contains("VERDICT: OK") {
+            return Verdict::Approved;
+        }
+        if up.contains("VERDICT: ISSUES") {
+            return Verdict::Rejected(clip(text, 1500).to_string());
+        }
+    }
+    Verdict::InvalidResponse
 }
 
 /// Independent post-work review by a fresh model call. Returns the
@@ -552,7 +589,7 @@ async fn verifier_pass(
     chat: &mut Chat,
     answer: &str,
     tx: &Events,
-) -> Result<Option<String>> {
+) -> Result<Verdict> {
     let turn = chat.turns.last().unwrap();
     let summary: Vec<String> = turn
         .steps
@@ -608,9 +645,13 @@ async fn verifier_pass(
     };
     let verdict = match &output {
         Ok((text, _, _)) => parse_verdict(text),
-        Err(_) => None,
+        Err(_) => Verdict::Unavailable,
     };
-    let state = if verdict.is_some() { "error" } else { state };
+    let state = if matches!(verdict, Verdict::Approved) {
+        state
+    } else {
+        "error"
+    };
     if let Ok((_, usage, _)) = &output {
         chat.turns.last_mut().unwrap().account(*usage);
     }
@@ -626,17 +667,118 @@ async fn generate(
     cfg: &Settings,
     chat: &mut Chat,
     tx: &Events,
-    applied: &std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    applied: &std::sync::Arc<std::sync::Mutex<Vec<AppliedChange>>>,
 ) -> Result<()> {
     generate_inner(app, project, cfg, chat, tx, applied).await
+}
+
+#[derive(Clone)]
+struct AppliedChange {
+    step: String,
+    path: String,
+    before: Option<String>,
+    after: String,
+}
+
+fn journal_path(project: &Project, chat_id: &str, turn_idx: usize) -> std::path::PathBuf {
+    project.data.join(format!("txn-{chat_id}-{turn_idx}.json"))
+}
+
+fn write_journal(
+    project: &Project,
+    chat_id: &str,
+    turn_idx: usize,
+    entries: &[AppliedChange],
+    committed: bool,
+) {
+    let _ = fs::create_dir_all(&project.data);
+    let value = json!({"chat": chat_id, "turn": turn_idx, "committed": committed, "entries": entries.iter().map(|e| json!({"step": e.step, "path": e.path, "before": e.before, "after": e.after})).collect::<Vec<_>>()});
+    let path = journal_path(project, chat_id, turn_idx);
+    // Atomic replace: a crash mid-write must not corrupt the
+    // previous good journal.
+    let tmp = path.with_extension("json.tmp");
+    if let Ok(mut f) = fs::File::create(&tmp) {
+        use std::io::Write as _;
+        let _ = f.write_all(value.to_string().as_bytes());
+        let _ = f.sync_all();
+        let _ = fs::rename(&tmp, &path);
+    }
+}
+
+/// Restore project files from journals left by crashed autonomous
+/// turns. Committed journals are simply discarded; uncommitted ones
+/// are rolled back entry by entry (CAS-checked) and removed only
+/// when every entry is clean. Returns restored entry count.
+fn recover_transactions(project: &Project) -> usize {
+    let Ok(entries) = fs::read_dir(&project.data) else {
+        return 0;
+    };
+    let mut restored = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with("txn-") || !name.ends_with(".json") {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(journal) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        if journal["committed"].as_bool() == Some(true) {
+            let _ = fs::remove_file(&path);
+            continue;
+        }
+        let Some(list) = journal["entries"].as_array() else {
+            continue;
+        };
+        let mut clean = true;
+        for e in list.iter().rev() {
+            let Some(step) = e["step"].as_str() else {
+                clean = false;
+                continue;
+            };
+            let change = crate::workspace::Change {
+                path: e["path"].as_str().unwrap_or_default().to_string(),
+                before: e["before"].as_str().map(str::to_string),
+                after: e["after"].as_str().unwrap_or_default().to_string(),
+            };
+            let cur = crate::workspace::read(&project.root, &change.path).ok();
+            let done = match (&change.before, &cur) {
+                (Some(b), Some(c)) if b == c => true,
+                (None, None) => true,
+                _ => change.apply(&project.root, true).is_ok(),
+            };
+            if done {
+                restored += 1;
+                if let Ok(mut chat) = project.get(journal["chat"].as_str().unwrap_or_default()) {
+                    for s in chat.turns.iter_mut().flat_map(|t| &mut t.steps) {
+                        if s["id"] == step {
+                            s["state"] = json!("undone");
+                        }
+                    }
+                    chat.undo.remove(step);
+                    let _ = project.save(&chat);
+                }
+            } else {
+                clean = false;
+            }
+        }
+        if clean {
+            let _ = fs::remove_file(&path);
+        }
+    }
+    restored
 }
 
 /// Undo every change applied during this turn, newest first. Used when
 /// an autonomous task fails partway: the project returns to its
 /// pre-task state instead of keeping a half-applied changeset.
 /// Files changed underneath us since (CAS mismatch) are left alone.
-fn rollback_turn(project: &Project, chat: &mut Chat, applied: &[String]) {
-    for id in applied.iter().rev() {
+fn rollback_turn(project: &Project, chat: &mut Chat, applied: &[AppliedChange]) {
+    for entry in applied.iter().rev() {
+        let id = &entry.step;
         let ok = chat
             .undo
             .get(id)
@@ -658,7 +800,7 @@ async fn generate_inner(
     cfg: &Settings,
     chat: &mut Chat,
     tx: &Events,
-    applied: &std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    applied: &std::sync::Arc<std::sync::Mutex<Vec<AppliedChange>>>,
 ) -> Result<()> {
     let files = if cfg.mode == "chat" {
         Vec::new()
@@ -745,6 +887,7 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
     let mut repeats = 0;
     let mut previous = String::new();
     let mut repairs = 0;
+    let turn_idx = chat.turns.len() - 1;
     let mut wrote = false;
     let mut rounds = 0;
     let mut recent_reads = std::collections::BTreeSet::new();
@@ -815,7 +958,9 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
                 && team > 0
             {
                 rounds += 1;
-                if let Some(issues) = verifier_pass(app, cfg, chat, &answer, tx).await? {
+                if let Verdict::Rejected(issues) =
+                    verifier_pass(app, cfg, chat, &answer, tx).await?
+                {
                     messages.push(json!({"role":"assistant","content":clip(&answer, 1800)}));
                     messages.push(json!({"role":"user","content":format!("Independent review found issues; fix them or explain why they are not valid, then finish:\n{issues}")}));
                     chat.turns.last_mut().unwrap().answer.clear();
@@ -877,8 +1022,18 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
             Ok((text, change)) => {
                 if let Some(change) = change {
                     let step_id = step["id"].as_str().unwrap().to_string();
-                    chat.undo.insert(step_id.clone(), change);
-                    applied.lock().unwrap().push(step_id);
+                    let entry = AppliedChange {
+                        step: step_id.clone(),
+                        path: change.path.clone(),
+                        before: change.before.clone(),
+                        after: change.after.clone(),
+                    };
+                    chat.undo.insert(step_id, change);
+                    applied.lock().unwrap().push(entry);
+                    if cfg.autonomous && project.private.is_none() {
+                        let snap = applied.lock().unwrap().clone();
+                        write_journal(project, &chat.id, turn_idx, &snap, false);
+                    }
                 }
                 text
             }
@@ -1147,7 +1302,10 @@ async fn perform(
                     report: None,
                 });
                 let ticket = web.as_ref().map(|(_, preview)| &preview["ticket"]);
-                emit(tx, json!({"event":"review","step":step,"ticket":ticket}));
+                if !emit_critical(tx, json!({"event":"review","step":step,"ticket":ticket})).await {
+                    step["state"] = json!("declined");
+                    return Ok(("Отклонено: интерфейс не отвечает".into(), None));
+                }
                 // WebKit may buffer a small final packet while this stream waits for approval.
                 // Flush the last record before blocking, without repeating the action.
                 let _ = tx.try_send(Ok(format!("{}\n", " ".repeat(2048))));
@@ -1301,13 +1459,18 @@ mod tests {
     }
     #[test]
     fn verdict_parsing() {
-        assert!(parse_verdict("VERDICT: OK\nAll good").is_none());
-        assert!(parse_verdict("verdict: ok").is_none());
-        let issues = parse_verdict("VERDICT: ISSUES\n- missing test").unwrap();
-        assert!(issues.contains("missing test"));
-        assert!(parse_verdict("Looks fine to me").is_none());
-        assert!(parse_verdict("Review complete:\nVERDICT: ISSUES\n- missing test").is_some());
-        assert!(parse_verdict("").is_none());
+        assert_eq!(parse_verdict("VERDICT: OK\nAll good"), Verdict::Approved);
+        assert_eq!(parse_verdict("verdict: ok"), Verdict::Approved);
+        match parse_verdict("VERDICT: ISSUES\n- missing test") {
+            Verdict::Rejected(t) => assert!(t.contains("missing test")),
+            other => panic!("expected Rejected, got {other:?}"),
+        }
+        assert_eq!(parse_verdict("Looks fine to me"), Verdict::InvalidResponse);
+        assert!(matches!(
+            parse_verdict("Review complete:\nVERDICT: ISSUES\n- missing test"),
+            Verdict::Rejected(_)
+        ));
+        assert_eq!(parse_verdict(""), Verdict::InvalidResponse);
     }
     #[test]
     fn rollback_turn_restores_applied_changes() -> Result<()> {
@@ -1331,10 +1494,50 @@ mod tests {
         };
         chat.undo.insert("s1".into(), c1);
         chat.undo.insert("s2".into(), c2);
-        rollback_turn(&project, &mut chat, &["s1".into(), "s2".into()]);
+        let applied = vec![
+            AppliedChange {
+                step: "s1".into(),
+                path: "a.txt".into(),
+                before: None,
+                after: "one".into(),
+            },
+            AppliedChange {
+                step: "s2".into(),
+                path: "a.txt".into(),
+                before: Some("one".into()),
+                after: "two".into(),
+            },
+        ];
+        rollback_turn(&project, &mut chat, &applied);
         assert!(!root.join("a.txt").exists());
         assert_eq!(chat.turns[0].steps[0]["state"], "undone");
         assert_eq!(chat.turns[0].steps[1]["state"], "undone");
+        Ok(())
+    }
+    #[test]
+    fn journal_recovery_restores_after_crash() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let root = d.path().canonicalize()?;
+        let project = Project::new(root.clone(), d.path().join("data"));
+        fs::create_dir_all(&project.data)?;
+        fs::write(root.join("a.txt"), "two")?;
+        let entries = vec![AppliedChange {
+            step: "s1".into(),
+            path: "a.txt".into(),
+            before: Some("one".into()),
+            after: "two".into(),
+        }];
+        write_journal(&project, "chat1", 0, &entries, false);
+        assert_eq!(recover_transactions(&project), 1);
+        assert_eq!(fs::read_to_string(root.join("a.txt"))?, "one");
+        assert!(!journal_path(&project, "chat1", 0).exists());
+        // Conflict: external edit since the journal — file untouched,
+        // journal kept for manual resolution.
+        fs::write(root.join("a.txt"), "external")?;
+        write_journal(&project, "chat1", 0, &entries, false);
+        assert_eq!(recover_transactions(&project), 0);
+        assert_eq!(fs::read_to_string(root.join("a.txt"))?, "external");
+        assert!(journal_path(&project, "chat1", 0).exists());
         Ok(())
     }
     #[test]

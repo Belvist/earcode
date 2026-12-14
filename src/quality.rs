@@ -722,7 +722,11 @@ fn harness_evidence(output: &str) -> Option<Value> {
             format!("{:x}", Sha256::digest(ids.join("\n").as_bytes()))
                 == v["ids_sha"].as_str().unwrap_or("")
         });
-        let consistent = passed + failed + errors + skipped == discovered
+        let consistent = passed
+            .checked_add(failed)
+            .and_then(|s| s.checked_add(errors))
+            .and_then(|s| s.checked_add(skipped))
+            == Some(discovered)
             && (v["ids"].as_array().is_none() || ids.len() as u64 == discovered)
             && sha_ok;
         let mut ev = json!({
@@ -741,12 +745,6 @@ fn harness_evidence(output: &str) -> Option<Value> {
 }
 
 pub fn report(command: &str, exit: i32, output: &str) -> Value {
-    if let Some(mut ev) = harness_evidence(output) {
-        if exit != 0 {
-            ev["passed"] = json!(0);
-        }
-        return ev;
-    }
     if let Some(mut ev) = harness_evidence(output) {
         if exit != 0 {
             ev["passed"] = json!(0);
