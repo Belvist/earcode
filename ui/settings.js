@@ -59,6 +59,8 @@ export function preferences({
         <div class="line"><input id="keyField" type="password" autocomplete="new-password" spellcheck="false" maxlength="4096"><button type="button" class="secondary" id="forgetKey">Забыть</button></div>
         <p id="connectionNote"></p>
         <div class="hint" role="status" id="testResult"></div>
+        <div class="line"><button type="button" id="updateCheck" class="secondary">Проверить обновления</button><button type="button" id="updateInstall" class="secondary" hidden>Обновить и перезапустить</button></div>
+        <div class="hint" role="status" id="updateResult"></div>
       </section>
       <section hidden><h3>Интерфейс</h3>
         <label for="language">Язык · Language</label>
@@ -369,6 +371,24 @@ export function preferences({
       $('modelNote').textContent =
         'Текущая модель не найдена у провайдера — выберите из списка или укажите вручную'
     }
+  })
+  $('updateCheck').onclick = safe(async () => {
+    $('updateResult').textContent = 'Проверяю обновления…'
+    const r = await api('update_check')
+    if (r.error) {
+      $('updateResult').textContent = r.error
+      return
+    }
+    $('updateInstall').hidden = !r.update
+    $('updateResult').textContent = r.update
+      ? `Доступна версия ${r.latest} (текущая ${r.current})`
+      : `Установлена актуальная версия ${r.current}`
+  })
+  $('updateInstall').onclick = safe(async () => {
+    $('updateResult').textContent = 'Скачиваю обновление и проверяю контрольную сумму…'
+    const r = await api('update_install')
+    $('updateResult').textContent = r.message || 'Обновлено'
+    $('updateInstall').hidden = true
   })
   modal.addEventListener(
     'close',

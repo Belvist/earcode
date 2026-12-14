@@ -482,5 +482,13 @@
   "Авто по серверу": "Auto from server",
   "Текущая модель не найдена у провайдера — выберите из списка или укажите вручную": "Current model was not found at the provider — pick from the list or type it manually",
   "Консультация": "Consultation",
-  "Проверка": "Review"
+  "Проверка": "Review",
+  "Проверить обновления": "Check for updates",
+  "Обновить и перезапустить": "Update and restart",
+  "Проверяю обновления": "Checking for updates…",
+  "Доступна версия": "New version available",
+  "текущая": "current",
+  "Установлена актуальная версия": "You are on the latest version",
+  "Скачиваю обновление и проверяю контрольную сумму": "Downloading update and verifying checksum…",
+  "Обновлено": "Updated"
 }

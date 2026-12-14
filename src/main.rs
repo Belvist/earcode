@@ -6,6 +6,7 @@ mod lab;
 mod model;
 mod product;
 mod quality;
+mod update;
 mod workspace;
 
 use agent::Project;
@@ -354,6 +355,8 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             }
             result
         }
+        "update_check" if peer.is_none() => update::check().await,
+        "update_install" if peer.is_none() => json!(update::install().await?),
         "memory" if peer.is_none() => {
             let q = v["query"].as_str().unwrap_or_default().to_owned();
             json!(tokio::task::spawn_blocking(move || project.recall("", &q, 30)).await?)
