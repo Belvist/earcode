@@ -40,6 +40,8 @@ struct Preferences {
     onboarded: bool,
     #[serde(default)]
     lab_required: Vec<PathBuf>,
+    #[serde(default)]
+    cloud_confirmed: Option<String>,
     settings: Settings,
     recent: Vec<PathBuf>,
 }
@@ -379,6 +381,7 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             if peer.is_none() {
                 data["has_key"] = json!(cfg.key.is_some());
                 data["welcome"] = json!(app.welcome && !app.prefs.lock().unwrap().onboarded);
+                data["cloud_confirmed"] = json!(app.prefs.lock().unwrap().cloud_confirmed);
                 data["recovered"] = json!(app.recovered);
                 if let Some(session) = app.temporary.lock().unwrap().clone() {
                     project.private = Some(session);
@@ -530,8 +533,21 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             }
             match s.models(&app.client).await {
                 Ok(models) => {
+                    let provider_ctx = models
+                        .iter()
+                        .find(|m| m.id == s.model)
+                        .and_then(|m| m.context);
+                    let ctx = s.active_context(&app.client).await.or(provider_ctx);
+                    if peer.is_none()
+                        && let Some(c) = ctx
+                        && c > 16384
+                        && app.prefs.lock().unwrap().settings.context_limit == 16384
+                    {
+                        let target = c.min(2_097_152);
+                        let _ = app.update(|p| p.settings.context_limit = target);
+                    }
                     let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
-                    json!({"online":true,"models":ids,"model_info":models,"context":s.active_context(&app.client).await})
+                    json!({"online":true,"models":ids,"model_info":models,"context":ctx})
                 }
                 Err(e) => json!({"online":false,"models":[],"message":e.to_string()}),
             }
@@ -669,9 +685,19 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                 "Provider changed. Try again."
             );
             ensure!(
-                !cfg.cloud() || (peer.is_none() && v["confirm_endpoint"] == cfg.endpoint),
+                !cfg.cloud()
+                    || (peer.is_none()
+                        && (v["confirm_endpoint"] == cfg.endpoint
+                            || app.prefs.lock().unwrap().cloud_confirmed.as_deref()
+                                == Some(cfg.endpoint.as_str()))),
                 "Confirm the cloud provider for this request."
             );
+            if peer.is_none()
+                && v["remember_endpoint"] == true
+                && v["confirm_endpoint"] == cfg.endpoint
+            {
+                app.update(|p| p.cloud_confirmed = Some(cfg.endpoint.clone()))?;
+            }
             cfg.memory &= !cfg.cloud() && peer.is_none();
             if v["autonomous"] == true {
                 ensure!(

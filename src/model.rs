@@ -637,13 +637,27 @@ fn assignment_span(raw: &str) -> (usize, usize, Disposition) {
             i += 1;
         }
         // Adjacent literal tails ("a" "b", "a"EXTRA) belong to the
-        // same value: extend a Blocked/Unknown span to end of line.
-        if disp == Disposition::Blocked || disp == Disposition::Unknown {
-            t.find('\n').unwrap_or(t.len())
+        // same value: extend to end of the closing line. For
+        // multi-line quoted values the span already ends at the
+        // closing quote; only the tail on that line is added.
+        let tail = t[end..].split('\n').next().unwrap_or("");
+        if disp == Disposition::Blocked || disp == Disposition::Unknown || tail.trim().len() >= 4 {
+            disp = Disposition::Blocked;
+            end + t[end..].find('\n').unwrap_or(t.len() - end)
         } else {
             end
         }
     } else {
+        // Benign first token (placeholder/reference/None) with a
+        // secret-looking tail on the same line still redacts the
+        // whole line (the span already runs to EOL here).
+        if disp == Disposition::Allowed || disp == Disposition::Redacted {
+            let tok_end = t.find(|c: char| c.is_whitespace()).unwrap_or(t.len());
+            let tail = t[tok_end..].split('\n').next().unwrap_or("");
+            if tail.trim().len() >= 4 {
+                disp = Disposition::Blocked;
+            }
+        }
         // Unquoted values redact to end of line: multi-word
         // passphrases must not leak their tail words.
         t.find('\n').unwrap_or(t.len())
@@ -665,7 +679,8 @@ fn redact_text(s: &str) -> String {
             }
             let left = rest[..idx]
                 .trim_end()
-                .trim_end_matches(['"', '\'', '`', '\\', '=', ':']);
+                .trim_end_matches(['"', '\'', '`', '\\', '=', ':'])
+                .trim_end();
             let name = left
                 .rsplit(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_' && ch != '-')
                 .next()
@@ -675,6 +690,10 @@ fn redact_text(s: &str) -> String {
             }
             let after = &rest[idx + 1..];
             let (vs, ve, disp) = assignment_span(after);
+            let comparison = rest[idx..].starts_with("==") || rest[..idx].trim_end().ends_with('=');
+            if comparison && !after.trim_start().starts_with(['"', '\'', '`']) {
+                continue;
+            }
             if (disp == Disposition::Blocked || disp == Disposition::Unknown) && ve > vs {
                 found = Some((idx + 1 + vs, idx + 1 + ve));
                 break;
@@ -1296,6 +1315,17 @@ mod tests {
         assert!(!text.contains("defSECRETtail"), "{text}");
         assert!(!text.contains("hunter2literal"), "{text}");
         assert!(!text.contains("actualsecretwords"), "{text}");
+        let multi = cloud_body(&json!({"messages":[{"role":"user","content":"password: \"line1\nSECRETtail2\" rest"}]})).unwrap();
+        assert!(
+            !multi["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("SECRETtail2")
+        );
+        let benign =
+            cloud_body(&json!({"messages":[{"role":"user","content":"password == expected"}]}))
+                .unwrap();
+        assert_eq!(benign["messages"][0]["content"], "password == expected");
         let out = cloud_body(&json!({"messages":[{"role":"user","content":"password := hunter2hunter2 then password: \"abc\\\"defSECRETtail\" and password: my secret phrase words"}]})).unwrap();
         let text = out["messages"][0]["content"].as_str().unwrap();
         assert!(text.contains("[REDACTED]"), "{text}");

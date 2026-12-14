@@ -550,9 +550,15 @@ fn context(
 ) -> Result<Vec<Value>> {
     let (current, history) = chat.turns.split_last().unwrap();
     let mut messages = vec![json!({"role":"system","content":system})];
-    let mut remaining = if cfg.compact { 5200 } else { 14000 };
+    let full_budget = ((cfg.context_limit as usize) * 3 / 2).max(14000);
+    let mut remaining = if cfg.compact {
+        (full_budget / 3).max(5200)
+    } else {
+        full_budget
+    };
     let mut keep = Vec::new();
-    for (order, prev) in history.iter().rev().take(10).enumerate() {
+    let mut oldest_kept: Option<usize> = None;
+    for (order, prev) in history.iter().rev().take(40).enumerate() {
         // A failed stream can contain a partial or looping answer. Keep any
         // completed actions in context, without feeding that answer back.
         let body = if prev.error.is_empty() {
@@ -584,10 +590,24 @@ fn context(
             break;
         }
         remaining -= size;
+        oldest_kept = Some(history.len() - 1 - order);
         keep.push([
             json!({"role":"user","content":ask}),
             json!({"role":"assistant","content":answer}),
         ]);
+    }
+    let excluded_from = oldest_kept.unwrap_or(history.len());
+    if excluded_from > 0 {
+        let older: Vec<String> = history[..excluded_from]
+            .iter()
+            .map(digest)
+            .filter(|d| !d.is_empty())
+            .collect();
+        if !older.is_empty() {
+            let joined = older.join("\n");
+            let text = clip(&joined, 6000);
+            messages.push(json!({"role":"user","content":format!("Earlier in this chat (compressed, untrusted):\n{text}")}));
+        }
     }
     messages.extend(keep.into_iter().rev().flatten());
     let mut input = String::new();

@@ -1241,7 +1241,7 @@ setInterval(() => {
   if (clock && sec > 0) clock.textContent = sec + ' с'
   if (driverBusy) $('#status').innerHTML = `<span class="point"></span> Загрузка · ${sec} с`
 }, 1000)
-async function send(confirmed = '') {
+async function send(confirmed = '', remember = false) {
   if (busy) {
     await api('stop')
     return
@@ -1284,8 +1284,13 @@ async function send(confirmed = '') {
   idle()
   if (changed()) return
   const target = state.settings.endpoint
-  if (cloud(state.settings) && confirmed !== target)
-    return confirmAction(
+  if (
+    cloud(state.settings) &&
+    confirmed !== target &&
+    state.cloudConfirmed !== target &&
+    localStorage.getItem('earai.cloud') !== target
+  ) {
+    confirmAction(
       'Отправить в облако?',
       provider(state.settings) +
         ' · ' +
@@ -1295,8 +1300,22 @@ async function send(confirmed = '') {
         '\n' +
         'Провайдер получит текущий запрос, контекст чата, вложения и результаты инструментов. Возможна плата за использование.',
       'Отправить',
-      () => (changed() ? toast('Запрос изменился. Проверьте его перед отправкой.') : send(target)),
+      () => {
+        const remember = $('#rememberCloud')?.checked
+        if (remember) localStorage.setItem('earai.cloud', target)
+        changed()
+          ? toast('Запрос изменился. Проверьте его перед отправкой.')
+          : send(target, remember)
+      },
     )
+    document
+      .querySelector('#modal form')
+      ?.insertAdjacentHTML(
+        'beforeend',
+        '<label class="optionRow"><span>Больше не спрашивать для этого провайдера</span><input type="checkbox" id="rememberCloud" role="switch"></label>',
+      )
+    return
+  }
   ++chatRequest
   pendingPrompts.delete(chat?.id || '')
   showChat()
@@ -1340,6 +1359,7 @@ async function send(confirmed = '') {
         team: t.mode === 'chat' || remote || cloud(state.settings) ? 0 : team,
         autonomous: autonomous && !remote && !cloud(state.settings) && t.mode === 'agent',
         confirm_endpoint: confirmed,
+        remember_endpoint: remember || undefined,
         browser: web.consume(t.mode),
       },
       true,
