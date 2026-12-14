@@ -5,7 +5,13 @@ use super::*;
 pub(super) fn lesson(turn: &Turn) -> Option<String> {
     let mut failed: Option<&Value> = None;
     for s in &turn.steps {
-        if s["state"] == "error" && failed.is_none() {
+        if s["state"] == "error"
+            && failed.is_none()
+            && !s["result"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("Already read")
+        {
             failed = Some(s);
         } else if s["state"] == "ok" && failed.is_some() {
             let f = failed?;

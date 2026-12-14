@@ -697,7 +697,62 @@ fn discovered(command: &str, output: &str) -> Option<usize> {
     None
 }
 
+fn harness_evidence(output: &str) -> Option<Value> {
+    for line in output.lines().rev() {
+        let Some(rest) = line.strip_prefix("EARAI_HARNESS ") else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<Value>(rest) else {
+            continue;
+        };
+        if v["earai_harness"] != true {
+            continue;
+        }
+        let discovered = v["discovered"].as_u64().unwrap_or(0);
+        let passed = v["passed"].as_u64().unwrap_or(0);
+        let skipped = v["skipped"].as_u64().unwrap_or(0);
+        let failed = v["failed"].as_u64().unwrap_or(0);
+        let errors = v["errors"].as_u64().unwrap_or(0);
+        let ids: Vec<&str> = v["ids"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|i| i.as_str()).collect())
+            .unwrap_or_default();
+        let sha_ok = v["ids"].as_array().is_none_or(|_| {
+            use sha2::{Digest as _, Sha256};
+            format!("{:x}", Sha256::digest(ids.join("\n").as_bytes()))
+                == v["ids_sha"].as_str().unwrap_or("")
+        });
+        let consistent = passed + failed + errors + skipped == discovered
+            && (v["ids"].as_array().is_none() || ids.len() as u64 == discovered)
+            && sha_ok;
+        let mut ev = json!({
+            "discovered": discovered,
+            "passed": if consistent { passed } else { 0 },
+            "skipped": skipped,
+            "harness": consistent,
+            "ids_sha": v["ids_sha"].as_str().unwrap_or(""),
+        });
+        if v["ids"].is_array() {
+            ev["ids"] = json!(ids);
+        }
+        return Some(ev);
+    }
+    None
+}
+
 pub fn report(command: &str, exit: i32, output: &str) -> Value {
+    if let Some(mut ev) = harness_evidence(output) {
+        if exit != 0 {
+            ev["passed"] = json!(0);
+        }
+        return ev;
+    }
+    if let Some(mut ev) = harness_evidence(output) {
+        if exit != 0 {
+            ev["passed"] = json!(0);
+        }
+        return ev;
+    }
     let suite = matches!(
         command.trim(),
         "cargo test"

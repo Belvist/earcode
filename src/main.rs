@@ -664,7 +664,7 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                 request.team == 0 || peer.is_none(),
                 "Reviewers are local only"
             );
-            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let (tx, rx) = tokio::sync::mpsc::channel(512);
             let (stop, signal) = oneshot::channel();
             *app.cancel.lock().unwrap() = Some((actor, stop));
             if peer.as_ref().is_some_and(|p| !devices::valid(&app, p)) {
@@ -687,7 +687,7 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                 app.cancel.lock().unwrap().take();
                 drop(lock);
             });
-            let stream = tokio_stream::wrappers::UnboundedReceiverStream::new(rx);
+            let stream = tokio_stream::wrappers::ReceiverStream::new(rx);
             return Ok((
                 [
                     ("content-type", "application/x-ndjson; charset=utf-8"),

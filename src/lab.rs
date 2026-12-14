@@ -114,6 +114,49 @@ pub async fn info(root: &Path) -> Value {
     json!({"auto":detect(root),"images":images})
 }
 
+/// Runner injected into the container for the standard unittest
+/// command. Counts come from unittest result objects (not project
+/// stdout), and the discovered test-id set is reported so verified()
+/// can require the same tests to exist before and after the change.
+/// A determined patch can still monkeypatch unittest internals;
+/// this raises the bar from printing a fake summary to subverting
+/// the framework itself. os._exit after printing skips atexit
+/// handlers and background threads, so late forged lines cannot
+/// follow the real harness line.
+const HARNESS_PY: &str = r#"import hashlib
+import json
+import os
+import sys
+import unittest
+
+def flatten(suite):
+    for test in suite:
+        if isinstance(test, unittest.TestSuite):
+            yield from flatten(test)
+        else:
+            yield test
+
+loader = unittest.TestLoader()
+suite = loader.discover(".", pattern="test*.py")
+tests = list(flatten(suite))
+ids = sorted(t.id() for t in tests)
+runner = unittest.TextTestRunner(stream=sys.stderr, verbosity=1)
+result = runner.run(suite)
+payload = {
+    "earai_harness": True,
+    "discovered": result.testsRun,
+    "passed": result.testsRun - len(result.failures) - len(result.errors) - len(result.skipped),
+    "skipped": len(result.skipped),
+    "failed": len(result.failures),
+    "errors": len(result.errors),
+    "ids_sha": hashlib.sha256("\n".join(ids).encode()).hexdigest(),
+}
+if len(ids) <= 2000:
+    payload["ids"] = ids
+print("EARAI_HARNESS " + json.dumps(payload), flush=True)
+os._exit(0 if result.wasSuccessful() else 1)
+"#;
+
 struct Snapshot {
     files: Vec<(String, Vec<u8>, u32)>,
 }
@@ -160,7 +203,7 @@ impl Snapshot {
         }
         Ok(Self { files })
     }
-    fn archive(&self, change: Option<&Change>) -> Result<Vec<u8>> {
+    fn archive(&self, change: Option<&Change>, harness: Option<&str>) -> Result<Vec<u8>> {
         let mut tar = tar::Builder::new(Vec::new());
         let mut add = |p: &str, bytes: &[u8], mode: u32| -> Result<()> {
             let mut h = tar::Header::new_gnu();
@@ -179,6 +222,9 @@ impl Snapshot {
         }
         if let Some(c) = change.filter(|c| c.before.is_none()) {
             add(&c.path, c.after.as_bytes(), 0o600)?;
+        }
+        if let Some(h) = harness {
+            add(".earai-harness.py", h.as_bytes(), 0o600)?;
         }
         Ok(tar.into_inner()?)
     }
@@ -308,69 +354,111 @@ pub async fn run(root: &Path, name: &str, command: &str, change: Option<Change>)
         !command.trim().is_empty() && command.len() <= 4096 && !command.contains('\0'),
         "Invalid lab command"
     );
-    let (runtime, image, _) = runtime(root, name)?;
+    let (runtime, image, cmd) = runtime(root, name)?;
     let base = image_id(image).await?;
     let prepared = match deps::plan(root, runtime, &base) {
         Ok(Some(plan)) => image_id(&plan.tag).await.ok(),
         _ => None,
     };
     let id = prepared.as_ref().unwrap_or(&base);
+    let harness = runtime == "python" && command.trim() == cmd.trim();
     let paths = workspace::index(root).await?;
     let root = root.to_path_buf();
-    let (baseline, candidate, count) = tokio::task::spawn_blocking(move || {
+    let (baseline, candidate, count, hash) = tokio::task::spawn_blocking(move || {
         let snap = Snapshot::read(&root, paths, change.as_ref())?;
+        let harness_file = harness.then_some(HARNESS_PY);
         let before = if change.is_some() {
-            Some(snap.archive(None)?)
+            Some(snap.archive(None, harness_file)?)
         } else {
             None
         };
-        Ok::<_, anyhow::Error>((before, snap.archive(change.as_ref())?, snap.files.len()))
+        // Snapshot identity excludes the injected harness file:
+        // verify_snapshot recomputes over project files only.
+        let hash = if change.is_some() {
+            snap.archive(None, None)
+                .ok()
+                .map(|b| format!("{:x}", Sha256::digest(b)))
+        } else {
+            None
+        };
+        Ok::<_, anyhow::Error>((
+            before,
+            snap.archive(change.as_ref(), harness_file)?,
+            snap.files.len(),
+            hash,
+        ))
     })
     .await??;
-    let hash = baseline
-        .as_ref()
-        .map(|b| format!("{:x}", Sha256::digest(b)));
+    let effective = if harness {
+        "python3 .earai-harness.py"
+    } else {
+        command
+    };
+
     let before = if let Some(data) = baseline {
-        Some(execute(id, command, data, runtime == "rust").await?)
+        Some(execute(id, effective, data, runtime == "rust").await?)
     } else {
         None
     };
-    let after = execute(id, command, candidate, runtime == "rust").await?;
+    let after = execute(id, effective, candidate, runtime == "rust").await?;
     Ok(
         json!({"runtime":runtime,"image":image,"prepared":prepared.is_some(),"image_id":id,"snapshot":hash,"files":count,"command":command,"before":before,"after":after}),
     )
+}
+
+fn harness_ids_ok(before: &Value, after: &Value) -> bool {
+    // Mixed evidence (harness on one side only) never verifies:
+    // suppressing the harness line and printing a classic summary
+    // must not fall back to text parsing.
+    if (before["harness"] == true) != (after["harness"] == true) {
+        return false;
+    }
+    if before["harness"] != true {
+        return true;
+    }
+    if let (Some(b), Some(a)) = (before["ids"].as_array(), after["ids"].as_array()) {
+        return b.iter().all(|id| a.contains(id));
+    }
+    match (before["ids_sha"].as_str(), after["ids_sha"].as_str()) {
+        (Some(b), Some(a)) => b == a,
+        _ => false,
+    }
 }
 
 pub fn verified(root: &Path, selected: &str, report: &Value) -> Result<bool> {
     let (key, _, cmd) = runtime(root, selected)?;
     // Fail closed: recompute solely from raw output (evidence fields are
     // ignored). Both runs must carry output; omission/null cannot verify.
-    // Parsing still trusts project stdout, hardened in quality::report
+    // The standard unittest command runs through an injected harness
+    // whose counts and test-id set cannot be produced by printing to
+    // stdout; other commands still rely on hardened text parsing
     // (terminal, single-claim) -- not an attestation.
-    let evidence = |section: &Value, field: &str| -> Option<u64> {
+    let evidence = |section: &Value| -> Option<Value> {
         let output = section["output"].as_str()?;
         let exit = i32::try_from(section["exit"].as_i64().unwrap_or(-1)).unwrap_or(-1);
-        quality::report(cmd, exit, output)[field].as_u64()
+        Some(quality::report(cmd, exit, output))
     };
-    let Some(count) = evidence(&report["after"], "passed") else {
+    let (Some(before_ev), Some(after_ev)) =
+        (evidence(&report["before"]), evidence(&report["after"]))
+    else {
         return Ok(false);
     };
-    let Some(old) = evidence(&report["before"], "discovered") else {
-        return Ok(false);
-    };
-    let current = evidence(&report["after"], "discovered");
+    let count = after_ev["passed"].as_u64().unwrap_or(0);
+    let old = before_ev["discovered"].as_u64().unwrap_or(0);
+    let current = after_ev["discovered"].as_u64();
     Ok(report["runtime"] == key
         && report["command"] == cmd
         && count > 0
         && current == Some(count)
         && count >= old
+        && harness_ids_ok(&before_ev, &after_ev)
         && report["after"]["exit"] == 0)
 }
 pub async fn verify_snapshot(root: &Path, report: &Value) -> Result<()> {
     let paths = workspace::index(root).await?;
     let root = root.to_path_buf();
     let hash = tokio::task::spawn_blocking(move || {
-        let bytes = Snapshot::read(&root, paths, None)?.archive(None)?;
+        let bytes = Snapshot::read(&root, paths, None)?.archive(None, None)?;
         Ok::<_, anyhow::Error>(format!("{:x}", Sha256::digest(bytes)))
     })
     .await??;
@@ -383,6 +471,33 @@ pub async fn verify_snapshot(root: &Path, report: &Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn harness_reports_verify_by_ids() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let ids = ["test_a.T.test_one", "test_a.T.test_two"];
+        let sha = |v: &[&str]| {
+            format!(
+                "{:x}",
+                <sha2::Sha256 as sha2::Digest>::digest(v.join("\n").as_bytes())
+            )
+        };
+        let line = |v: &[&str], passed: u64| {
+            let report = json!({"earai_harness":true,"discovered":v.len(),"passed":passed,"skipped":0,"ids_sha":sha(v),"ids":v});
+            format!("EARAI_HARNESS {report}")
+        };
+        let mk = |before: &[&str], after: &[&str]| {
+            json!({
+                "runtime": "python",
+                "command": "python3 -m unittest",
+                "before": {"exit": 0, "output": line(before, before.len() as u64)},
+                "after": {"exit": 0, "output": line(after, after.len() as u64)},
+            })
+        };
+        assert!(verified(d.path(), "python", &mk(&ids, &ids))?);
+        assert!(verified(d.path(), "python", &mk(&ids[..1], &ids))?);
+        assert!(!verified(d.path(), "python", &mk(&ids, &ids[..1]))?);
+        Ok(())
+    }
     #[test]
     fn protected_suites_cannot_shrink_or_skip() -> Result<()> {
         let d = tempfile::tempdir()?;

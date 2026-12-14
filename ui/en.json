@@ -490,5 +490,6 @@
   "текущая": "current",
   "Установлена актуальная версия": "You are on the latest version",
   "Скачиваю обновление и проверяю контрольную сумму": "Downloading update and verifying checksum…",
-  "Обновлено": "Updated"
+  "Обновлено": "Updated",
+  "Шаги агента": "Agent steps"
 }

@@ -89,6 +89,7 @@ export function preferences({
       </section>
       <section hidden><h3>Генерация</h3>
         <div class="prefGrid"><div><label for="limit">Лимит ответа</label><input id="limit" type="number" min="256" max="16384" value="${s.max_tokens}" required></div>
+        <div><label for="steps">Шаги агента</label><input id="steps" type="number" min="6" max="40" value="${s.step_limit || 14}" required></div>
         <div><label for="ctx">Окно контекста</label><input id="ctx" type="number" min="1024" max="2097152" value="${s.context_limit}" required><small id="ctxHint"></small></div>
         <div><label for="temp">Температура</label><input type="number" id="temp" min="0" max="2" step="0.01" value="${Number(s.temperature.toFixed(2))}" required></div>
         <div><label for="budget">Мысли Qwen4</label><select id="budget">${options(
@@ -152,6 +153,7 @@ export function preferences({
         model: $('modelId').value.trim(),
         max_tokens: +$('limit').value,
         context_limit: +$('ctx').value,
+        step_limit: +$('steps').value,
         reasoning: +$('budget').value,
         temperature: +$('temp').value,
         theme: $('themeChoice').value,

@@ -27,6 +27,8 @@ pub struct Settings {
     pub protect_tests: bool,
     pub runtime: String,
     pub reviewers: u8,
+    #[serde(default)]
+    pub step_limit: u32,
     pub permit_commands: bool,
     #[serde(skip)]
     pub key: Option<String>,
@@ -56,6 +58,7 @@ impl Default for Settings {
             protect_tests: true,
             runtime: "auto".into(),
             reviewers: 0,
+            step_limit: 14,
             permit_commands: true,
             key: None,
             allow_shell: true,
@@ -68,6 +71,13 @@ impl Default for Settings {
 }
 impl Settings {
     pub fn check(&mut self) -> Result<()> {
+        if self.step_limit == 0 {
+            self.step_limit = 14;
+        }
+        ensure!(
+            (6..=40).contains(&self.step_limit),
+            "Проверьте лимит шагов агента"
+        );
         let mut url = Url::parse(self.endpoint.trim()).context("Неверный адрес сервера")?;
         ensure!(
             (CLOUD.contains(&url.as_str().trim_end_matches('/'))
