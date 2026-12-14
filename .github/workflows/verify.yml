@@ -81,7 +81,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: cargo build --release --locked -j 3
-      - run: pip install playwright && python3 -m playwright install --with-deps webkit
+      - run: pip install playwright && python3 -m playwright install --with-deps webkit chromium
       - run: |
           export EARAI_EXE=$PWD/target/release/earai
           for t in commits access devices autonomy lab; do
