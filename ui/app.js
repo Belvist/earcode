@@ -230,7 +230,7 @@ function usageDetails() {
 }
 function renderControls() {
   const automation = $('#autonomy')
-  automation.hidden = remote || cloud(state.settings) || state.settings.mode !== 'agent'
+  automation.hidden = remote || state.settings.mode !== 'agent'
   automation.setAttribute('aria-pressed', String(autonomous))
   automation.title = autonomous ? 'Остановить автономный режим' : 'Автономный режим'
   automation.setAttribute('aria-label', automation.title)
@@ -1357,7 +1357,7 @@ async function send(confirmed = '', remember = false) {
         files: t.files,
         mode: t.mode,
         team: t.mode === 'chat' || remote || cloud(state.settings) ? 0 : team,
-        autonomous: autonomous && !remote && !cloud(state.settings) && t.mode === 'agent',
+        autonomous: autonomous && !remote && t.mode === 'agent',
         confirm_endpoint: confirmed,
         remember_endpoint: remember || undefined,
         browser: web.consume(t.mode),
@@ -1552,7 +1552,7 @@ async function act(el) {
       if (!remote) return doctor({ state, api, dialog, modal, online: connection.online, check })
       return
     case 'autonomy': {
-      if (remote || cloud(state.settings) || state.settings.mode !== 'agent') return
+      if (remote || state.settings.mode !== 'agent') return
       if (autonomous) {
         autonomous = false
         renderControls()
@@ -1564,7 +1564,7 @@ async function act(el) {
         'Включить автономный режим?',
         nameOf(state.root) +
           ' · ' +
-          'Агент сможет изменять файлы проекта и выполнять разрешённые команды в изолированной среде без отдельных запросов. Проверки проекта сохраняются. Если вы подключите веб, автоматические действия доступны на открытой локальной странице. Только для доверенных проектов. До смены проекта, модели или перезапуска.',
+          'Агент сможет изменять файлы проекта и выполнять разрешённые команды в изолированной среде без отдельных запросов. Проверки проекта сохраняются. Если вы подключите веб, автоматические действия доступны на открытой локальной странице. Только для доверенных проектов. С облачной моделью запросы, контекст и результаты инструментов отправляются провайдеру — как при обычном облачном чате. До смены проекта, модели или перезапуска.',
         'Включить',
         () => {
           autonomous = true

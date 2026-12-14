@@ -19,6 +19,8 @@ pub struct Settings {
     pub max_tokens: u32,
     pub context_limit: u32,
     pub reasoning: u32,
+    #[serde(default)]
+    pub effort: String,
     pub temperature: f32,
     pub theme: String,
     pub language: String,
@@ -50,6 +52,7 @@ impl Default for Settings {
             max_tokens: 3072,
             context_limit: 16384,
             reasoning: 32,
+            effort: "off".into(),
             temperature: 0.2,
             theme: "dark".into(),
             language: "ru".into(),
@@ -69,6 +72,29 @@ impl Default for Settings {
         }
     }
 }
+fn private_host(host: &str) -> bool {
+    let h = host.trim_start_matches('[').trim_end_matches(']');
+    if h.eq_ignore_ascii_case("localhost") || h.ends_with(".local") {
+        return true;
+    }
+    if let Ok(ip) = h.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                let o = v4.octets();
+                v4.is_loopback()
+                    || v4.is_private()
+                    || (o[0] == 169 && o[1] == 254)
+                    || (o[0] == 100 && (64..=127).contains(&o[1]))
+            }
+            std::net::IpAddr::V6(v6) => {
+                let s = v6.segments()[0];
+                v6.is_loopback() || (s & 0xfe00) == 0xfc00 || (s & 0xffc0) == 0xfe80
+            }
+        };
+    }
+    false
+}
+
 impl Settings {
     pub fn check(&mut self) -> Result<()> {
         if self.step_limit == 0 {
@@ -81,8 +107,8 @@ impl Settings {
         let mut url = Url::parse(self.endpoint.trim()).context("Неверный адрес сервера")?;
         ensure!(
             (CLOUD.contains(&url.as_str().trim_end_matches('/'))
-                || (url.scheme() == "http"
-                    && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+                || (matches!(url.scheme(), "http" | "https")
+                    && url.host_str().is_some_and(private_host)
                     && url.path().starts_with('/')))
                 && url.username().is_empty()
                 && url.password().is_none()
@@ -109,6 +135,16 @@ impl Settings {
                 && self.reasoning <= 2048
                 && (0.0..=2.0).contains(&self.temperature),
             "Проверьте параметры генерации"
+        );
+        if self.effort.is_empty() {
+            self.effort = "off".into();
+        }
+        ensure!(
+            matches!(
+                self.effort.as_str(),
+                "off" | "low" | "medium" | "high" | "xhigh" | "max"
+            ),
+            "Проверьте режим размышления"
         );
         ensure!(
             self.reviewers <= 3
@@ -236,6 +272,29 @@ impl Settings {
             payload["reasoning_budget_tokens"] = json!(self.reasoning.min(self.max_tokens / 2));
             payload["stream_options"] = json!({"include_usage":true});
         }
+        if matches!(
+            self.effort.as_str(),
+            "low" | "medium" | "high" | "xhigh" | "max"
+        ) {
+            if self.endpoint == CLOUD[2] {
+                payload["reasoning"] = if self.effort == "max" {
+                    json!({"max_tokens": (self.max_tokens * 8).clamp(4096, 32768), "exclude": true})
+                } else {
+                    json!({"effort": self.effort, "exclude": true})
+                };
+            } else if self.endpoint == CLOUD[0]
+                && ["o1", "o3", "o4", "gpt-5"]
+                    .iter()
+                    .any(|p| self.model.starts_with(p))
+            {
+                payload["reasoning_effort"] =
+                    json!(if matches!(self.effort.as_str(), "max" | "xhigh") {
+                        "high"
+                    } else {
+                        self.effort.as_str()
+                    });
+            }
+        }
         // Native function calling everywhere except the bundled
         // text-protocol driver endpoint. A server that rejects `tools`
         // gets one retry with the compact JSON protocol, not a failure.
@@ -258,6 +317,8 @@ impl Settings {
         if native_tools && matches!(response.status().as_u16(), 400 | 422) {
             payload.as_object_mut().unwrap().remove("tools");
             payload.as_object_mut().unwrap().remove("tool_choice");
+            payload.as_object_mut().unwrap().remove("reasoning");
+            payload.as_object_mut().unwrap().remove("reasoning_effort");
             let payload = if self.cloud() {
                 cloud_body(&payload)?
             } else {
@@ -357,6 +418,12 @@ fn tool_schema(consult: bool) -> Value {
             "Ask a specialist consultant (architecture, security or tests) one focused question. Advisory only.",
             json!({"role": {"type": "string", "enum": ["architecture", "security", "tests"]}, "question": {"type": "string"}}),
             &["role", "question"]
+        ),
+        f(
+            "delegate",
+            "Launch a read-only subagent (own context, read/search tools only) for a focused subtask; it returns a summary you verify yourself.",
+            json!({"role": {"type": "string", "enum": ["explore", "architecture", "security", "tests"]}, "task": {"type": "string"}}),
+            &["role", "task"]
         ),
         f(
             "browser",
@@ -1352,5 +1419,30 @@ mod tests {
                 .is_err()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::*;
+    #[test]
+    fn lan_endpoint_and_effort_survive_check() {
+        let mut s = Settings {
+            endpoint: "http://192.168.1.50:1234/v1".into(),
+            effort: "high".into(),
+            ..Default::default()
+        };
+        s.check().unwrap();
+        assert_eq!(s.endpoint, "http://192.168.1.50:1234/v1");
+        let mut bad = Settings {
+            endpoint: "http://8.8.8.8:1234/v1".into(),
+            ..Default::default()
+        };
+        assert!(bad.check().is_err());
+        let mut bad_effort = Settings {
+            effort: "turbo".into(),
+            ..Default::default()
+        };
+        assert!(bad_effort.check().is_err());
     }
 }

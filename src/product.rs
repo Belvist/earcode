@@ -26,9 +26,55 @@ pub fn load(home: &Path) -> Result<(Preferences, bool)> {
         .context("Cannot read EARAI preferences")?;
     if raw.len() <= 1_048_576
         && let Ok(mut prefs) = serde_json::from_slice::<Preferences>(&raw)
-        && prefs.settings.check().is_ok()
     {
-        return Ok((prefs, false));
+        let mut seen = std::collections::HashSet::new();
+        prefs.providers.retain(|p| seen.insert(p.endpoint.clone()));
+        prefs.providers.truncate(12);
+        if prefs.settings.check().is_ok() {
+            return Ok((prefs, false));
+        }
+        // Salvage: one invalid field (a retired endpoint, a new enum
+        // value from a newer build) must not wipe the whole profile.
+        // Keep everything else; reset only what fails validation.
+        let mut salvaged = prefs.clone();
+        salvaged.settings.effort.clear();
+        if salvaged.settings.check().is_ok() {
+            {
+                let backup = home.join(format!("preferences.salvage-{}.json", Uuid::new_v4()));
+                if fs::copy(&path, &backup).is_ok()
+                    && let Ok(entries) = fs::read_dir(home)
+                {
+                    for entry in entries.flatten() {
+                        if entry.path() != backup {
+                            let name = entry.file_name().to_string_lossy().into_owned();
+                            if name.starts_with("preferences.salvage-") {
+                                let _ = fs::remove_file(entry.path());
+                            }
+                        }
+                    }
+                }
+            }
+            return Ok((salvaged, true));
+        }
+        salvaged.settings.endpoint = crate::model::LOCAL.into();
+        if salvaged.settings.check().is_ok() {
+            {
+                let backup = home.join(format!("preferences.salvage-{}.json", Uuid::new_v4()));
+                if fs::copy(&path, &backup).is_ok()
+                    && let Ok(entries) = fs::read_dir(home)
+                {
+                    for entry in entries.flatten() {
+                        if entry.path() != backup {
+                            let name = entry.file_name().to_string_lossy().into_owned();
+                            if name.starts_with("preferences.salvage-") {
+                                let _ = fs::remove_file(entry.path());
+                            }
+                        }
+                    }
+                }
+            }
+            return Ok((salvaged, true));
+        }
     }
     let backup = home.join(format!("preferences.recovery-{}.json", Uuid::new_v4()));
     // Back up the original file itself (bounded stream copy), not the

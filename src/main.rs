@@ -35,6 +35,12 @@ use tokio::sync::{Mutex as AsyncMutex, oneshot};
 use uuid::Uuid;
 
 #[derive(Default, Serialize, Deserialize, Clone)]
+struct SavedProvider {
+    endpoint: String,
+    model: String,
+}
+
+#[derive(Default, Serialize, Deserialize, Clone)]
 struct Preferences {
     #[serde(default)]
     onboarded: bool,
@@ -42,6 +48,8 @@ struct Preferences {
     lab_required: Vec<PathBuf>,
     #[serde(default)]
     cloud_confirmed: Option<String>,
+    #[serde(default)]
+    providers: Vec<SavedProvider>,
     settings: Settings,
     recent: Vec<PathBuf>,
 }
@@ -382,6 +390,8 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                 data["has_key"] = json!(cfg.key.is_some());
                 data["welcome"] = json!(app.welcome && !app.prefs.lock().unwrap().onboarded);
                 data["cloud_confirmed"] = json!(app.prefs.lock().unwrap().cloud_confirmed);
+                data["cloudConfirmed"] = json!(app.prefs.lock().unwrap().cloud_confirmed);
+                data["providers"] = json!(app.prefs.lock().unwrap().providers);
                 data["recovered"] = json!(app.recovered);
                 if let Some(session) = app.temporary.lock().unwrap().clone() {
                     project.private = Some(session);
@@ -519,7 +529,19 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             if s.cloud() && s.endpoint != cfg.endpoint {
                 devices::shutdown(&app);
             }
-            app.update(|p| p.settings = s.clone())?;
+            let provider_entry = SavedProvider {
+                endpoint: s.endpoint.clone(),
+                model: s.model.clone(),
+            };
+            app.update(|p| {
+                p.settings = s.clone();
+                p.providers
+                    .retain(|e| e.endpoint != provider_entry.endpoint);
+                p.providers.push(provider_entry);
+                while p.providers.len() > 12 {
+                    p.providers.remove(0);
+                }
+            })?;
             json!(s)
         }
         "status" => {
@@ -702,12 +724,15 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             if v["autonomous"] == true {
                 ensure!(
                     peer.is_none()
-                        && !cfg.cloud()
+                        && (!cfg.cloud()
+                            || v["confirm_endpoint"] == cfg.endpoint
+                            || app.prefs.lock().unwrap().cloud_confirmed.as_deref()
+                                == Some(cfg.endpoint.as_str()))
                         && cfg.mode == "agent"
                         && v["root"]
                             .as_str()
                             .is_some_and(|r| std::path::Path::new(r) == project.root),
-                    "Autonomy requires a local project and model"
+                    "Autonomy requires the owner device, agent mode and a confirmed endpoint"
                 );
                 cfg.autonomous = true;
                 cfg.protect_tests = true;

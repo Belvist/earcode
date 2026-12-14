@@ -89,7 +89,7 @@ pub struct ToolPermission(pub &'static [Capability]);
 pub fn tool(cfg: &Settings, kind: &str) -> Result<ToolPermission> {
     let agent = cfg.mode == "agent";
     let required: &[Capability] = match kind {
-        "list" | "search" | "read" | "plan" => &[Read],
+        "list" | "search" | "read" | "plan" | "delegate" => &[Read],
         "consult" => &[Read, Generate],
         "write" | "edit" => &[Read, Write],
         "run" => &[Execute],
@@ -121,7 +121,6 @@ pub fn can_commit(cfg: &Settings, private: bool, owner: bool) -> bool {
         && Principal::Owner.has(CommitChanges)
         && cfg.autonomous
         && cfg.mode == "agent"
-        && !cfg.cloud()
         && !private
 }
 
@@ -172,5 +171,16 @@ mod tests {
         cfg.mode = "plan".into();
         assert!(tool(&cfg, "edit").is_err());
         assert!(!can_commit(&cfg, false, true));
+    }
+
+    #[test]
+    fn commit_allowed_for_confirmed_cloud_owner() {
+        let cfg = Settings {
+            autonomous: true,
+            endpoint: crate::model::CLOUD[2].into(),
+            ..Default::default()
+        };
+        assert!(can_commit(&cfg, false, true));
+        assert!(!can_commit(&cfg, true, true));
     }
 }
