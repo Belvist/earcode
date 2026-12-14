@@ -8,12 +8,12 @@ macOS app (`native/`, `scripts/package.sh`); Linux via `--web` binary.
 
 ## Commands
 
-- Rust tests: `cargo test --locked` (64 tests). Clippy gate:
+- Rust tests: `cargo test --locked` (74 tests). Clippy gate:
   `cargo clippy --locked --all-targets -- -D warnings`. `cargo fmt --check`.
 - Release binary: `cargo build --release --locked -j 3`.
 - Python suites (need a built binary, `EARAI_EXE` env, default
   `target/release/earai`): access, devices, autonomy, commits, lab,
-  preview, ui, layout, beta, browser, performance, scroll, clarity.
+  preview, ui, layout, beta, browser, performance, scroll, clarity, security and fault_injection. Also run `node tests/network.cjs`.
   Full gate: `scripts/verify.sh` (needs packaged `EARAI.app`,
   `codesign`, `cargo-audit`, network for `npm audit`).
 - Package macOS app: `./scripts/package.sh` (runs `npm ci`, builds,
@@ -36,11 +36,9 @@ macOS app (`native/`, `scripts/package.sh`); Linux via `--web` binary.
 - Autonomous mode: local endpoint only; browser read/find/scroll/hover
   may auto-approve on the authorized origin, click/fill/select always
   ask the owner (`browser_auto_ok`).
-- Lab: offline read-only containers; `verified()` recomputes counts
-  from raw output (terminal, single-claim summaries) and fails closed.
-  Residual: evidence is ultimately parsed from project-controlled test
-  output — a forged terminal summary with exit 0 is indistinguishable
-  from a real one (documented in LAB.md / RELEASE.md).
+- Lab: offline containers. `verified()` checks suite consistency only.
+  Protected writes require `may_apply()`, the independent Python integer
+  oracle and a matching receipt. See SECURITY_MATRIX.md.
 - Team work: `consult` tool asks a role specialist (architecture/
   security/tests) mid-task on local models only; with reviewers enabled
   (team>0) an independent verifier pass reviews completed writes and
@@ -50,10 +48,11 @@ macOS app (`native/`, `scripts/package.sh`); Linux via `--web` binary.
 - Model discovery: /models keeps per-model context where reported
   (plus a conservative known-family table); Settings has a searchable
   model dropdown and auto-fills context unless edited manually.
-- Browser DNS check is a preflight filter only (5s cache); Chromium
-  re-resolves, so a rebinding TOCTOU window remains by design
-  (IP pinning would break TLS). Secret-file denylist is name-based
-  (`.env.example` deliberately readable); no content scanning.
+- Browser sockets use an authenticated local proxy with numeric
+  destination selection and Chromium TLS verification. Cloud request
+  bodies are scanned recursively. See docs/THREAT_MODEL.md.
+- Enforce grants in src/policy.rs and resource-specific checks in
+  the engine. Model calls and results use src/protocol.rs.
 
 ## Self-development (EARAI improving EARAI)
 

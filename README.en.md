@@ -24,6 +24,8 @@ Browser access remains opt-in per request. Opening a local site yourself and gra
 
 ## EARAI Lab · 0.3.0-rc.3
 
+With protected writes enabled, only `Verified` authorizes a patch. Independent checking currently supports simple Python unittest examples with integer inputs and expected integer results. Node, Rust and other Python reports can still be inspected, but a passing project log alone cannot authorize protected writes. [Coverage and limitations](SECURITY_MATRIX.md).
+
 Press **⌘4 → Try the discount example** for two real Python test runs on temporary code. This works without a model. In a patch card, use **Test before applying → Compare**. The same test runs in separate containers on the original and proposed contents. Reject a failed patch or send its report back for revision. Inspect the output first, especially with cloud providers.
 
 You can require a passing test report for agent writes in the current project. This is opt-in, persists immediately and uses the selected runtime’s standard command. A clean exit with zero reported tests does not satisfy this rule. Tests are still project-controlled and need review. Start Docker and use the image download button in Lab when an image is missing. Choose **Prepare dependencies** for projects with Cargo.lock and Cargo.toml, npm lockfile v3 and package.json, or fully pinned requirements.txt with all transitive wheels. Check the manifests before confirming. A separate networked container receives only those files and contacts public package registries. The cache remains in local Docker images. Test containers have no external network or host mounts. See [LAB.md](LAB.md).
