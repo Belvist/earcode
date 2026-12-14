@@ -296,10 +296,10 @@ fn find_binary(dir: &Path, depth: usize) -> Option<std::path::PathBuf> {
         if p.is_file() && p.file_name().is_some_and(|n| n == "earai") {
             return Some(p);
         }
-        if p.is_dir() {
-            if let Some(found) = find_binary(&p, depth - 1) {
-                return Some(found);
-            }
+        if p.is_dir()
+            && let Some(found) = find_binary(&p, depth - 1)
+        {
+            return Some(found);
         }
     }
     None
