@@ -7,7 +7,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 #[cfg(test)]
 use recall::lesson;
-use recall::{digest, specialists, trim_context};
+use recall::{digest, role_prompt, specialists, trim_context};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -492,6 +492,87 @@ fn browser_auto_ok(kind: &str, a: &Value) -> bool {
         )
 }
 
+fn parse_verdict(text: &str) -> Option<String> {
+    // Tolerate a short preamble: scan the first three non-empty lines.
+    let head: Option<String> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(3)
+        .find_map(|l| {
+            let up = l.to_uppercase();
+            if up.contains("VERDICT: OK") {
+                Some(String::new())
+            } else if up.contains("VERDICT: ISSUES") {
+                Some(clip(text, 1500).to_string())
+            } else {
+                None
+            }
+        });
+    head.filter(|s| !s.is_empty())
+}
+
+/// Independent post-work review by a fresh model call. Returns the
+/// issues text when the verifier rejects the summary; the step itself
+/// is always recorded on the turn for the team board.
+async fn verifier_pass(
+    app: &App,
+    cfg: &Settings,
+    chat: &mut Chat,
+    answer: &str,
+    tx: &Events,
+) -> Result<Option<String>> {
+    let turn = chat.turns.last().unwrap();
+    let summary: Vec<String> = turn
+        .steps
+        .iter()
+        .map(|s| {
+            let lab = s["lab"]["after"]["evidence"]["passed"]
+                .as_u64()
+                .map(|p| format!(" lab_passed={p}"))
+                .unwrap_or_default();
+            format!(
+                "- {} {} [{}]{}",
+                s["kind"].as_str().unwrap_or("?"),
+                clip(s["title"].as_str().unwrap_or_default(), 80),
+                s["state"].as_str().unwrap_or("?"),
+                lab
+            )
+        })
+        .collect();
+    let prompt = format!(
+        "Task:\n{}\n\nSteps:\n{}\n\nFinal answer:\n{}",
+        clip(&turn.prompt, 600),
+        summary.join("\n"),
+        clip(answer, 1200)
+    );
+    let mut local = cfg.clone();
+    local.max_tokens = 640;
+    let messages = [
+        json!({"role":"system","content":"You are an independent verifier in a coding team. You did not do the work. Judge only from the summary: correctness risks, untested changes, missed requirements, unsafe defaults. First line must be exactly VERDICT: OK or VERDICT: ISSUES. If ISSUES, list concrete problems, each on its own line, max 5. No tools. Under 200 words."}),
+        json!({"role":"user","content":prompt}),
+    ];
+    let output = local.complete(&app.client, &messages, false, |_| {}).await;
+    let (state, result, tokens) = match &output {
+        Ok((text, usage, _)) => (
+            "ok",
+            text.clone(),
+            usage.prompt.saturating_add(usage.output),
+        ),
+        Err(e) => ("error", e.to_string(), 0),
+    };
+    if let Ok((_, usage, _)) = &output {
+        chat.turns.last_mut().unwrap().account(*usage);
+    }
+    let step = json!({"kind":"verifier","title":"Verifier","state":state,"result":clip(&result, 600),"tokens":tokens,"id":Uuid::new_v4().to_string()});
+    chat.turns.last_mut().unwrap().steps.push(step.clone());
+    emit(tx, json!({"event":"step","step":step}));
+    Ok(match output {
+        Ok((text, _, _)) => parse_verdict(&text),
+        Err(_) => None,
+    })
+}
+
 async fn generate(
     app: &App,
     project: &Project,
@@ -556,6 +637,9 @@ Also: new with url, switch with tab id, back, forward, reload, close, hover with
         system.push_str(r#"
 For multi-step work, create and update a short plan with {"tool":"plan","items":["task","task"],"done":0}. done counts completed tasks. Use targeted read with line and count. Prefer small edit over full write. Never weaken tests or leave stubs. If verification fails fix the cause, rerun checks and report remaining gaps. Never state that tests passed without an observed result. Send exactly one JSON tool object and nothing else: no prose before or after it."#);
     }
+    if cfg.mode != "chat" && !cfg.cloud() {
+        system.push_str("\nTeam tools: {\"tool\":\"consult\",\"role\":\"architecture|security|tests\",\"question\":\"one focused question\"} asks a specialist consultant mid-task; use it when stuck or before risky choices. Consultant answers are advisory — verify them yourself.");
+    }
     if cfg.language == "en" {
         system = system.replace("default Russian", "default English");
     }
@@ -580,7 +664,9 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
 
     let mut repeats = 0;
     let mut previous = String::new();
-    let mut repaired = false;
+    let mut repairs = 0;
+    let mut wrote = false;
+    let mut verified = false;
     let mut recent_reads = std::collections::BTreeSet::new();
     for pass in 0..14 {
         if pass == 13 {
@@ -621,20 +707,36 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
         let Some(action) = tool_request(&answer).filter(|_| cfg.mode != "chat") else {
             // Some local models add a sentence before a tool call. Never execute
             // embedded JSON. Give the model one chance to reply in the proper format.
-            if !repaired
+            if repairs < 2
                 && !cfg.cloud()
                 && cfg.mode != "chat"
                 && pass < 12
                 && contains_tool_json(&answer)
             {
-                repaired = true;
+                repairs += 1;
                 messages.push(json!({"role":"assistant","content":clip(&answer,1800)}));
-                messages.push(json!({"role":"user","content":"No action ran. If the task requires a tool, send the single JSON object by itself. If you were showing an example, finish with a plain explanation instead."}));
+                let hint = if repairs == 1 {
+                    "No action ran. If the task requires a tool, send the single JSON object by itself. If you were showing an example, finish with a plain explanation instead."
+                } else {
+                    "Still no action ran. Reply with exactly one JSON object and nothing else: first character must be { and last character }. Example: {\"tool\":\"read\",\"path\":\"file.txt\"}. If no tool is needed, answer in plain text."
+                };
+                messages.push(json!({"role":"user","content":hint}));
                 turn.answer.clear();
                 emit(tx, json!({"event":"retry"}));
                 continue;
             }
-            turn.answer = answer;
+            let team = turn.team;
+            turn.answer = answer.clone();
+            if !verified && wrote && pass < 12 && cfg.mode == "agent" && !cfg.cloud() && team > 0 {
+                verified = true;
+                if let Some(issues) = verifier_pass(app, cfg, chat, &answer, tx).await? {
+                    messages.push(json!({"role":"assistant","content":clip(&answer, 1800)}));
+                    messages.push(json!({"role":"user","content":format!("Independent review found issues; fix them or explain why they are not valid, then finish:\n{issues}")}));
+                    chat.turns.last_mut().unwrap().answer.clear();
+                    emit(tx, json!({"event":"retry"}));
+                    continue;
+                }
+            }
             return Ok(());
         };
         turn.answer.clear();
@@ -669,7 +771,21 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
             perform(app, project, cfg, &action, &mut step, tx).await
         };
         if matches!(kind, "write" | "edit") && outcome.is_ok() {
+            // Lab Revise also returns Ok but applies nothing.
+            if matches!(&outcome, Ok((_, Some(_)))) {
+                wrote = true;
+            }
             recent_reads.clear();
+        }
+        if let (Some(p), Some(o)) = (
+            step["prompt_tokens"].as_u64(),
+            step["output_tokens"].as_u64(),
+        ) {
+            turn.account(model::Usage {
+                prompt: p,
+                output: o,
+                estimated: step["estimated"].as_bool().unwrap_or(false),
+            });
         }
         let result = match outcome {
             Ok((text, change)) => {
@@ -758,10 +874,11 @@ async fn perform(
     tx: &Events,
 ) -> Result<(String, Option<Change>)> {
     let root = &project.root;
+    let tool_name = a["tool"].as_str().unwrap_or("unknown");
     let field = |key: &str| {
         a[key]
             .as_str()
-            .with_context(|| format!("Missing string: {key}"))
+            .with_context(|| format!("Missing string: {key} in {tool_name} tool call"))
     };
     let kind = field("tool")?;
     let result = match kind {
@@ -795,7 +912,45 @@ async fn perform(
                 .collect::<Vec<_>>()
                 .join("\n")
         }
-        "search" => workspace::search(root, &workspace::index(root).await?, field("query")?)?,
+        "consult" => {
+            let role = field("role")?;
+            let question = field("question")?;
+            ensure!(!cfg.cloud(), "Consultations require a local model");
+            ensure!(
+                matches!(role, "architecture" | "security" | "tests"),
+                "Unknown consultant role. Use architecture, security or tests."
+            );
+            step["title"] = json!(role);
+            let mut files = workspace::index(root).await?;
+            let needle = question.to_lowercase();
+            files.sort_by_key(|f| !f.to_lowercase().contains(&needle));
+            let listing = files
+                .iter()
+                .take(150)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut local = cfg.clone();
+            local.max_tokens = 512;
+            let messages = [
+                json!({"role": "system", "content": role_prompt(role)}),
+                json!({"role": "user", "content": format!("Project files:\n{listing}\n\nQuestion:\n{question}")}),
+            ];
+            let (text, usage, _) = local
+                .complete(&app.client, &messages, false, |_| {})
+                .await?;
+            step["tokens"] = json!(usage.prompt.saturating_add(usage.output));
+            step["prompt_tokens"] = json!(usage.prompt);
+            step["output_tokens"] = json!(usage.output);
+            step["estimated"] = json!(usage.estimated);
+            clip(&text, 4000).to_string()
+        }
+        "search" => {
+            let files = workspace::index(root).await?;
+            let query = field("query")?.to_string();
+            let root = root.to_path_buf();
+            tokio::task::spawn_blocking(move || workspace::search(&root, &files, &query)).await??
+        }
         "read" => {
             let body = workspace::read(root, field("path")?)?;
             let from = a["line"].as_u64().unwrap_or(1).saturating_sub(1) as usize;
@@ -1044,6 +1199,16 @@ mod tests {
             ..Default::default()
         };
         assert!(lesson(&unrelated).is_none());
+    }
+    #[test]
+    fn verdict_parsing() {
+        assert!(parse_verdict("VERDICT: OK\nAll good").is_none());
+        assert!(parse_verdict("verdict: ok").is_none());
+        let issues = parse_verdict("VERDICT: ISSUES\n- missing test").unwrap();
+        assert!(issues.contains("missing test"));
+        assert!(parse_verdict("Looks fine to me").is_none());
+        assert!(parse_verdict("Review complete:\nVERDICT: ISSUES\n- missing test").is_some());
+        assert!(parse_verdict("").is_none());
     }
     #[test]
     fn parser_avoids_prose() {

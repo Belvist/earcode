@@ -231,7 +231,7 @@ impl Settings {
         // gets one retry with the compact JSON protocol, not a failure.
         let native_tools = allow_tools && self.endpoint != LOCAL;
         if native_tools {
-            payload["tools"] = tool_schema();
+            payload["tools"] = tool_schema(!self.cloud());
             payload["tool_choice"] = json!("auto");
         }
         let mut response = self
@@ -284,12 +284,12 @@ impl Settings {
 /// OpenAI-style function schema mirroring the compact JSON tool kinds,
 /// so servers with native tool calling can return structured calls
 /// (assembled by Decoder into the same {"tool": ...} object).
-fn tool_schema() -> Value {
+fn tool_schema(consult: bool) -> Value {
     let f = |name: &str, description: &str, properties: Value, required: &[&str]| {
         json!({"type": "function", "function": {"name": name, "description": description,
             "parameters": {"type": "object", "properties": properties, "required": required, "additionalProperties": true}}})
     };
-    json!([
+    let mut value = json!([
         f(
             "read",
             "Read a project file, optionally from a line with count lines.",
@@ -333,12 +333,25 @@ fn tool_schema() -> Value {
             &["command"]
         ),
         f(
+            "consult",
+            "Ask a specialist consultant (architecture, security or tests) one focused question. Advisory only.",
+            json!({"role": {"type": "string", "enum": ["architecture", "security", "tests"]}, "question": {"type": "string"}}),
+            &["role", "question"]
+        ),
+        f(
             "browser",
             "Operate EARAI's browser (read/open/click/fill/select/hover/scroll/find/key/back/forward/reload/switch/new/close).",
             json!({"action": {"type": "string"}, "url": {"type": "string"}, "id": {"type": "integer"}, "tab": {"type": "integer"}, "text": {"type": "string"}, "dy": {"type": "integer"}, "key": {"type": "string"}}),
             &["action"]
         ),
-    ])
+    ]);
+    if !consult {
+        value
+            .as_array_mut()
+            .unwrap()
+            .retain(|t| t["function"]["name"] != "consult");
+    }
+    value
 }
 
 pub fn estimate(messages: &[Value]) -> u64 {
@@ -357,6 +370,26 @@ pub struct ModelInfo {
 /// Parse an OpenAI-compatible /models payload, keeping per-model
 /// context lengths where the provider reports them (OpenRouter
 /// `context_length`, vLLM `max_model_len`, and variants).
+/// Conservative built-in context sizes for well-known model families
+/// whose /models payload carries no context field. Provider-reported
+/// values always win; these only fill the gap.
+fn known_context(id: &str) -> Option<u32> {
+    let id = id.rsplit('/').next().unwrap_or(id).to_lowercase();
+    [
+        ("gpt-4o", 128_000),
+        ("gpt-4-turbo", 128_000),
+        ("gemini-1.5", 1_048_576),
+        ("gemini-2.0", 1_048_576),
+        ("gemini-2.5", 1_048_576),
+        ("o1-mini", 128_000),
+        ("o1-preview", 128_000),
+        ("o1-", 200_000),
+        ("o3-", 200_000),
+    ]
+    .iter()
+    .find_map(|(prefix, ctx)| id.starts_with(prefix).then_some(*ctx))
+}
+
 fn parse_models(data: &Value) -> Vec<ModelInfo> {
     let Some(items) = data["data"].as_array() else {
         return vec![];
@@ -381,7 +414,8 @@ fn parse_models(data: &Value) -> Vec<ModelInfo> {
                     .or_else(|| m[k].as_str().and_then(|s| s.trim().parse().ok()))?;
                 let v = u32::try_from(raw).ok()?;
                 (v >= 1024).then_some(v)
-            });
+            })
+            .or_else(|| known_context(&id));
             Some(ModelInfo { id, context })
         })
         .take(2000)
@@ -762,6 +796,11 @@ mod tests {
         assert_eq!(got[1].context, Some(128000));
         assert_eq!(got[2].context, Some(1024));
         assert_eq!(got[3].context, Some(65536));
+        let known: Value =
+            serde_json::json!({"data":[{"id":"gpt-4o-mini"},{"id":"unknown-model"}]});
+        let got = parse_models(&known);
+        assert_eq!(got[0].context, Some(128_000));
+        assert_eq!(got[1].context, None);
     }
     #[test]
     fn loopback_only() {

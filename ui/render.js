@@ -399,6 +399,8 @@ export const modes = {
 }
 const actions = {
   specialist: ['Cpu', 'Рецензент'],
+  consult: ['MessageSquare', 'Консультация'],
+  verifier: ['ShieldCheck', 'Проверка'],
   browser: ['Globe', 'Браузер'],
   read: ['FileText', 'Чтение'],
   list: ['Folder', 'Файлы'],

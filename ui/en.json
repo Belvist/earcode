@@ -480,5 +480,7 @@
   "Ничего не найдено": "Nothing found",
   "Авто по провайдеру": "Auto from provider",
   "Авто по серверу": "Auto from server",
-  "Текущая модель не найдена у провайдера — выберите из списка или укажите вручную": "Current model was not found at the provider — pick from the list or type it manually"
+  "Текущая модель не найдена у провайдера — выберите из списка или укажите вручную": "Current model was not found at the provider — pick from the list or type it manually",
+  "Консультация": "Consultation",
+  "Проверка": "Review"
 }

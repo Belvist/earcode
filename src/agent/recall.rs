@@ -36,7 +36,11 @@ pub(super) fn digest(turn: &Turn) -> String {
         .steps
         .iter()
         .filter(|s| {
-            s["state"] == "ok" && matches!(s["kind"].as_str(), Some("write" | "edit" | "plan"))
+            s["state"] == "ok"
+                && matches!(
+                    s["kind"].as_str(),
+                    Some("write" | "edit" | "plan" | "consult" | "verifier")
+                )
         })
         .take(4)
     {
@@ -112,6 +116,20 @@ pub(super) fn trim_context(messages: &mut Vec<Value>, budget: u64, base: &mut us
         messages.drain(*base..*base + 2);
     }
 }
+pub(super) fn role_prompt(role: &str) -> &'static str {
+    match role {
+        "architecture" => {
+            "You are the architecture consultant in a coding team. Answer concisely (under 150 words): concrete recommendation, impacted files, risks. No tools."
+        }
+        "security" => {
+            "You are the security consultant in a coding team. Answer concisely (under 150 words): trust boundaries, unsafe defaults, data exposure, concrete fixes. No tools."
+        }
+        _ => {
+            "You are the testing consultant in a coding team. Answer concisely (under 150 words): failing-first test cases, edge cases, what to run. No tools."
+        }
+    }
+}
+
 pub(super) async fn specialists(
     app: &App,
     cfg: &Settings,

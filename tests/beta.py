@@ -22,6 +22,9 @@ class Model(BaseHTTPRequestHandler):
         elif 'Tool result (plan)' in prompt:
             answer=json.dumps({'tool':'run','command':'exit 9'})
         elif 'Tool result (run)' in prompt:answer='The command failed.'
+        elif 'Tool result (consult)' in prompt:answer='Used the consultation.'
+        elif 'consult-task' in prompt:
+            answer=json.dumps({'tool':'consult','role':'security','question':'Is token handling safe?'})
         elif 'Tool result (write)' in prompt:answer='Change refused.'
         elif 'unsafe-test' in prompt:
             answer=json.dumps({'tool':'write','path':'test_example.py','content':'assert True'})
@@ -157,6 +160,10 @@ with tempfile.TemporaryDirectory() as tmp,ThreadingHTTPServer(('127.0.0.1',0),Mo
                 long=len(json.dumps(seen[-1]))
                 assert short<long
                 print('History request bytes with compact mode / full',short,long,flush=True)
+                send('consult-task')
+                p.wait_for_selector('.prose:has-text("Used the consultation.")')
+                assert any(m[0]['content'].startswith('You are the security consultant') and 'Is token handling safe?' in m[-1]['content'] for m in seen)
+                assert any('Tool result (consult)' in m[-1]['content'] and 'Cache status recorded.' in m[-1]['content'] for m in seen)
                 api('settings',{'settings':{**cfg,'endpoint':'https://example.org/v1'}},400)
                 api('settings',{'settings':{**cfg,'endpoint':'https://api.openai.com/v1'}})
                 assert not api('init').json()['has_key']

@@ -41,6 +41,15 @@ macOS app (`native/`, `scripts/package.sh`); Linux via `--web` binary.
   Residual: evidence is ultimately parsed from project-controlled test
   output — a forged terminal summary with exit 0 is indistinguishable
   from a real one (documented in LAB.md / RELEASE.md).
+- Team work: `consult` tool asks a role specialist (architecture/
+  security/tests) mid-task on local models only; with reviewers enabled
+  (team>0) an independent verifier pass reviews completed writes and
+  can send the executor back for one fix round. Lessons (failed step
+  later fixed for the same kind+title) are kept in turn digests and
+  boosted in recall ranking.
+- Model discovery: /models keeps per-model context where reported
+  (plus a conservative known-family table); Settings has a searchable
+  model dropdown and auto-fills context unless edited manually.
 - Browser DNS check is a preflight filter only (5s cache); Chromium
   re-resolves, so a rebinding TOCTOU window remains by design
   (IP pinning would break TLS). Secret-file denylist is name-based
