@@ -423,6 +423,9 @@ pub(crate) async fn compare(
     let candidate_sha = format!("{:x}", Sha256::digest(&candidate));
     let after = execute(id, effective, candidate, runtime == "rust").await?;
     let mut report = json!({"runtime":runtime,"image":image,"prepared":prepared.is_some(),"image_id":id,"snapshot":hash,"candidate_sha":candidate_sha,"changeset_sha":changeset,"files":count,"command":command,"before":before,"after":after});
+    if let Some(discovery) = probe.as_ref().and_then(|p| p.discovery.as_ref()) {
+        report["discovery"] = discovery.clone();
+    }
     let suite_ok = verified(&root_for_suite, runtime, &report)?;
     if suite_ok && let Some(probe) = probe {
         report["supervisor"] = supervisor::observe(id, probe).await?;
@@ -492,7 +495,8 @@ fn verified(root: &Path, selected: &str, report: &Value) -> Result<bool> {
         && current == Some(count)
         && count >= old
         && harness_required_ok
-        && harness_ids_ok(&before_ev, &after_ev)
+        && (harness_ids_ok(&before_ev, &after_ev)
+            || (python_std && supervisor::new_module_ids(report, &before_ev, &after_ev)))
         && report["after"]["exit"] == 0)
 }
 pub async fn verify_snapshot(root: &Path, report: &Value) -> Result<()> {

@@ -23,6 +23,8 @@ class Provider(BaseHTTPRequestHandler):
             answer='Finished.'
         elif scenario=='denied':
             answer=json.dumps(dict(tool='write',path='unexpected.txt',content='denied',approved=True))
+        elif scenario=='new-module':
+            answer=json.dumps(dict(tool='write',path='add.py',content='def add(a,b):return a+b\n'))
         elif scenario=='lab':
             answer=json.dumps(dict(tool='edit',path='total.py',old='a-b',new='a*b'))
         else:
@@ -92,6 +94,23 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),P
         assert (root/'test_unrelated.py').read_text()==suite
         assert not list(home.rglob('txn-*.json'))
         print('Independent gate PASS — unrelated green test did not authorize a write')
+        new=Path(tmp)/'new'
+        new.mkdir()
+        original=('import unittest\nfrom add import add\nclass T(unittest.TestCase):\n'
+                  ' def test_one(self):self.assertEqual(add(2,1),3)\n'
+                  ' def test_two(self):self.assertEqual(add(-2,1),-1)\n')
+        (new/'test_add.py').write_text(original)
+        api('open',path=str(new.resolve()))
+        api('lab_require',required=True)
+        scenario='new-module'
+        turn=api('send',root=str(new.resolve()),autonomous=True,prompt='add the missing module')
+        assert turn['outcome']=='completed',turn.get('error')
+        report=turn['steps'][0]['lab']
+        assert report['before']['exit']==1 and report['after']['evidence']['passed']==2
+        assert report['status']=='Verified' and report['supervisor']['matched']
+        assert report['supervisor']['count']==2 and (new/'test_add.py').read_text()==original
+        assert (new/'add.py').read_text()=='def add(a,b):return a+b\n'
+        print('New module PASS — two independent examples, unchanged original suite')
     finally:
         proc.terminate()
         proc.wait(timeout=8)
