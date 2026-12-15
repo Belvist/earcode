@@ -403,7 +403,9 @@ export function preferences({
   const test = modal.querySelector('[data-do="test"]')
   async function loadModels(announce = true) {
     if (!modal.open) return
-    const n = ++modelsAttempt,
+    // Silent auto-loads must not invalidate an in-flight explicit
+    // Test-button load: only announced loads advance the counter.
+    const n = announce ? ++modelsAttempt : modelsAttempt,
       ep = $('address').value
     if (announce) $('testResult').textContent = 'Проверяю…'
     let result
