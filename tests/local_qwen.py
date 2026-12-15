@@ -48,6 +48,7 @@ with tempfile.TemporaryDirectory() as tmp:
             if automatic and e['event']=='step' and e['step']['kind']=='write':
                 p=e['step']
                 assert p['title']=='add.py' and p['automatic'] and p['state']=='ok',p
+                assert p['lab']['status']=='Verified' and p['lab']['supervisor']['matched']
                 assert p['lab']['before']['exit']!=0
                 assert p['lab']['after']['evidence']['passed']==1
                 assert (project/'test_add.py').read_text()==suite
@@ -72,7 +73,15 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         try:
             if started:
-                call('down')
+                call('stop')
+                for attempt in range(20):
+                    try:
+                        call('down')
+                        break
+                    except RuntimeError as exc:
+                        if attempt == 19 or 'Дождитесь' not in str(exc):
+                            raise
+                        time.sleep(.25)
         finally:
             child.terminate()
             child.wait()

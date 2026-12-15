@@ -10,6 +10,7 @@ mod protocol;
 mod quality;
 mod transaction;
 mod update;
+mod vault;
 mod workspace;
 
 use agent::Project;
@@ -36,22 +37,35 @@ use uuid::Uuid;
 
 #[derive(Default, Serialize, Deserialize, Clone)]
 struct SavedProvider {
+    #[serde(default)]
+    remember: bool,
+    #[serde(skip)]
+    session: Option<String>,
     endpoint: String,
     model: String,
 }
 
 #[derive(Default, Serialize, Deserialize, Clone)]
+#[serde(default)]
 struct Preferences {
-    #[serde(default)]
+    previous_settings: Option<Settings>,
     onboarded: bool,
-    #[serde(default)]
     lab_required: Vec<PathBuf>,
-    #[serde(default)]
     cloud_confirmed: Option<String>,
-    #[serde(default)]
     providers: Vec<SavedProvider>,
     settings: Settings,
     recent: Vec<PathBuf>,
+}
+impl Preferences {
+    fn public_providers(&self) -> Vec<Value> {
+        self.providers
+            .iter()
+            .map(|p| {
+                json!({"model":p.model, "endpoint":p.endpoint,
+                   "remember":p.remember,"has_key":p.session.is_some()})
+            })
+            .collect()
+    }
 }
 struct Shared {
     _profile: fs::File,
@@ -89,11 +103,31 @@ impl Shared {
         let mut prefs = self.prefs.lock().unwrap();
         let mut next = prefs.clone();
         change(&mut next);
-        workspace::atomic_write(
-            &self.home.join("preferences.json"),
-            &serde_json::to_vec_pretty(&next)?,
-        )?;
+        let bytes = serde_json::to_vec_pretty(&next)?;
+        ensure!(bytes.len() <= 1_048_576, "Profile size limit exceeded");
+        workspace::atomic_write(&self.home.join("preferences.json"), &bytes)?;
+        let _ = workspace::atomic_write(&self.home.join("preferences.last-good.json"), &bytes);
         *prefs = next;
+        Ok(())
+    }
+    fn resolve_key(&self, settings: &mut Settings, cfg: &Settings, v: &Value) -> Result<()> {
+        settings.set_key(cfg, v)?;
+        if settings.key.is_none() && v["forget_key"] != true {
+            let row = self
+                .prefs
+                .lock()
+                .unwrap()
+                .providers
+                .iter()
+                .find(|p| p.endpoint == settings.endpoint)
+                .cloned();
+            if let Some(provider) = row {
+                settings.key = provider.session;
+                if settings.key.is_none() && provider.remember {
+                    settings.key = Some(vault::read(&self.home, &settings.endpoint)?);
+                }
+            }
+        }
         Ok(())
     }
     fn select(&self, root: PathBuf) -> Result<()> {
@@ -208,6 +242,9 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             .context("Дождитесь конца ответа или остановите генерацию")
     };
     let mut project = app.project();
+    if matches!(op, "save" | "undo" | "delete" | "rename" | "terminal") {
+        transaction::ready(&project)?;
+    }
     if peer.is_none()
         && matches!(
             op,
@@ -376,7 +413,18 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             result
         }
         "update_check" if peer.is_none() => update::check().await,
-        "update_install" if peer.is_none() => json!(update::install().await?),
+        "update_install" if peer.is_none() => {
+            let lock = idle()?;
+            transaction::ready(&project)?;
+            ensure!(
+                app.temporary.lock().unwrap().is_none() && app.lab_cancel.lock().unwrap().is_none(),
+                "Close private chat and stop Lab first."
+            );
+            let result = update::install(param(&v, "latest")?).await?;
+            // Prevent another task from starting during the scheduled exit.
+            std::mem::forget(lock);
+            result
+        }
         "memory" if peer.is_none() => {
             let q = v["query"].as_str().unwrap_or_default().to_owned();
             json!(tokio::task::spawn_blocking(move || project.recall("", &q, 30)).await?)
@@ -391,7 +439,11 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                 data["welcome"] = json!(app.welcome && !app.prefs.lock().unwrap().onboarded);
                 data["cloud_confirmed"] = json!(app.prefs.lock().unwrap().cloud_confirmed);
                 data["cloudConfirmed"] = json!(app.prefs.lock().unwrap().cloud_confirmed);
-                data["providers"] = json!(app.prefs.lock().unwrap().providers);
+                let prefs = app.prefs.lock().unwrap().clone();
+                data["providers"] = json!(prefs.public_providers());
+                data["previous_settings"] = json!(prefs.previous_settings);
+                data["recovery_error"] =
+                    json!(transaction::ready(&project).err().map(|e| e.to_string()));
                 data["recovered"] = json!(app.recovered);
                 if let Some(session) = app.temporary.lock().unwrap().clone() {
                     project.private = Some(session);
@@ -513,12 +565,17 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             }
             project.undo(param(&v, "id")?, param(&v, "step")?)?
         }
-        "settings" => {
+        "settings" | "restore_settings" => {
             ensure!(peer.is_none(), "Only available on the host");
             let _lock = idle()?;
-            let mut s: Settings = serde_json::from_value(v["settings"].clone())?;
+            let prefs = app.prefs.lock().unwrap().clone();
+            let mut s: Settings = if op == "restore_settings" {
+                prefs.previous_settings.context("No previous settings")?
+            } else {
+                serde_json::from_value(v["settings"].clone())?
+            };
             s.check()?;
-            s.set_key(&cfg, &v)?;
+            app.resolve_key(&mut s, &cfg, &v)?;
             if s.endpoint != cfg.endpoint
                 || s.model != cfg.model
                 || v.get("api_key").is_some()
@@ -529,20 +586,53 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             if s.cloud() && s.endpoint != cfg.endpoint {
                 devices::shutdown(&app);
             }
-            let provider_entry = SavedProvider {
-                endpoint: s.endpoint.clone(),
-                model: s.model.clone(),
-            };
+            let stored = prefs
+                .providers
+                .iter()
+                .any(|p| p.endpoint == s.endpoint && p.remember);
+            ensure!(
+                prefs
+                    .providers
+                    .iter()
+                    .filter(|p| p.remember && p.endpoint != s.endpoint)
+                    .count()
+                    < 12
+                    || v["remember_key"] != true,
+                "Forget a saved key before adding another connection."
+            );
+            let remember = v["forget_key"] != true && v["remember_key"].as_bool().unwrap_or(stored);
+            if remember && (!stored || v.get("api_key").is_some()) {
+                let key = s.key.as_deref().context("Enter a key before saving it")?;
+                vault::write(&app.home, &s.endpoint, Some(key))?;
+            } else if stored && !remember {
+                vault::write(&app.home, &s.endpoint, None)?;
+            }
             app.update(|p| {
+                if serde_json::to_value(&p.settings).ok() != serde_json::to_value(&s).ok() {
+                    let mut previous = p.settings.clone();
+                    previous.key = None;
+                    p.previous_settings = Some(previous);
+                }
                 p.settings = s.clone();
-                p.providers
-                    .retain(|e| e.endpoint != provider_entry.endpoint);
-                p.providers.push(provider_entry);
-                while p.providers.len() > 12 {
-                    p.providers.remove(0);
+                p.providers.retain(|e| e.endpoint != s.endpoint);
+                p.providers.push(SavedProvider {
+                    endpoint: s.endpoint.clone(),
+                    model: s.model.clone(),
+                    remember,
+                    session: s.key.clone(),
+                });
+                if p.providers.len() > 12
+                    && let Some(i) = p.providers[..p.providers.len() - 1]
+                        .iter()
+                        .position(|p| !p.remember)
+                {
+                    p.providers.remove(i);
                 }
             })?;
-            json!(s)
+            let prefs = app.prefs.lock().unwrap();
+            let mut response = json!(s);
+            response["profile"] = json!({"providers":prefs.public_providers(),"has_key":s.key.is_some(),"previous_settings":prefs.previous_settings});
+            response
         }
         "status" => {
             let mut s = cfg.clone();
@@ -550,24 +640,22 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                 && let Some(url) = v["endpoint"].as_str()
             {
                 s.endpoint = url.into();
+                if let Some(model) = v["model"].as_str().filter(|m| !m.is_empty()) {
+                    s.model = model.to_string();
+                }
                 s.check()?;
-                s.set_key(&cfg, &v)?;
+                app.resolve_key(&mut s, &cfg, &v)?;
             }
             match s.models(&app.client).await {
+                Ok(models) if models.is_empty() => {
+                    json!({"online":false,"manual":true,"models":[]})
+                }
                 Ok(models) => {
                     let provider_ctx = models
                         .iter()
                         .find(|m| m.id == s.model)
                         .and_then(|m| m.context);
                     let ctx = s.active_context(&app.client).await.or(provider_ctx);
-                    if peer.is_none()
-                        && let Some(c) = ctx
-                        && c > 16384
-                        && app.prefs.lock().unwrap().settings.context_limit == 16384
-                    {
-                        let target = c.min(2_097_152);
-                        let _ = app.update(|p| p.settings.context_limit = target);
-                    }
                     let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
                     json!({"online":true,"models":ids,"model_info":models,"context":ctx})
                 }
@@ -863,6 +951,14 @@ async fn start() -> Result<(String, bool)> {
         .context("EARAI is already using this profile. Open its existing window.")?;
     let (mut prefs, recovered) = product::load(&home)?;
     prefs.settings.check()?;
+    if let Some(provider) = prefs
+        .providers
+        .iter_mut()
+        .find(|p| p.remember && p.endpoint == prefs.settings.endpoint)
+    {
+        provider.session = vault::read(&home, &provider.endpoint).ok();
+        prefs.settings.key = provider.session.clone();
+    }
     let exe = env::current_exe()?;
     let bundle = exe
         .ancestors()

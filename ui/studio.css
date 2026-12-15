@@ -757,8 +757,8 @@ header #find {
 }
 
 #modal:has(#preferences) {
-  width: min(770px, 96vw);
-  height: min(554px, 91dvh);
+  width: min(852px, 96vw);
+  height: min(680px, 91dvh);
   max-height: 91dvh;
   padding: 0;
   overflow: hidden;
@@ -791,12 +791,83 @@ header #find {
 }
 #preferences nav {
   padding: 14px 10px;
-  flex: 0 0 180px;
+  flex: 0 0 196px;
   display: flex;
   flex-direction: column;
   gap: 3px;
   border-right: 1px solid var(--line);
   background: var(--bg);
+}
+#preferences .prefBrand {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  letter-spacing: -0.4px;
+  padding: 8px 11px 18px;
+}
+#preferences .prefBrand small,
+#preferences .prefTitle span {
+  font: 11px var(--mono);
+  color: var(--muted);
+  letter-spacing: 0;
+}
+#preferences .prefTitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 0 14px;
+}
+#preferences .prefTitle h3 {
+  margin: 0;
+}
+#preferences .windowBar {
+  background: var(--select);
+  height: 5px;
+  border-radius: 6px;
+  overflow: hidden;
+}
+#preferences .windowBar i {
+  float: right;
+  display: block;
+  height: 100%;
+  background: var(--text);
+}
+#preferences .restorePreview {
+  font: 12px/1.6 var(--mono);
+  overflow-wrap: anywhere;
+  margin: 12px 0;
+}
+#preferences select {
+  min-height: 34px;
+}
+#preferences #savedProviders {
+  text-overflow: ellipsis;
+}
+#preferences .prefPages {
+  scrollbar-gutter: stable;
+}
+#preferences .prefPages section {
+  min-width: 0;
+}
+#preferences .prefPages input:focus,
+#preferences .prefPages select:focus {
+  border-color: var(--text);
+}
+#preferences #testResult:empty,
+#preferences #modelNote:empty {
+  display: none;
+}
+@media (max-width: 670px) {
+  #preferences .prefBrand {
+    display: none;
+  }
+  #preferences nav {
+    flex-shrink: 0;
+  }
+  #preferences .prefPages .line:has(#updateCheck) {
+    flex-wrap: wrap;
+  }
 }
 #preferences nav button {
   justify-content: start;

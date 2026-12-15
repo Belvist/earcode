@@ -109,9 +109,7 @@ async fn fetch_latest(current: &str) -> Result<Option<Release>> {
         .json()
         .await
         .context("Неверный ответ сервера обновлений")?;
-    let Some(items) = data.as_array() else {
-        return Ok(None);
-    };
+    let items = data.as_array().context("Invalid release list")?;
     let mut best: Option<Release> = None;
     for item in items {
         if item["draft"].as_bool() == Some(true) {
@@ -120,7 +118,10 @@ async fn fetch_latest(current: &str) -> Result<Option<Release>> {
         let Some(tag) = item["tag_name"].as_str() else {
             continue;
         };
-        if parse_version(tag).is_none() || !newer(tag, current) {
+        if parse_version(tag).is_none()
+            || !newer(tag, current)
+            || (!current.contains('-') && (tag.contains('-') || item["prerelease"] == true))
+        {
             continue;
         }
         let assets = item["assets"]
@@ -140,6 +141,9 @@ async fn fetch_latest(current: &str) -> Result<Option<Release>> {
             tag: tag.to_string(),
             assets,
         };
+        if !installable(&cand) {
+            continue;
+        }
         if best.as_ref().is_none_or(|b| newer(&cand.tag, &b.tag)) {
             best = Some(cand);
         }
@@ -147,10 +151,16 @@ async fn fetch_latest(current: &str) -> Result<Option<Release>> {
     Ok(best)
 }
 
+fn installable(rel: &Release) -> bool {
+    pick_asset(rel).is_some() && rel.assets.iter().any(|(name, _)| name == "SHA256SUMS")
+}
+
 pub async fn check() -> Value {
     let current = env!("CARGO_PKG_VERSION");
     match fetch_latest(current).await {
-        Ok(Some(rel)) => json!({"current": current, "update": true, "latest": rel.tag}),
+        Ok(Some(rel)) => {
+            json!({"current": current, "update": true, "latest": rel.tag, "installable":installable(&rel)})
+        }
         Ok(None) => json!({"current": current, "update": false}),
         Err(e) => json!({"current": current, "update": false, "error": e.to_string()}),
     }
@@ -172,7 +182,11 @@ fn pick_asset(rel: &Release) -> Option<(String, String)> {
             .find(|(n, _)| n.contains("linux-x86_64") && n.ends_with(".tar.gz")),
         _ => None,
     };
-    hit.cloned()
+    hit.filter(|(name, _)| {
+        name.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    })
+    .cloned()
 }
 
 fn parse_sums(text: &str, name: &str) -> Option<String> {
@@ -180,7 +194,8 @@ fn parse_sums(text: &str, name: &str) -> Option<String> {
         let mut parts = line.split_whitespace();
         let hash = parts.next()?;
         let file = parts.next()?.trim_start_matches('*');
-        (file == name && hash.len() == 64).then(|| hash.to_string())
+        (file == name && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| hash.to_string())
     })
 }
 
@@ -243,18 +258,19 @@ fn apply(file: &Path, tag: &str) -> Result<String> {
         .status()
         .context("Распаковка обновления не удалась")?;
     ensure!(status.success(), "Распаковка обновления не удалась");
-    let new_app = ["EARAI.app"]
-        .iter()
-        .map(|n| dest.join(n))
-        .find(|p| p.is_dir())
-        .or_else(|| {
-            fs::read_dir(&dest)
-                .ok()?
-                .flatten()
-                .map(|e| e.path())
-                .find(|p| p.is_dir() && p.extension().is_some_and(|x| x == "app"))
-        })
-        .context("В пакете нет приложения")?;
+    let new_app = dest.join("EARAI.app");
+    ensure!(
+        new_app.join("Contents/MacOS/earai").is_file() && !new_app.is_symlink(),
+        "В пакете нет приложения"
+    );
+    ensure!(
+        std::process::Command::new("/usr/bin/codesign")
+            .args(["--verify", "--deep", "--strict"])
+            .arg(&new_app)
+            .status()?
+            .success(),
+        "Application verification failed"
+    );
     let exe = std::env::current_exe()?;
     let bundle = exe
         .ancestors()
@@ -266,19 +282,34 @@ fn apply(file: &Path, tag: &str) -> Result<String> {
         "Обновление работает только из приложения в бандле .app"
     );
     let backup = bundle.with_file_name(format!(
-        "{}.old-{}",
+        "{}.old-{}.app",
         bundle.file_name().unwrap_or_default().to_string_lossy(),
-        std::process::id()
+        uuid::Uuid::new_v4()
     ));
     fs::rename(&bundle, &backup).context("Не удалось сохранить текущую версию")?;
     if let Err(e) = fs::rename(&new_app, &bundle) {
         let _ = fs::rename(&backup, &bundle);
         return Err(e).context("Установка обновления не удалась, старая версия возвращена");
     }
-    let _ = std::process::Command::new("/usr/bin/open")
-        .arg("-n")
+    // The old process owns the exclusive profile lock until it exits.
+    // Pass paths as argv, never interpolate them into shell source.
+    if let Err(e) = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open -n "$2""#,
+            "earai-restart",
+        ])
+        .arg(std::process::id().to_string())
         .arg(&bundle)
-        .spawn();
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        fs::rename(&bundle, &new_app)?;
+        fs::rename(&backup, &bundle)?;
+        return Err(e.into());
+    }
     schedule_exit();
     Ok(format!(
         "Обновлено до {tag}. Старая версия сохранена рядом: {}",
@@ -320,16 +351,21 @@ fn apply(file: &Path, tag: &str) -> Result<String> {
     ensure!(status.success(), "Распаковка обновления не удалась");
     let new_bin = find_binary(&dest, 3).context("В пакете нет исполняемого файла earai")?;
     let exe = std::env::current_exe()?;
-    let tmp = exe.with_extension("earai-new");
+    let tmp = exe.with_extension(format!("new-{}", uuid::Uuid::new_v4()));
     fs::copy(&new_bin, &tmp)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
     }
+    let backup = exe.with_extension(format!("previous-{}", uuid::Uuid::new_v4()));
+    fs::hard_link(&exe, &backup)?;
     fs::rename(&tmp, &exe).context("Замена исполняемого файла не удалась")?;
     schedule_exit();
-    Ok(format!("Обновлено до {tag}. Перезапустите EARAI."))
+    Ok(format!(
+        "Обновлено до {tag}. Перезапустите EARAI. Backup: {}",
+        backup.display()
+    ))
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -337,11 +373,15 @@ fn apply(_file: &Path, _tag: &str) -> Result<String> {
     bail!("Автообновление недоступно на этой платформе")
 }
 
-pub async fn install() -> Result<Value> {
+pub async fn install(expected: &str) -> Result<Value> {
     let current = env!("CARGO_PKG_VERSION");
     let rel = fetch_latest(current)
         .await?
         .context("Нет доступной версии для установки")?;
+    ensure!(
+        rel.tag == expected,
+        "Release changed. Check for updates again."
+    );
     let (name, url) = pick_asset(&rel).context("Для этой платформы нет пакета обновления")?;
     let (_, sums_url) = rel
         .assets
@@ -349,9 +389,8 @@ pub async fn install() -> Result<Value> {
         .find(|(n, _)| n == "SHA256SUMS")
         .context("В релизе нет SHA256SUMS")?
         .clone();
-    let dir = std::env::temp_dir().join(format!("earai-update-{}", std::process::id()));
-    fs::create_dir_all(&dir)?;
-    let file = dir.join(&name);
+    let dir = tempfile::Builder::new().prefix("earai-update-").tempdir()?;
+    let file = dir.path().join(&name);
     download(&url, &file).await?;
     let sums = client(Duration::from_secs(60))?
         .get(&sums_url)

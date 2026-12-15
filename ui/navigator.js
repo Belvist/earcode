@@ -80,7 +80,7 @@ function symbols(doc, tree) {
 }
 
 export function symbolRow(s) {
-  return `<button type="button" class="symbol row ${s.nested ? 'member' : ''}" data-do="jump" data-value="${s.line}" title="${s.kind} ${esc(s.name)} · Строка ${s.line}">${icon(symbolIcons[s.kind], 14, 'kind-' + s.kind)}<span>${esc(s.name)}</span><small>${s.line}</small></button>`
+  return `<button type="button" class="symbol row ${s.nested ? 'member' : ''}" data-do="jump" data-value="${s.line}" title="${s.kind} ${esc(s.name)} · Строка ${s.line}">${icon(symbolIcons[s.kind], 14, 'kind-' + s.kind)}<span>${s.kind === 'impl' ? 'impl ' : ''}${esc(s.name)}</span><small>${s.line}</small></button>`
 }
 
 // Map logical lines to a strip of syntax tokens. The canvas stays viewport-sized

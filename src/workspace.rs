@@ -102,9 +102,11 @@ fn allowed(name: &str) -> bool {
 /// Keep filesystem permission prompts and slow mounts off the HTTP runtime.
 pub async fn index(root: &Path) -> Result<Vec<String>> {
     static SCANS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
-    let slot = SCANS
-        .try_acquire()
-        .context("Дождитесь окончания чтения папки")?;
+    // File navigation and several agents can request the same index concurrently.
+    // Keep three blocking scans in flight, queue brief bursts instead of failing a turn.
+    let slot = tokio::time::timeout(Duration::from_secs(5), SCANS.acquire())
+        .await
+        .context("Дождитесь окончания чтения папки")??;
     let root = root.to_path_buf();
     let scan = tokio::task::spawn_blocking(move || {
         let _slot = slot;
@@ -585,6 +587,24 @@ pub async fn command(root: &Path, line: &str) -> Result<(i32, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn concurrent_scans_queue_without_dropping_requests() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        fs::write(tmp.path().join("a.txt"), "hello")?;
+        let root = tmp.path();
+        let lists = tokio::try_join!(
+            index(root),
+            index(root),
+            index(root),
+            index(root),
+            index(root)
+        )?;
+        for list in [lists.0, lists.1, lists.2, lists.3, lists.4] {
+            assert_eq!(list, ["a.txt"]);
+        }
+        Ok(())
+    }
+
     #[test]
     fn only_project_files() {
         let root = tempfile::tempdir().unwrap();

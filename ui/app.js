@@ -1,7 +1,7 @@
 import { message } from './messages.js'
 import { doctor, introduction } from './start.js'
 import { openLab, guide } from './lab.js'
-import { preferences, cloud, provider, applyFont } from './settings.js'
+import { preferences, cloud, provider, applyFont, supportsEffort } from './settings.js'
 let autonomous = false
 let team = 0
 applyFont()
@@ -175,11 +175,14 @@ async function saveSettings(change, credentials = {}) {
   }
   const old = state.settings.endpoint
   const oldModel = state.settings.model
-  state.settings = await api('settings', { settings: { ...state.settings, ...change }, ...credentials })
+  const { profile, ...settings } = await api('settings', {
+    settings: { ...state.settings, ...change },
+    ...credentials,
+  })
+  state.settings = settings
+  Object.assign(state, profile)
   if (old !== state.settings.endpoint || oldModel !== state.settings.model || state.settings.mode !== 'agent')
     autonomous = false
-  state.has_key =
-    !!credentials.api_key || (!credentials.forget_key && old === state.settings.endpoint && state.has_key)
   if (old !== state.settings.endpoint || credentials.api_key || credentials.forget_key)
     connection = { online: false, models: [] }
 
@@ -190,7 +193,7 @@ function usageInfo() {
   const cfg = state.settings,
     lastTurn = chat?.turns.at(-1)
   const usage = lastTurn?.model === cfg.model ? lastTurn.usage : null
-  const total = connection.context || cfg.context_limit || 16384
+  const total = cfg.context_limit || 16384
   const prompt = usage?.prompt || 0,
     output = usage?.output || 0
   const count = prompt + output
@@ -221,11 +224,12 @@ function usageDetails() {
       <small>Вызовов модели · ${task.calls} · ↑${pretty(task.totals.prompt)} ↓${pretty(task.totals.output)}</small>`
         : ''
     }
+    ${task?.saved_tokens ? `<small>Сжато · ≈ ${pretty(task.saved_tokens)} токенов</small>` : ''}
     <div class="line"><b>Контекст</b>${amount(count, total)}</div>${bar(pct)}
     <small>Свободно ${pretty(Math.max(0, total - count))} токенов</small>
     <div class="line"><b>Ответ</b>${amount(output, cfg.max_tokens)}</div>${bar(outPct)}
     <small>Вход · ${pretty(prompt)} токенов</small>
-    <p>${usage ? (usage.estimated ? 'Приблизительная оценка текущего шага.' : 'Данные сервера за последний шаг.') : 'Счётчик обновится при запросе к модели.'} ${connection.context ? 'Размер окна получен от сервера.' : 'Размер окна указан в настройках.'}</p>
+    <p>${usage ? (usage.estimated ? 'Приблизительная оценка текущего шага.' : 'Данные сервера за последний шаг.') : 'Счётчик обновится при запросе к модели.'} ${connection.context === total ? 'Размер окна получен от сервера.' : 'Размер окна указан в настройках.'}</p>
     </div>${remote ? '' : item('settings', 'Изменить лимиты', 'SlidersHorizontal')}`
 }
 function renderControls() {
@@ -253,7 +257,7 @@ function renderControls() {
     modelIcon(model) + `<span class="truncate">${esc(modelName(model))}</span>` + icon('ChevronDown', 14)
   const effortQuick = $('#effortQuick')
   if (effortQuick) {
-    effortQuick.hidden = remote || !cloud(state.settings)
+    effortQuick.hidden = remote || !supportsEffort(state.settings)
     effortQuick.value = ['off', 'low', 'medium', 'high', 'xhigh', 'max'].includes(state.settings.effort)
       ? state.settings.effort
       : 'off'
@@ -277,14 +281,17 @@ function renderControls() {
   status.className = driverBusy ? 'busy' : connection.online ? 'online' : ''
   status.innerHTML = `${driverBusy || connection.online || !isQwen() ? '<span class="point"></span>' : icon('Play', 12)}${driverBusy ? 'Загрузка…' : connection.online ? (remote ? 'На связи' : cloud(state.settings) ? provider(state.settings) : 'Локально') : isQwen() ? 'Запустить Qwen' : 'Нет связи'}`
   status.title = connection.online ? state.settings.endpoint : connection.message || 'Настройки подключения'
-  for (const id of ['#mode', '#model', '#new', '#project', '#plus', '#effortQuick']) $(id).disabled = busy || driverBusy
+  for (const id of ['#mode', '#model', '#new', '#project', '#plus', '#effortQuick'])
+    $(id).disabled = busy || driverBusy
   $('#send').disabled = driverBusy
   if (remote) $('#model').disabled = $('#project').disabled = true
 }
+let statusSequence = 0
 async function check() {
+  const seq = ++statusSequence
   const endpoint = state.settings.endpoint
   const result = await api('status')
-  if (endpoint === state.settings.endpoint) {
+  if (seq === statusSequence && endpoint === state.settings.endpoint) {
     connection = result
     renderControls()
   }
@@ -688,7 +695,9 @@ async function loadChat(id) {
   const next = await api('chat', { id })
   if (req === chatRequest && !busy && !switchingProject) switchChat(next)
 }
+const lastSaves = new Map()
 function init(data) {
+  lastSaves.clear()
   web.resetView()
   autonomous = false
   state.private = false
@@ -981,6 +990,7 @@ function showFile(edit = false, draft = null) {
     ${btn('findCode', 'Search', 'Найти в файле (⌘F)')}
     ${btn('map', 'MapIcon', 'Миникарта')}
     ${btn('wrap', 'WrapText', 'Перенос строк')}
+    ${!edit && lastSaves.get(path)?.after === content ? btn('restoreFile', 'Undo2', 'Отменить сохранение') : ''}
     ${edit ? btn('save', 'Save', 'Сохранить (⌘S)', '', 'Сохранить') + btn('cancelEdit', 'X', 'Отменить редактирование') : btn('edit', 'Pencil', 'Редактировать')}
     </div>
     <div class="trail">
@@ -1068,7 +1078,11 @@ async function saveFile() {
   saving = true
   try {
     if (after !== currentFile.content) {
-      await api('save', { path: currentFile.path, before: currentFile.content, after })
+      const change = { path: currentFile.path, before: currentFile.content, after }
+      await api('save', change)
+      lastSaves.delete(change.path)
+      lastSaves.set(change.path, change)
+      if (lastSaves.size > 12) lastSaves.delete(lastSaves.keys().next().value)
       currentFile.content = after
     }
     if (editor.text() === after) {
@@ -1283,7 +1297,7 @@ async function send(confirmed = '', remember = false) {
     state.root !== root ||
     requestFiles.length !== attachments.length ||
     requestFiles.some((p, i) => p !== attachments[i] || dirtyFiles.has(p))
-  if (!connection.online && !(await check())) {
+  if (!connection.online && !(await check()) && !connection.manual) {
     if (changed()) return
     if (remote) {
       toast('Запустите модель на основном компьютере')
@@ -1300,12 +1314,7 @@ async function send(confirmed = '', remember = false) {
   idle()
   if (changed()) return
   const target = state.settings.endpoint
-  if (
-    cloud(state.settings) &&
-    confirmed !== target &&
-    state.cloudConfirmed !== target &&
-    localStorage.getItem('earai.cloud') !== target
-  ) {
+  if (cloud(state.settings) && confirmed !== target && state.cloudConfirmed !== target) {
     confirmAction(
       'Отправить в облако?',
       provider(state.settings) +
@@ -1318,10 +1327,7 @@ async function send(confirmed = '', remember = false) {
       'Отправить',
       () => {
         const remember = $('#rememberCloud')?.checked
-        if (remember) localStorage.setItem('earai.cloud', target)
-        changed()
-          ? toast('Запрос изменился. Проверьте его перед отправкой.')
-          : send(target, remember)
+        changed() ? toast('Запрос изменился. Проверьте его перед отправкой.') : send(target, remember)
       },
     )
     document
@@ -1399,6 +1405,7 @@ async function send(confirmed = '', remember = false) {
         }
         switch (e.event) {
           case 'begin':
+            if (remember && confirmed === target) state.cloudConfirmed = target
             chat.id = e.id
             chat.title = e.title
             state.chats = [
@@ -1580,6 +1587,7 @@ async function act(el) {
         'Включить автономный режим?',
         nameOf(state.root) +
           ' · ' +
+          (cloud(state.settings) ? 'Облачный агент работает без независимого рецензента. ' : '') +
           'Агент сможет изменять файлы проекта и выполнять разрешённые команды в изолированной среде без отдельных запросов. Проверки проекта сохраняются. Если вы подключите веб, автоматические действия доступны на открытой локальной странице. Только для доверенных проектов. С облачной моделью запросы, контекст и результаты инструментов отправляются провайдеру — как при обычном облачном чате. До смены проекта, модели или перезапуска.',
         'Включить',
         () => {
@@ -1767,6 +1775,20 @@ async function act(el) {
       if (switchingProject) return
       idle()
       return showFile(true)
+    case 'restoreFile': {
+      idle()
+      const change = lastSaves.get(currentFile.path)
+      if (!change || change.after !== currentFile.content) return
+      return confirmAction('Отменить сохранение?', change.path, 'Отменить сохранение', async () => {
+        if (currentFile?.path !== change.path || editor?.edit || lastSaves.get(change.path) !== change) return
+        await api('save', { path: change.path, before: change.after, after: change.before })
+        lastSaves.delete(change.path)
+        if (currentFile?.path === change.path && !editor?.edit) {
+          currentFile.content = change.before
+          showFile()
+        }
+      })
+    }
     case 'cancelEdit':
       if (saving) return
       if (editor.text() !== currentFile.content)
@@ -1831,12 +1853,9 @@ async function act(el) {
         search.focus({ preventScroll: true })
         search.oninput = () => {
           const q = search.value.trim().toLowerCase()
-          popup
-            .querySelectorAll('[data-do="chooseModel"]')
-            .forEach((b) => {
-              b.hidden =
-                !!q && !(b.dataset.value + ' ' + b.textContent).toLowerCase().includes(q)
-            })
+          popup.querySelectorAll('[data-do="chooseModel"]').forEach((b) => {
+            b.hidden = !!q && !(b.dataset.value + ' ' + b.textContent).toLowerCase().includes(q)
+          })
         }
         search.onkeydown = (e) => {
           if (e.key !== 'Enter') return
@@ -2305,6 +2324,7 @@ safe(async () => {
       },
       save: saveSettings,
     })
+  if (initial.recovery_error && !remote) toast(initial.recovery_error)
   if (initial.recovered && !remote)
     toast('Настройки восстановлены. Исходная копия сохранена в папке профиля.')
   if (remote) watchAccess(api, state.session)

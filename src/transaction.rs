@@ -140,6 +140,7 @@ pub(crate) fn write_journal(
     if let Some(sha) = changeset_sha {
         value["changeset_sha"] = json!(sha);
     }
+    bind_turn(project, chat_id, turn_idx, &mut value);
     write_atomic_json(&journal_path(project, chat_id, turn_idx), &value)
 }
 
@@ -324,6 +325,7 @@ pub(crate) async fn apply_changeset(
     chat_id: &str,
     turn_idx: usize,
     expected: &str,
+    strict: bool,
 ) -> std::result::Result<(), ApplyError> {
     let now_files = workspace::index(shadow).await?;
     let mut entries: Vec<AppliedChange> = Vec::new();
@@ -357,6 +359,19 @@ pub(crate) async fn apply_changeset(
         ));
     }
     faultpoint("before-apply");
+    if strict && !entries.is_empty() {
+        let files = workspace::index(&project.root).await?;
+        if files != workspace::index(base).await? {
+            return Err(ApplyError::Conflict(
+                "Project file list changed during Lab verification".into(),
+            ));
+        }
+        for path in files {
+            if !files_equal(&project.root.join(&path), &base.join(&path)) {
+                return Err(ApplyError::Conflict(path));
+            }
+        }
+    }
     let mut wal: Vec<AppliedChange> = Vec::new();
     let mut done: Vec<AppliedChange> = Vec::new();
     for (i, e) in entries.into_iter().enumerate() {
@@ -505,6 +520,48 @@ enum RecoveryKind {
     FilesystemRecovery,
 }
 
+fn bind_turn(project: &Project, id: &str, idx: usize, journal: &mut Value) {
+    if let Ok(chat) = project.get(id)
+        && let Some(turn) = chat.turns.get(idx)
+        && !turn.turn_id.is_empty()
+    {
+        journal["turn_id"] = json!(turn.turn_id);
+    }
+}
+
+/// Unresolved evidence is retained. Only reads and configuration may
+/// continue until the project can be recovered.
+pub(crate) fn ready(project: &Project) -> Result<()> {
+    if !project.data.try_exists()? {
+        return Ok(());
+    }
+    for entry in fs::read_dir(&project.data)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name == "worktrees" {
+            ensure!(
+                fs::read_dir(entry.path())?.next().is_none(),
+                "Unresolved task workspace. Reopen this project to retry recovery."
+            );
+        }
+        if name.starts_with("txn-") && name.ends_with(".json") {
+            let data = fs::read(entry.path())?;
+            let journal: Value = serde_json::from_slice(&data).context(
+                "Damaged transaction journal. Keep a backup and repair the journal before editing.",
+            )?;
+            ensure!(
+                journal["phase"] != "recovery_metadata_pending",
+                "Chat recovery pending. Reopen the project to retry."
+            );
+            anyhow::bail!(
+                "Project recovery required. Check file conflicts and reopen the project before editing."
+            );
+        }
+    }
+    Ok(())
+}
+
 fn pending_metadata(chat: &str, turn: usize) -> Value {
     json!({"kind":RecoveryKind::MetadataRecovery,"phase":"recovery_metadata_pending",
            "chat":chat,"turn":turn,"committed":false,"entries":[]})
@@ -576,7 +633,16 @@ pub(crate) fn recover_transactions(project: &Project) -> usize {
         match path.try_exists() {
             Ok(true) => {}
             Ok(false) => {
-                if write_atomic_json(&path, &pending_metadata(id, idx)).is_err() {
+                let mut marker = pending_metadata(id, idx);
+                // Older builds could create a shadow before persisting any turn.
+                if let Ok(chat) = project.get(id)
+                    && idx == chat.turns.len()
+                {
+                    let _ = fs::remove_dir_all(project.data.join("worktrees").join(name));
+                    continue;
+                }
+                bind_turn(project, id, idx, &mut marker);
+                if write_atomic_json(&path, &marker).is_err() {
                     continue;
                 }
             }
@@ -617,13 +683,29 @@ pub(crate) fn recover_transactions(project: &Project) -> usize {
                 journal["turn"].as_u64().unwrap_or_default() as usize,
             ),
         };
+        if journal.get("turn_id").is_some()
+            && !project.get(&chat_id).is_ok_and(|chat| {
+                chat.turns
+                    .get(turn_idx)
+                    .is_some_and(|t| !t.turn_id.is_empty() && journal["turn_id"] == t.turn_id)
+            })
+        {
+            continue;
+        }
+        if journal["committed"].as_bool().is_none() || !journal["entries"].is_array() {
+            continue;
+        }
         if let Some(k) = journal.get("kind") {
             match serde_json::from_value::<RecoveryKind>(k.clone()) {
                 Ok(RecoveryKind::MetadataRecovery) => {
                     if journal["phase"] == "recovery_metadata_pending"
                         && journal["committed"] == false
                         && journal["entries"] == json!([])
-                        && finish_recovery(project, &chat_id, turn_idx, true)
+                        && ((journal.get("turn_id").is_none()
+                            && project
+                                .get(&chat_id)
+                                .is_ok_and(|c| c.turns.len() == turn_idx))
+                            || finish_recovery(project, &chat_id, turn_idx, true))
                     {
                         let _ = fs::remove_file(&path);
                     }
@@ -821,6 +903,9 @@ pub(crate) fn recover_transactions(project: &Project) -> usize {
             if remaining.is_empty() && is_commit {
                 value = pending_metadata(&chat_id, turn_idx);
             }
+            if let Some(id) = journal.get("turn_id") {
+                value["turn_id"] = id.clone();
+            }
             if write_atomic_json(&path, &value).is_err() {
                 clean = false;
                 break;
@@ -863,6 +948,69 @@ pub(crate) fn rollback_turn(project: &Project, chat: &mut Chat, applied: &[Appli
 mod tests {
     use super::*;
     use crate::workspace::Change;
+
+    #[tokio::test]
+    async fn protected_apply_detects_unedited_file_drift() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("root");
+        fs::create_dir(&root)?;
+        fs::write(root.join("main.py"), "initial")?;
+        fs::write(root.join("dep.py"), "old")?;
+        let p = Project::new(root.canonicalize()?, tmp.path().join("profile"));
+        let (shadow, base) = create_shadow(&p, "test", 0).await?;
+        fs::write(shadow.join("main.py"), "next")?;
+        let sha = reviewed_sha(&[AppliedChange {
+            step: "1".into(),
+            path: "main.py".into(),
+            before: Some("initial".into()),
+            after: "next".into(),
+        }]);
+        for drift in ["edit", "add", "delete"] {
+            match drift {
+                "edit" => fs::write(root.join("dep.py"), "new")?,
+                "add" => {
+                    fs::write(root.join("dep.py"), "old")?;
+                    fs::write(root.join("extra.py"), "add")?;
+                }
+                _ => {
+                    fs::remove_file(root.join("extra.py"))?;
+                    fs::remove_file(root.join("dep.py"))?;
+                }
+            }
+            assert!(matches!(
+                apply_changeset(&p, &shadow, &base, "test", 0, &sha, true).await,
+                Err(ApplyError::Conflict(_))
+            ));
+            assert_eq!(fs::read_to_string(root.join("main.py"))?, "initial");
+            assert!(!journal_path(&p, "test", 0).exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mismatched_turn_cannot_inherit_pending_metadata() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let p = Project::new(tmp.path().to_owned(), tmp.path().join("profile"));
+        let id = "22222222-2222-4222-8222-222222222222";
+        fs::create_dir_all(&p.data)?;
+        seed_chat(&p, id)?;
+        let mut chat = p.get(id)?;
+        chat.turns[0].turn_id = "current".into();
+        p.save(&chat)?;
+        // Legacy orphan created before a turn existed must never attach to
+        // the next interactive request in this existing chat.
+        write_atomic_json(&journal_path(&p, id, 1), &pending_metadata(id, 1))?;
+        recover_transactions(&p);
+        ready(&p)?;
+        assert!(p.get(id)?.turns[0].outcome.is_none());
+        let mut marker = pending_metadata(id, 0);
+        marker["turn_id"] = json!("past");
+        write_atomic_json(&journal_path(&p, id, 0), &marker)?;
+        recover_transactions(&p);
+        assert!(ready(&p).is_err());
+        assert!(p.get(id)?.turns[0].outcome.is_none());
+        Ok(())
+    }
 
     #[test]
     fn journal_write_failure_is_reported() -> Result<()> {
@@ -936,6 +1084,7 @@ mod tests {
         fs::write(journal_path(&project, "chat1", 0), journal.to_string())?;
         assert_eq!(recover_transactions(&project), 0);
         assert_eq!(fs::read_to_string(root.join("a.txt"))?, "two");
+        assert!(ready(&project).is_err());
         assert!(journal_path(&project, "chat1", 0).exists());
         Ok(())
     }
@@ -1226,6 +1375,7 @@ mod tests {
         fs::write(journal_path(&project, chat_id, 0), journal2.to_string())?;
         assert_eq!(recover_transactions(&project), 0);
         assert_eq!(fs::read_to_string(root.join("a.txt"))?, "two");
+        assert!(ready(&project).is_err());
         assert!(journal_path(&project, "chat1", 0).exists());
         assert!(journal_path(&project, chat_id, 0).exists());
         let chat = project.get(chat_id)?;
@@ -1391,7 +1541,7 @@ mod tests {
         }]);
         fs::write(shadow.join("a.txt"), "different")?;
         assert!(matches!(
-            apply_changeset(&p, &shadow, &base, "test", 0, &sha).await,
+            apply_changeset(&p, &shadow, &base, "test", 0, &sha, true).await,
             Err(ApplyError::Conflict(_))
         ));
         assert_eq!(fs::read_to_string(root.join("a.txt"))?, "old");
@@ -1421,8 +1571,11 @@ mod tests {
             after: "two".into(),
         }]);
         FAIL_MARKER_SYNC.with(|flag| flag.set(true));
-        let result = apply_changeset(&p, &shadow, &base, id, 0, &sha).await;
-        assert!(matches!(result, Err(ApplyError::RecoveryRequired(_))));
+        let result = apply_changeset(&p, &shadow, &base, id, 0, &sha, true).await;
+        assert!(
+            matches!(result, Err(ApplyError::RecoveryRequired(_))),
+            "{result:?}"
+        );
         assert_eq!(fs::read_to_string(root.join("a.txt"))?, "two");
         assert!(journal_path(&p, id, 0).exists());
         let mut chat = p.get(id)?;

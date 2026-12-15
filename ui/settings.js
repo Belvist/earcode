@@ -7,10 +7,19 @@ const presets = [
   ['OpenAI', 'https://api.openai.com/v1', ''],
   ['Gemini', 'https://generativelanguage.googleapis.com/v1beta/openai', ''],
   ['OpenRouter', 'https://openrouter.ai/api/v1', ''],
-  ['localhost', '', ''],
+  ['Свой сервер', '', ''],
 ]
-export const cloud = (s) => s.endpoint?.startsWith('https://')
-export const provider = (s) => presets.find((p) => p[1] === s.endpoint)?.[0] || 'localhost'
+function canonical(value) {
+  try {
+    return new URL(value).href.replace(/\/+$/, '')
+  } catch {
+    return ''
+  }
+}
+export const cloud = (s) => presets.slice(3, 6).some(([, url]) => url === canonical(s.endpoint))
+export const supportsEffort = (s) =>
+  s.endpoint === presets[5][1] || (s.endpoint === presets[3][1] && /^(o1|o3|o4|gpt-5)/.test(s.model))
+export const provider = (s) => presets.find((p) => p[1] === s.endpoint)?.[0] || 'LAN'
 const tabs = [
   ['Cpu', 'Модели'],
   ['Monitor', 'Интерфейс'],
@@ -18,6 +27,7 @@ const tabs = [
   ['History', 'Память'],
   ['Shield', 'Безопасность'],
   ['Network', 'Интеграции'],
+  ['RefreshCw', 'Обновления'],
 ]
 const options = (rows, v) =>
   rows.map(([k, l]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${l}</option>`).join('')
@@ -44,24 +54,23 @@ export function preferences({
   dialog(
     'Настройки',
     `<div id="preferences">
-    <nav>${tabs.map(([ic, title], i) => `<button type="button" data-section="${i}">${icon(ic, 16)}${title}</button>`).join('')}</nav>
+    <nav><strong class="prefBrand">EARAI <small>${esc(state.version)}</small></strong>${tabs.map(([ic, title], i) => `<button type="button" data-section="${i}">${icon(ic, 16)}${title}</button>`).join('')}</nav>
     <div class="prefPages">
       <section>
-        <h3>Подключение</h3>
+        <div class="prefTitle"><h3>Подключение</h3><span id="endpointKind"></span></div>
         <div class="providers">${presets.map(([name], i) => `<button type="button" data-provider="${i}">${name}</button>`).join('')}</div>
-        ${state.providers?.length ? `<div class="providers" id="savedProviders"><small>Сохранённые:</small>${state.providers.map((p, i) => `<button type="button" data-saved-provider="${i}" title="${esc(p.endpoint)}">${esc(p.endpoint.replace(/^https?:\/\//, ''))} · ${esc(p.model)}</button>`).join('')}</div>` : ''}
+        ${state.providers?.length ? `<label for="savedProviders">Сохранённые подключения</label><select id="savedProviders"><option value="">Выбрать подключение</option>${state.providers.map((p, i) => `<option value="${i}">${esc(p.model)} · ${esc(p.endpoint)}</option>`).join('')}</select>` : ''}
         <label for="address">API URL</label><input id="address" spellcheck="false" value="${esc(s.endpoint)}" required>
+        <label for="keyField">API key</label>
+        <div class="line"><input id="keyField" type="password" autocomplete="new-password" spellcheck="false" maxlength="4096"><button type="button" class="secondary" id="forgetKey">Забыть</button></div>
+        ${toggle('rememberKey', false, 'Сохранить ключ на устройстве', 'macOS Keychain · Linux Secret Service')}
         <label for="modelId">Модель</label>
         <div class="line"><input id="modelId" autocomplete="off" spellcheck="false" value="${esc(s.model)}" required>
         <button type="button" data-do="test" class="secondary">Проверить</button></div>
         <div id="modelList" class="modelList" hidden></div>
         <small id="modelNote" role="status"></small>
-        <label for="keyField">API key</label>
-        <div class="line"><input id="keyField" type="password" autocomplete="new-password" spellcheck="false" maxlength="4096"><button type="button" class="secondary" id="forgetKey">Забыть</button></div>
         <p id="connectionNote"></p>
         <div class="hint" role="status" id="testResult"></div>
-        <div class="line"><button type="button" id="updateCheck" class="secondary">Проверить обновления</button><button type="button" id="updateInstall" class="secondary" hidden>Обновить и перезапустить</button></div>
-        <div class="hint" role="status" id="updateResult"></div>
       </section>
       <section hidden><h3>Интерфейс</h3>
         <label for="language">Язык · Language</label>
@@ -89,6 +98,9 @@ export function preferences({
         <pre id="sample"><b>fn</b> main() {\n    println!("EARAI");\n}</pre>
       </section>
       <section hidden><h3>Генерация</h3>
+        <div class="prefTitle"><b>Бюджет запроса</b><span id="windowStat"></span></div>
+        <div class="windowBar"><i></i></div>
+        <p>Контекст делят история, файлы и ответ. Число шагов ограничивает вызовы агента для одной задачи.</p>
         <div class="prefGrid"><div><label for="limit">Лимит ответа</label><input id="limit" type="number" min="256" max="16384" value="${s.max_tokens}" required></div>
         <div><label for="steps">Шаги агента</label><input id="steps" type="number" min="6" max="40" value="${s.step_limit || 14}" required></div>
         <div><label for="ctx">Окно контекста</label><input id="ctx" type="number" min="1024" max="2097152" value="${s.context_limit}" required><small id="ctxHint"></small></div>
@@ -105,7 +117,7 @@ export function preferences({
             [2, 'Архитектура и безопасность'],
             [3, 'Архитектура, безопасность и тесты'],
           ],
-          team,
+          s.reviewers ?? team,
         )}</select>
         <p>Рецензенты видят задачу и приложенный контекст, работают параллельно без правок и команд. Каждый делает отдельный запрос к локальной модели. Выбор сохраняется на компьютере.</p>
       </section>
@@ -129,7 +141,7 @@ export function preferences({
           s.runtime,
         )}</select>
         <h4>Проверка правок</h4><p>Перед записью агент проверяет изменения на отключение TLS, пропуск тестов, заглушки и отдельные опасные операции. Этого недостаточно для гарантии безопасности.</p>
-        <h4>Данные</h4><p>Ключ хранится в памяти приложения. История проекта на диске не зашифрована. Облачный запрос может передать сообщения, файлы и результаты действий выбранному провайдеру.</p>
+        <h4>Данные</h4><p>Без сохранения ключ действует до выхода. История проекта на диске не зашифрована. Облачный запрос может передать сообщения, файлы и результаты действий выбранному провайдеру.</p>
         <h4>Браузер</h4><p>Временный профиль Chromium. Нажмите «Агент» на панели браузера для одного запроса. Каждое действие подтверждается отдельно.</p>
       </section>
       <section hidden><h3>Подключить приложение</h3>
@@ -141,6 +153,17 @@ export function preferences({
         <button class="secondary" id="copyBridge" type="button">${icon('Copy', 15)}Скопировать ключ</button></div>
         <button class="secondary" id="bridgeSwitch" type="button"></button>
         <p>Изменения доступа применяются сразу. Доступ прекращается при смене модели, проекта или перезапуске.</p>
+      </section>
+      <section hidden>
+        <h3>Обновления и восстановление</h3>
+        <div class="prefTitle"><b>EARAI</b><span>${esc(state.version)}</span></div>
+        <p>Обновления проверяются вручную. Перед установкой сохраните файлы и черновики.</p>
+        <div class="line"><button type="button" id="updateCheck" class="secondary">Проверить обновления</button><button type="button" id="updateInstall" class="secondary" hidden>Обновить и перезапустить</button></div>
+        <div class="hint" role="status" id="updateResult"></div>
+        <h4>Предыдущие настройки</h4>
+        <p>Вернуть последнюю конфигурацию модели и интерфейса. Удалённые ключи не восстанавливаются.</p>
+        <div class="restorePreview">${state.previous_settings ? esc(state.previous_settings.model + ' · ' + state.previous_settings.endpoint) : 'Нет сохранённых изменений'}</div>
+        <button type="button" id="restoreSettings" class="secondary" ${state.previous_settings ? '' : 'disabled'}>${icon('RotateCcw', 14)}Вернуть настройки</button>
       </section>
     </div></div>${bottom('Сохранить')}`,
     async () => {
@@ -164,13 +187,16 @@ export function preferences({
         permit_commands: $('commands').checked,
         protect_tests: $('protectTests').checked,
         runtime: $('runtime').value,
-        reviewers: $('address').value.startsWith('https://') ? 0 : +$('teamSize').value,
+        reviewers: +$('teamSize').value,
       }
       if (next.max_tokens >= next.context_limit) {
         selectTab(2)
         throw Error('Лимит ответа должен быть меньше окна контекста.')
       }
-      await save(next, credentials())
+      await save(next, {
+        ...credentials(),
+        remember_key: !$('rememberKey').disabled && $('rememberKey').checked,
+      })
       setTeam(cloud(next) ? 0 : +$('teamSize').value)
       localStorage.setItem('earai.font', $('fontSize').value)
       applyFont()
@@ -181,7 +207,6 @@ export function preferences({
   )
   let forget = false,
     bridge = null,
-    attempt = 0,
     lookup = 0
   const sections = Array.from(modal.querySelectorAll('.prefPages section'))
   const nav = Array.from(modal.querySelectorAll('[data-section]'))
@@ -238,6 +263,7 @@ export function preferences({
       nav[j].setAttribute('aria-selected', String(i === j))
     })
     modal.querySelector('.prefPages').scrollTop = 0
+    nav[i].scrollIntoView({ block: 'nearest', inline: 'nearest' })
     if (i === 3) safe(memory)()
     if (i === 5) safe(() => integration('status'))()
   }
@@ -246,13 +272,24 @@ export function preferences({
   const styleSample = () => ($('sample').style.fontSize = $('fontSize').value + 'px')
   $('fontSize').onchange = styleSample
   styleSample()
+  function showBudget() {
+    const total = +$('ctx').value
+    const reply = +$('limit').value
+    $('windowStat').textContent = `${Math.max(0, total - reply).toLocaleString()} + ${reply.toLocaleString()}`
+    modal.querySelector('.windowBar i').style.width = Math.min(100, (100 * reply) / Math.max(total, 1)) + '%'
+  }
+  for (const id of ['ctx', 'limit']) $(id).addEventListener('input', showBudget)
+  showBudget()
   let modelsAttempt = 0
   function update() {
-    ++attempt
     ++modelsAttempt
-    const url = $('address').value
-    const saved = url === s.endpoint && state.has_key && !forget
-    const external = url.startsWith('https:')
+    const url = canonical($('address').value)
+    const row = state.providers?.find((p) => p.endpoint === url)
+    const saved = (row?.remember || row?.has_key || (url === s.endpoint && state.has_key)) && !forget
+    const external = cloud({ endpoint: url })
+    $('endpointKind').textContent = external ? 'Облако' : 'Локально / LAN'
+    $('rememberKey').checked = !!row?.remember && !forget
+    $('rememberKey').disabled = !saved
     $('keyField').value = ''
     $('keyField').placeholder = saved ? '••••••••' : external ? 'API key' : 'Необязательно'
     $('forgetKey').hidden = !saved
@@ -265,7 +302,7 @@ export function preferences({
     $('modelNote').textContent = ''
     $('connectionNote').textContent = external
       ? 'Проверка отправит ключ провайдеру. История и файлы отправляются только после отдельного подтверждения.'
-      : 'Ключ хранится до смены сервера или выхода из EARAI.'
+      : 'Без сохранения ключ действует до выхода.'
     modal
       .querySelectorAll('[data-provider]')
       .forEach((b, i) =>
@@ -281,25 +318,37 @@ export function preferences({
   }
   let loadTimer
   $('address').oninput = () => {
+    forget = false
+    modelDirty = false
+    ctxDirty = false
     update()
     clearTimeout(loadTimer)
-    loadTimer = setTimeout(() => safe(() => loadModels(false))(), 800)
+    if (!cloud({ endpoint: $('address').value }))
+      loadTimer = setTimeout(() => safe(() => loadModels(false))(), 800)
   }
   $('keyField').oninput = () => {
-    ++attempt
+    $('rememberKey').disabled = !$('keyField').value && $('forgetKey').hidden
+    forget = false
+    ++modelsAttempt
+    clearTimeout(loadTimer)
     $('testResult').textContent = ''
   }
   for (const b of modal.querySelectorAll('[data-provider]'))
     b.onclick = () => {
-      const [name, url, model] = presets[+b.dataset.provider]
+      clearTimeout(loadTimer)
+      forget = false
+      const [, url, model] = presets[+b.dataset.provider]
       $('address').value = url || 'http://127.0.0.1:8000/v1'
-      $('modelId').value = s.endpoint === url ? s.model : model
+      const saved = state.providers?.find((p) => p.endpoint === url)
+      ctxDirty = url === s.endpoint
+      modelDirty = !!saved
+      $('modelId').value = saved?.model || (s.endpoint === url ? s.model : model)
       update()
       if (!url) $('address').focus()
     }
   let discovered = []
-  let modelDirty = false
-  let ctxDirty = false
+  let modelDirty = true
+  let ctxDirty = true
   const fmtCtx = (n) => (n >= 1024 ? `${Math.round(n / 1024)}K` : `${n}`)
   function applyModelContext(id, source) {
     if (ctxDirty) return
@@ -307,6 +356,7 @@ export function preferences({
     const hint = $('ctxHint')
     if (info?.context && info.context >= 1024) {
       $('ctx').value = Math.min(info.context, 2097152)
+      showBudget()
       if (hint) hint.textContent = `${source}: ${fmtCtx(info.context)}`
     }
   }
@@ -332,6 +382,8 @@ export function preferences({
       b.onclick = () => {
         $('modelId').value = b.dataset.model
         box.hidden = true
+        modelDirty = true
+        ctxDirty = false
         applyModelContext(b.dataset.model, 'Авто по провайдеру')
         $('modelId').focus()
       }
@@ -356,7 +408,7 @@ export function preferences({
     if (announce) $('testResult').textContent = 'Проверяю…'
     let result
     try {
-      result = await api('status', { endpoint: ep, ...credentials() })
+      result = await api('status', { endpoint: ep, model: $('modelId').value.trim(), ...credentials() })
     } catch (e) {
       if (announce) {
         $('testResult').textContent = ''
@@ -364,12 +416,18 @@ export function preferences({
       }
       return
     }
-    if (n !== modelsAttempt || !modal.open || $('address').value !== ep) return
+    if (n !== modelsAttempt || !modal.open || $('address')?.value !== ep) return
     discovered = (result.model_info || result.models.map((id) => ({ id }))).map((m) => ({
       id: m.id,
       context: m.context || null,
     }))
     renderModels()
+    if (!announce && document.activeElement !== $('modelId')) $('modelList').hidden = true
+    if (result.manual) {
+      $('testResult').textContent =
+        'Сервер не поддерживает список моделей. Укажите модель вручную и отправьте запрос.'
+      return
+    }
     if (announce)
       $('testResult').textContent = result.online
         ? `Сервер подключён · Моделей: ${discovered.length}`
@@ -378,6 +436,7 @@ export function preferences({
     applyModelContext($('modelId').value, 'Авто по провайдеру')
     if (!ctxDirty && result.context >= 1024) {
       $('ctx').value = Math.min(result.context, 2097152)
+      showBudget()
       $('ctxHint').textContent = `Авто по серверу: ${fmtCtx(result.context)}`
     }
     if (discovered.some((m) => m.id === $('modelId').value)) {
@@ -397,46 +456,65 @@ export function preferences({
     e.stopPropagation()
     return loadModels(true)
   })
-  modal.querySelectorAll('[data-saved-provider]').forEach((b) => {
-    b.onclick = () => {
-      const p = (state.providers || [])[+b.dataset.savedProvider]
+  if ($('savedProviders'))
+    $('savedProviders').onchange = () => {
+      const p = state.providers[$('savedProviders').value]
       if (!p) return
+      clearTimeout(loadTimer)
+      forget = false
       $('address').value = p.endpoint
-      update()
       $('modelId').value = p.model
       modelDirty = true
-      safe(() => loadModels(false))()
+      ctxDirty = p.endpoint === s.endpoint
+      update()
+      if (!cloud(p)) safe(() => loadModels(false))()
     }
+  $('restoreSettings').onclick = safe(async () => {
+    if (!canReload()) throw Error('Сначала сохраните файлы и черновики.')
+    await api('restore_settings')
+    location.reload()
   })
-  if ($('address').value.trim()) safe(() => loadModels(false))()
+  let latest
   $('updateCheck').onclick = safe(async () => {
+    $('updateInstall').hidden = true
     $('updateResult').textContent = 'Проверяю обновления…'
     const r = await api('update_check')
     if (r.error) {
       $('updateResult').textContent = r.error
       return
     }
-    $('updateInstall').hidden = !r.update
+    latest = r.latest
+    $('updateInstall').hidden = !r.update || !r.installable
     $('updateResult').textContent = r.update
       ? `Доступна версия ${r.latest} (текущая ${r.current})`
       : `Установлена актуальная версия ${r.current}`
   })
   $('updateInstall').onclick = safe(async () => {
+    if (!canReload() || changed) throw Error('Сначала сохраните файлы, черновики и настройки.')
     $('updateResult').textContent = 'Скачиваю обновление и проверяю контрольную сумму…'
-    const r = await api('update_install')
+    const r = await api('update_install', { latest })
     $('updateResult').textContent = r.message || 'Обновлено'
     $('updateInstall').hidden = true
   })
   modal.addEventListener(
     'close',
     () => {
-      ++attempt
       bridge = null
+      ++modelsAttempt
+      clearTimeout(loadTimer)
       if ($('keyField')) $('keyField').value = ''
     },
     { once: true },
   )
+  let changed = false
+  $('preferences').addEventListener('input', (e) => {
+    if (e.target.id !== 'recallQuery') changed = true
+  })
+  $('preferences').addEventListener('click', (e) => {
+    if (e.target.closest('[data-provider],[data-model],#forgetKey')) changed = true
+  })
   update()
+  if (!cloud(s) && initial === 0) safe(() => loadModels(false))()
   selectTab(initial)
 }
 export function applyFont() {

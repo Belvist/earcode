@@ -62,6 +62,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 action('outline')
                 assert not page.locator('#symbols').is_visible()
                 action('outline')
+                page.locator('#symbols .symbol').get_by_text('impl Preferences', exact=True).wait_for()
                 page.locator('#symbols .symbol').get_by_text('Preferences', exact=True).click()
                 page.wait_for_selector('#pathSymbol:has-text("Preferences")', timeout=20000)
                 page.keyboard.press('Control+Shift+o')

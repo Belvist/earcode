@@ -206,6 +206,11 @@ impl Settings {
             .send()
             .await
             .context("Сервер модели недоступен")?;
+        if !self.qwen() && !self.cloud() && matches!(response.status().as_u16(), 404 | 405 | 501) {
+            // Some compatible servers implement only chat/completions.
+            // Report discovery separately, never invent an online model.
+            return Ok(Vec::new());
+        }
         ensure!(
             response.status().is_success(),
             "Сервер вернул HTTP {}",
@@ -256,6 +261,10 @@ impl Settings {
         u32::try_from(limit).ok().filter(|v| *v > 0)
     }
 
+    pub fn input_budget(&self) -> u64 {
+        (self.context_limit - self.max_tokens.min(self.context_limit / 2)) as u64
+    }
+
     pub async fn complete(
         &self,
         client: &Client,
@@ -263,13 +272,19 @@ impl Settings {
         allow_tools: bool,
         mut update: impl FnMut(&str),
     ) -> Result<(String, Usage, Option<String>)> {
+        let remaining = u64::from(self.context_limit).saturating_sub(estimate(messages));
+        ensure!(
+            remaining >= 32,
+            "Мало места в контексте. Сократите вложения или запрос."
+        );
+        let output = remaining.min(self.max_tokens as u64) as u32;
         let mut payload = json!({"model":self.model,"messages":messages,"temperature":self.temperature,
-                               "max_tokens":self.max_tokens,"stream":true});
+                               "max_tokens":output,"stream":true});
         if self.endpoint == CLOUD[0] {
-            payload = json!({"model":self.model,"messages":messages,"stream":true,"max_completion_tokens":self.max_tokens,"stream_options":{"include_usage":true}});
+            payload = json!({"model":self.model,"messages":messages,"stream":true,"max_completion_tokens":output,"stream_options":{"include_usage":true}});
         }
         if self.qwen() {
-            payload["reasoning_budget_tokens"] = json!(self.reasoning.min(self.max_tokens / 2));
+            payload["reasoning_budget_tokens"] = json!(self.reasoning.min(output / 2));
             payload["stream_options"] = json!({"include_usage":true});
         }
         if matches!(
@@ -298,9 +313,13 @@ impl Settings {
         // Native function calling everywhere except the bundled
         // text-protocol driver endpoint. A server that rejects `tools`
         // gets one retry with the compact JSON protocol, not a failure.
-        let native_tools = allow_tools && self.endpoint != LOCAL;
+        let schema = (allow_tools && self.endpoint != LOCAL).then(|| tool_schema(!self.cloud()));
+        let native_tools = schema.as_ref().is_some_and(|tools| {
+            let cost = (tools.to_string().len() as u64).div_ceil(3);
+            cost + u64::from(output) + 64 <= remaining
+        });
         if native_tools {
-            payload["tools"] = tool_schema(!self.cloud());
+            payload["tools"] = schema.unwrap();
             payload["tool_choice"] = json!("auto");
         }
         let mut payload = if self.cloud() {
@@ -314,7 +333,17 @@ impl Settings {
             .send()
             .await
             .context("Нет связи с моделью. Проверьте сервер в настройках.")?;
-        if native_tools && matches!(response.status().as_u16(), 400 | 422) {
+        if (native_tools
+            || payload.get("reasoning").is_some()
+            || payload.get("reasoning_effort").is_some()
+            || self.qwen())
+            && matches!(response.status().as_u16(), 400 | 422)
+        {
+            payload.as_object_mut().unwrap().remove("stream_options");
+            payload
+                .as_object_mut()
+                .unwrap()
+                .remove("reasoning_budget_tokens");
             payload.as_object_mut().unwrap().remove("tools");
             payload.as_object_mut().unwrap().remove("tool_choice");
             payload.as_object_mut().unwrap().remove("reasoning");

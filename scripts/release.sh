@@ -14,6 +14,8 @@ mkdir "$disk"
 ditto "$app" "$disk/EARAI.app"
 ln -s /Applications "$disk/Applications"
 cp README.md README.en.md LAB.md RELEASE.md "$disk/"
+mkdir -p "$disk/docs"
+cp docs/RC7.md "$disk/docs/"
 dmg="EARAI-$version-macOS-arm64-local.dmg"
 binary=EARAI-macOS-arm64-local.zip
 source=EARAI-source.zip
@@ -22,7 +24,7 @@ hdiutil verify -quiet "$stage/$dmg"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$stage/$binary"
 # Only reproducible sources and manuals. Never export profiles, caches, Git or recordings.
 COPYFILE_DISABLE=1 /usr/bin/zip -X -q -r "$stage/$source" Cargo.toml Cargo.lock build.rs package.json package-lock.json .gitignore \
-    README.md README.en.md RELEASE.md LAB.md EARAI-Lab.command EARAI-Preview.command THIRD_PARTY.txt RUST_NOTICES.txt src ui native scripts tests \
+    README.md README.en.md RELEASE.md LAB.md SECURITY_MATRIX.md docs EARAI-Lab.command EARAI-Preview.command THIRD_PARTY.txt RUST_NOTICES.txt src ui native scripts tests \
     promo/flight/{README,STORYLINES,SPEC,REVIEW}.md promo/flight/{index.html,capture.py,score.py,render.py,motion.js} \
     promo/flight/assets/{request,work,patch,fixed,lab,failing,passing}.png \
     -x '*.DS_Store' '*/__pycache__/*' '*.pyc' '*.log' '*/.env*'
