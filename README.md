@@ -11,6 +11,8 @@ A local-first coding workspace built in Rust. Connect a local model, review its 
 | GNU/Linux x86-64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.12/EARAI-0.3.0-rc.12-linux-x86_64.tar.gz) · Extract and run `./earai --web /path/to/project` |
 | Phones, tablets and other computers | Pair a web browser with a running host over HTTPS on a trusted network. No standalone mobile client. |
 
+**Which file?** macOS: DMG for a fresh install, ZIP when updating through the in-app updater. Linux: pick your CPU architecture. Every build with SHA-256 checksums: [all releases](https://github.com/Belvist/earcode/releases). The in-app update pill appears only when a newer release exists in your channel.
+
 **[Long tasks and updates](docs/RC12.md)** · Choose **Agent → Long task** for a one-off 80-step run. Track progress above the prompt. Use **Continue** to review the next request if a plan stalls.
 
 **Preview build.** The macOS application has an ad hoc signature. Gatekeeper may block it. You can build locally from source. Model weights and Docker are separate. Start with the built-in Playground. Choose **Lab → Try the discount example** with Docker, or select a running model in **Settings → Models**. Test on a disposable project before enabling autonomous edits. See [verification and limits](RELEASE.md).
