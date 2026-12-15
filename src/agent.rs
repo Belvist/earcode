@@ -1136,6 +1136,7 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
     let mut recent_reads = progress::Reads::default();
     let task = messages[base - 1]["content"].as_str().unwrap().to_owned();
     let mut nudges = 0;
+    let mut inspected_nudge = false;
     let mut protocol = model::TurnProtocol::default();
     let pass_budget = effective_step_budget(cfg);
     for pass in 0..pass_budget {
@@ -1270,6 +1271,19 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
             }
             if cfg.mode == "agent" && trimmed.starts_with("BLOCKED:") {
                 return Ok(TaskOutcome::Incomplete);
+            }
+            if cfg.mode == "agent"
+                && cfg.autonomous
+                && !cfg.long_task
+                && !inspected_nudge
+                && turn.steps.is_empty()
+            {
+                inspected_nudge = true;
+                messages.push(json!({"role":"assistant","content":clip(&answer, 900)}));
+                messages.push(json!({"role":"user","content":"Inspect the project with a single tool before answering, or reply again to confirm that no inspection is needed."}));
+                turn.answer.clear();
+                emit(tx, json!({"event":"retry","reason":"inspect"}));
+                continue;
             }
             let missing_work = cfg.long_task
                 && (progress::plan(&turn.steps).is_none()
@@ -1744,17 +1758,37 @@ async fn perform(
             );
             step["title"] = json!(format!("git {action}"));
             let git_root = effective_root(project).to_path_buf();
-            let argv: Vec<&str> = match action {
+            // Read-only git must never execute repo-configured helpers:
+            // fsmonitor, external diff drivers, textconv (attributes are
+            // neutralized by --no-textconv below), pagers, credential
+            // helpers. Config comes from the repository being inspected,
+            // which the agent may have cloned from anywhere.
+            let mut argv: Vec<&str> = vec![
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.pager=cat",
+                "-c",
+                "diff.external=",
+                "-c",
+                "credential.helper=",
+                "-c",
+                "protocol.allow=never",
+                "-c",
+                "log.showSignature=false",
+            ];
+            argv.extend(match action {
                 "status" => vec!["status", "--porcelain"],
-                "diff" => vec!["diff"],
+                "diff" => vec!["diff", "--no-ext-diff", "--no-textconv"],
                 "log" => vec!["log", "--oneline", "-20"],
                 _ => vec!["branch", "--list"],
-            };
+            });
             let mut cmd = tokio::process::Command::new("git");
             cmd.args(&argv)
                 .current_dir(&git_root)
                 .env_clear()
                 .env("GIT_OPTIONAL_LOCKS", "0")
+                .env("GIT_TERMINAL_PROMPT", "0")
                 .kill_on_drop(true);
             if let Some(path) = std::env::var_os("PATH") {
                 cmd.env("PATH", path);
@@ -1779,10 +1813,44 @@ async fn perform(
                 bail!("git {action} failed: {}", clip(err.trim(), 300));
             }
             let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+            if action == "diff" {
+                let mut kept = String::new();
+                let mut visible = false;
+                for line in text.lines() {
+                    if line.starts_with("diff --git ") {
+                        // Reset first: quoted headers (non-ASCII paths)
+                        // stay hidden instead of inheriting the previous
+                        // file's visibility. Unquoted headers split at
+                        // the last " b/" so paths with spaces parse.
+                        visible = false;
+                        if let Some(rest) = line.strip_prefix("diff --git a/")
+                            && let Some((path, _)) = rest.rsplit_once(" b/")
+                        {
+                            visible = crate::workspace::path_visible(path);
+                        }
+                    }
+                    if visible {
+                        kept.push_str(line);
+                        kept.push('\n');
+                    }
+                }
+                text = kept;
+            }
+            if action == "status" {
+                text = text
+                    .lines()
+                    .filter(|line| {
+                        let path = line.get(3..).unwrap_or("").trim();
+                        let path = path.rsplit(" -> ").next().unwrap_or(path);
+                        !path.starts_with('"') && crate::workspace::path_visible(path)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
             if text.trim().is_empty() {
                 text = match action {
                     "status" => "clean (no changes)",
-                    "diff" => "clean (no diff)",
+                    "diff" => "clean (no visible diff)",
                     "branch" => "(no branches)",
                     _ => "(empty)",
                 }

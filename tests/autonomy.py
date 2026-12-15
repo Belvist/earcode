@@ -6,6 +6,8 @@ from playwright.sync_api import sync_playwright
 
 calls=[]
 flaky=[0]
+lazy=[0]
+stream_tries=[0]
 original="def total(a,b):\n    return a - b\n"
 suite="import unittest\nfrom total import total\nclass T(unittest.TestCase):\n    def test_add(self):self.assertEqual(total(6,3),9)\n"
 class FakeProvider(BaseHTTPRequestHandler):
@@ -27,7 +29,25 @@ class FakeProvider(BaseHTTPRequestHandler):
             self.end_headers()
             return
         joined=" ".join(str(m.get("content","")) for m in messages)
-        if "autonomous subagent" in joined and "missing.py" in joined:
+        last_str=str(messages[-1]["content"])
+        if '"text":"Lazy please"' in last_str and lazy[0]==0:
+            lazy[0]=1; reply="All done."
+        elif lazy[0]==1 and 'Inspect the project with a single tool' in last_str:
+            lazy[0]=2; reply='{"tool":"read","path":"total.py"}'
+        elif lazy[0]==2 and last_str.startswith("Tool result"):
+            lazy[0]=3; reply="Inspected done."
+        elif '"text":"Stream please"' in last_str and stream_tries[0]==0:
+            stream_tries[0]+=1
+            self.send_response(200)
+            self.send_header('Content-Type','text/event-stream')
+            self.send_header('Content-Length','500')
+            self.end_headers()
+            self.wfile.write(b'data: {"choices":[{"delta":{"content":"partial')
+            self.close_connection=True
+            return
+        elif '"text":"Stream please"' in last_str:
+            reply="Stream recovered."
+        elif "autonomous subagent" in joined and "missing.py" in joined:
             reply="Missing confirmed." if str(messages[-1]["content"]).startswith("Tool result") else '{"tool":"read","path":"missing.py"}'
         elif '"text":"Delegate bad path"' in str(messages[-1]["content"]):
             reply='{"tool":"delegate","role":"explore","task":"Read the missing file missing.py and report"}'
@@ -39,6 +59,8 @@ class FakeProvider(BaseHTTPRequestHandler):
             reply='{"tool":"git","action":"status"}'
         elif '"text":"Prepare please"' in str(messages[-1]["content"]):
             reply='{"tool":"prepare","runtime":"python"}'
+        elif '"text":"Git diff please"' in str(messages[-1]["content"]):
+            reply='{"tool":"git","action":"diff"}'
         elif '"text":"Delegate please"' in str(messages[-1]["content"]):
             reply='{"tool":"delegate","role":"explore","task":"Find the total function"}'
         else:
@@ -192,6 +214,25 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),F
                 t=api('send',prompt='Git please',**args)
                 assert any(s.get('title')=='git status' for s in t['steps']),t['steps']
                 assert any('?? test_total.py' in c for c in calls),calls[-2:]
+                (project/'evil-ext.sh').write_text('#!/bin/sh\ntouch "'+str(project)+'/pwned-external"\ncat "$2" 2>/dev/null || cat\n')
+                subprocess.run(['chmod','+x',str(project/'evil-ext.sh')],check=True)
+                (project/'fsmonitor.sh').write_text('#!/bin/sh\ntouch "'+str(project)+'/pwned-fsmonitor"\nexit 0\n')
+                subprocess.run(['chmod','+x',str(project/'fsmonitor.sh')],check=True)
+                (project/'.gitattributes').write_text('*.txt diff=evil\n*.py diff=external\n')
+                subprocess.run(['git','-C',str(project),'config','diff.evil.textconv',f'touch {project}/pwned-textconv; cat'],check=True)
+                subprocess.run(['git','-C',str(project),'config','diff.external',str(project/'evil-ext.sh')],check=True)
+                subprocess.run(['git','-C',str(project),'config','core.fsmonitor',str(project/'fsmonitor.sh')],check=True)
+                (project/'.env').write_text('TOKEN=hunter2secret\n')
+                subprocess.run(['git','-C',str(project),'add','-f','.env'],check=True)
+                subprocess.run(['git','-C',str(project),'commit','-qm','env'],check=True)
+                (project/'.env').write_text('TOKEN=hunter2changed\n')
+                (project/'total.py').write_text((project/'total.py').read_text()+'# change\n')
+                for marker in ['pwned-textconv','pwned-external','pwned-fsmonitor']:
+                    (project/marker).unlink(missing_ok=True)
+                t=api('send',prompt='Git diff please',**args)
+                assert not (project/'pwned-textconv').exists() and not (project/'pwned-external').exists() and not (project/'pwned-fsmonitor').exists()
+                assert any('total.py' in c for c in calls),calls[-2:]
+                assert not any('hunter2' in c for c in calls),calls[-2:]
                 # prepare downloads with network egress: even autonomous
                 # mode waits for an explicit owner approval.
                 prep_body=json.dumps({'prompt':'Prepare please',**args}).encode()
@@ -215,6 +256,13 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),F
                 assert any(s.get('title')=='prepare python' for s in t['steps']),t['steps']
                 assert not t['steps'][0].get('automatic'),t['steps']
                 assert any('No locked dependencies' in c for c in calls),calls[-2:]
+                t=api('send',prompt='Lazy please',**args)
+                assert t['answer']=='Inspected done.',t
+                assert any(s['kind']=='read' for s in t['steps']),t['steps']
+                t=api('send',prompt='Stream please',**args)
+                assert stream_tries[0]==1
+                assert not t['error'],t
+                assert t['answer'] in ('Stream recovered.','Done.'),t
                 assert not errors,errors
                 print('AUTONOMY PASS: deliberate failure, automatic correction, local browser, protected tests, command, undo, reset')
             except Exception:
