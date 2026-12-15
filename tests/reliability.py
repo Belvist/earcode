@@ -111,7 +111,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             assert not page.is_visible("#modal") and page.input_value("#prompt") == "Keep my unsent draft"
             page.click("#mode")
             page.click("[data-do=longTask]:visible")
-            assert "80" in page.inner_text("#taskStatus")
+            assert "1000" in page.inner_text("#taskStatus")
             page.press("#prompt", "Enter")
             page.wait_for_selector("[data-do=resume]")
             assert not page.is_visible("#taskStatus") and len(requests) == 4

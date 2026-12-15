@@ -817,7 +817,6 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                     "Long tasks require the owner in agent mode"
                 );
                 cfg.long_task = true;
-                cfg.step_limit = cfg.step_limit.max(80);
             }
             if v["autonomous"] == true {
                 ensure!(

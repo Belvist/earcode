@@ -45,7 +45,7 @@ macOS app (`native/`, `scripts/package.sh`); Linux via `--web` binary.
   can send the executor back for one fix round. Lessons (failed step
   later fixed for the same kind+title) are kept in turn digests and
   boosted in recall ranking.
-- Long tasks: owner-only `long_task` on one Agent send raises the main pass budget to at least 80. Normal limits are 6–120. See `docs/RC12.md` and `tests/long_tasks.py`.
+- Long tasks: agent mode has no user-facing step cap (1000-pass safety ceiling; repeat/plan-stall guards still stop runaway loops). Persisted `step_limit` is compat-only (plan/chat). Owner-only `long_task` retained for compatibility. See `docs/RC12.md` and `tests/long_tasks.py`.
 - Model discovery: /models keeps per-model context where reported
   (plus a conservative known-family table); Settings has a searchable
   model dropdown and auto-fills context unless edited manually.
@@ -68,7 +68,7 @@ easier over time; still verify every change with the gates above.
 
 ## State
 
-- 0.3.0-rc.12 (Cargo.toml; docs aligned). Ad-hoc signing
+- 0.3.0-rc.13 (Cargo.toml; docs aligned). Ad-hoc signing
   only — no Developer ID/notarization unless `scripts/notarize.sh`.
 - Uncommitted WIP at audit time (browser DPR frames/zoom, scroll and
   clarity tests) was completed and verified together with the audit

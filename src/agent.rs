@@ -991,6 +991,20 @@ enum TaskOutcome {
     Declined,
 }
 
+/// Agent mode intentionally has no user-facing step cap: the model
+/// keeps working until the task is finished. The ceiling is only an
+/// anti-runaway safety bound (with the repeat/stall guards in the
+/// loop), never a task limit a user has to tune.
+const AGENT_PASS_CEILING: u32 = 1000;
+
+fn effective_step_budget(cfg: &Settings) -> u32 {
+    if cfg.mode == "agent" {
+        AGENT_PASS_CEILING
+    } else {
+        cfg.step_limit.max(32)
+    }
+}
+
 async fn generate(
     app: &App,
     project: &Project,
@@ -1111,6 +1125,8 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
     specialists(app, cfg, chat, &mut messages, tx).await?;
 
     let mut repeats = 0;
+    let mut recent_actions: Vec<String> = Vec::new();
+    let mut error_streak = 0u32;
     let mut previous = String::new();
     let mut repairs = 0;
     let turn_idx = chat.turns.len() - 1;
@@ -1121,8 +1137,9 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
     let task = messages[base - 1]["content"].as_str().unwrap().to_owned();
     let mut nudges = 0;
     let mut protocol = model::TurnProtocol::default();
-    for pass in 0..cfg.step_limit {
-        let final_pass = pass + 1 == cfg.step_limit;
+    let pass_budget = effective_step_budget(cfg);
+    for pass in 0..pass_budget {
+        let final_pass = pass + 1 == pass_budget;
         if final_pass {
             messages[0]["content"] = json!(format!(
                 "{}\nFinal response only. Summarize observed results and remaining work. No further tools.",
@@ -1153,7 +1170,7 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
         );
         emit(
             tx,
-            json!({"event":"thinking","pass":pass+1,"limit":cfg.step_limit}),
+            json!({"event":"thinking","pass":pass+1,"limit":pass_budget}),
         );
         let turn = chat.turns.last_mut().unwrap();
         emit(
@@ -1186,7 +1203,7 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
                 };
                 turn.account(limit.0);
                 turn.answer.clear();
-                if repairs >= 2 || pass + 2 >= cfg.step_limit {
+                if repairs >= 2 || pass + 2 >= pass_budget {
                     return Err(error);
                 }
                 repairs += 1;
@@ -1222,7 +1239,7 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
             if repairs < 2
                 && !cfg.cloud()
                 && cfg.mode != "chat"
-                && pass + 2 < cfg.step_limit
+                && pass + 2 < pass_budget
                 && contains_tool_json(&answer)
             {
                 repairs += 1;
@@ -1265,7 +1282,7 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
                     }));
             if cfg.mode == "agent" && (progress::pending(&turn.steps) || missing_work) {
                 let blocked = turn.steps.last().is_some_and(|s| s["state"] == "error");
-                if blocked || nudges >= 2 || pass + 2 >= cfg.step_limit {
+                if blocked || nudges >= 2 || pass + 2 >= pass_budget {
                     if !blocked {
                         turn.answer.clear();
                     }
@@ -1291,7 +1308,7 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
                         last_verdict = Some(Verdict::Approved);
                     }
                     Verdict::Rejected(issues) => {
-                        if pass + 2 >= cfg.step_limit {
+                        if pass + 2 >= pass_budget {
                             return Ok(TaskOutcome::VerificationRejected);
                         }
                         last_verdict = Some(Verdict::Rejected(issues.clone()));
@@ -1335,6 +1352,17 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
         let call = crate::protocol::ToolCall::from_model(action, cfg);
         let action = &call.args;
         let kind = action["tool"].as_str().unwrap();
+        let signature = format!("{kind}:{action}");
+        let seen = recent_actions.iter().filter(|s| *s == &signature).count();
+        recent_actions.push(signature);
+        if recent_actions.len() > 8 {
+            recent_actions.remove(0);
+        }
+        if seen >= 3 {
+            chat.turns.last_mut().unwrap().error =
+                "Модель повторяет одни и те же действия без прогресса. Остановлено защитой от зацикливания; продолжите сообщением в чате.".into();
+            return Ok(TaskOutcome::Incomplete);
+        }
         let title = action["path"]
             .as_str()
             .or(action["query"].as_str())
@@ -1420,6 +1448,16 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
         turn.steps.push(step.clone());
         emit(tx, json!({"event":"step","step":step}));
         project.save(chat)?;
+        if step["state"] == "error" {
+            error_streak += 1;
+        } else {
+            error_streak = 0;
+        }
+        if error_streak >= 4 {
+            chat.turns.last_mut().unwrap().error =
+                "Четыре действия подряд завершились ошибкой без прогресса. Остановлено защитой от зацикливания; продолжите сообщением в чате.".into();
+            return Ok(TaskOutcome::Incomplete);
+        }
         if declined {
             chat.turns.last_mut().unwrap().answer =
                 "Действие отклонено. Выполнение остановлено.".into();
@@ -1464,8 +1502,8 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
         }
     }
     bail!(
-        "Достигнут лимит в {} шагов. Можно продолжить сообщением в этом чате.",
-        cfg.step_limit
+        "Достигнут защитный предел в {} шагов. Можно продолжить сообщением в этом чате.",
+        pass_budget
     )
 }
 async fn subagent_run(
@@ -1951,6 +1989,21 @@ async fn perform(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn agent_budget_ignores_user_step_limit() {
+        let agent = Settings {
+            mode: "agent".into(),
+            step_limit: 6,
+            ..Default::default()
+        };
+        assert_eq!(effective_step_budget(&agent), AGENT_PASS_CEILING);
+        let plan = Settings {
+            mode: "plan".into(),
+            step_limit: 6,
+            ..Default::default()
+        };
+        assert_eq!(effective_step_budget(&plan), 32);
+    }
     #[test]
     fn compact_attachment_keeps_request_and_utf8_edges() -> Result<()> {
         let tmp = tempfile::tempdir()?;

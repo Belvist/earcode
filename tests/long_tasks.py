@@ -90,17 +90,21 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
         assert len(calls) == 2 and chat["turns"][-1]["outcome"] == "incomplete"
         api("settings", settings={**cfg, "step_limit": 6})
         calls.clear()
-        replies.extend([plan] + [{**read, "path": f"n{i}.txt"} for i in range(4)] + [edit])
+        # Agent mode ignores the stored step limit: past the old cap of
+        # 6 the run continues and finishes once the plan completes.
+        replies.extend([plan] + [{**read, "path": f"n{i}.txt"} for i in range(4)] + [edit, {**plan, "done": 2}, "Done."])
         chat, _ = api("send", **task)
-        assert len(calls) == 6 and "tools" not in calls[-1]
-        assert chat["turns"][-1]["outcome"] == "incomplete" and target.read_text() == "pending\n"
+        assert len(calls) == 8 and "tools" not in calls[-1]
+        assert chat["turns"][-1]["outcome"] == "completed" and target.read_text() == "found\n"
+        api("undo", id=chat["id"], step=next(s["id"] for s in chat["turns"][-1]["steps"] if s["kind"] == "edit"))
+        assert target.read_text() == "pending\n"
         calls.clear()
         replies.extend(["Done.", plan] + [{**read, "line": i//18+1, "count": 2, "path": f"n{i%18}.txt"} for i in range(76)] +
                        [{**plan, "done": 2}, "Done."])
         chat, events = api("send", **task, long_task=True)
         assert chat["turns"][-1]["outcome"] == "completed" and not replies
         assert len(calls) == 80 and "tools" not in calls[-1]
-        assert all(e["limit"] == 80 for e in events if e["event"] == "thinking")
+        assert all(e["limit"] == 1000 for e in events if e["event"] == "thinking")
         assert api("init")["settings"]["step_limit"] == 6
         calls.clear()
         replies.extend([{"tool": "delegate", "role": "explore", "task": "Inspect n0.txt"},

@@ -1313,7 +1313,7 @@ function taskStatus(turn, pass, limit) {
   if (row.hidden) return
   const plan = turn?.steps.findLast((s) => s.items && s.kind === 'plan')
   const title = plan?.items[plan.done] || (active ? 'Выполняю задачу' : 'Длинная задача')
-  const budget = limit || Math.max(80, state.settings.step_limit || 32)
+  const budget = limit || 1000
   const counter = active ? `Шаг ${pass} / ${budget}` : `Лимит ${budget} шагов · один запрос`
   row.innerHTML = `${icon('ListChecks',15)}<span class="truncate" title="${esc(title)}">${esc(title)}</span><small>${counter}</small>${active ? '' : btn('longTask','X','Обычный режим')}`
 }
@@ -1382,7 +1382,7 @@ async function send(confirmed = '', remember = false) {
         state.settings.model +
         '\n' +
         'Провайдер получит текущий запрос, контекст чата, вложения и результаты инструментов. Возможна плата за использование.' +
-        (extended ? `\n\nДлинная задача · ${Math.max(80, state.settings.step_limit || 32)} шагов. Вызовы помощников и повторы оплачиваются по тарифу провайдера.` : ''),
+        (extended ? `\n\nДлинная задача · без лимита шагов. Вызовы помощников и повторы оплачиваются по тарифу провайдера.` : ''),
       'Отправить',
       () => {
         const remember = $('#rememberCloud')?.checked
@@ -1890,7 +1890,7 @@ async function act(el) {
           .filter(([k]) => !remote || state.edit || k !== 'agent')
           .map(([k, [ic, l, d]]) => item('chooseMode', l, ic, k, d, k === state.settings.mode))
           .join('') +
-          (!remote && state.settings.mode === 'agent' ? '<hr>' + item('longTask','Длинная задача','ListChecks','',`Лимит ${Math.max(80,state.settings.step_limit || 32)} шагов · один запрос`,longTask) : '') +
+          (!remote && state.settings.mode === 'agent' ? '<hr>' + item('longTask','Длинная задача','ListChecks','',`Без лимита шагов · один запрос`,longTask) : '') +
           ($('#autonomy').hidden
             ? ''
             : '<hr>' + item('autonomy', $('#autonomy').title, 'Zap', '', '', autonomous)),
