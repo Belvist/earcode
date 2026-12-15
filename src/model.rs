@@ -327,43 +327,67 @@ impl Settings {
         } else {
             payload
         };
-        let mut response = self
-            .authorize(client.post(format!("{}/chat/completions", self.endpoint)))?
-            .json(&payload)
-            .send()
-            .await
-            .context("Нет связи с моделью. Проверьте сервер в настройках.")?;
-        if (native_tools
-            || payload.get("reasoning").is_some()
-            || payload.get("reasoning_effort").is_some()
-            || self.qwen())
-            && matches!(response.status().as_u16(), 400 | 422)
-        {
-            payload.as_object_mut().unwrap().remove("stream_options");
-            payload
-                .as_object_mut()
-                .unwrap()
-                .remove("reasoning_budget_tokens");
-            payload.as_object_mut().unwrap().remove("tools");
-            payload.as_object_mut().unwrap().remove("tool_choice");
-            payload.as_object_mut().unwrap().remove("reasoning");
-            payload.as_object_mut().unwrap().remove("reasoning_effort");
-            let payload = if self.cloud() {
-                cloud_body(&payload)?
-            } else {
-                payload
-            };
-            response = self
+        // Transient provider failures (429/5xx, dropped connections)
+        // retry with backoff so a long agent run survives a blip
+        // instead of dying mid-task. The 400/422 strip-retry for
+        // unsupported payload fields stays a separate one-shot path.
+        let mut stripped = false;
+        let mut attempt = 0u32;
+        let mut response = loop {
+            let sent = self
                 .authorize(client.post(format!("{}/chat/completions", self.endpoint)))?
                 .json(&payload)
                 .send()
-                .await
-                .context("Нет связи с моделью. Проверьте сервер в настройках.")?;
-        }
-        if !response.status().is_success() {
-            let status = response.status();
-            bail!("HTTP {status}");
-        }
+                .await;
+            let response = match sent {
+                Ok(r) => r,
+                Err(e) => {
+                    if attempt < 2 && (e.is_connect() || e.is_timeout()) {
+                        attempt += 1;
+                        tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
+                        continue;
+                    }
+                    return Err(e).context("Нет связи с моделью. Проверьте сервер в настройках.");
+                }
+            };
+            if response.status().is_success() {
+                break response;
+            }
+            let stripable = !stripped
+                && matches!(response.status().as_u16(), 400 | 422)
+                && (native_tools
+                    || payload.get("reasoning").is_some()
+                    || payload.get("reasoning_effort").is_some()
+                    || self.qwen());
+            if stripable {
+                stripped = true;
+                payload.as_object_mut().unwrap().remove("stream_options");
+                payload
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("reasoning_budget_tokens");
+                payload.as_object_mut().unwrap().remove("tools");
+                payload.as_object_mut().unwrap().remove("tool_choice");
+                payload.as_object_mut().unwrap().remove("reasoning");
+                payload.as_object_mut().unwrap().remove("reasoning_effort");
+                payload = if self.cloud() {
+                    cloud_body(&payload)?
+                } else {
+                    payload
+                };
+                continue;
+            }
+            if matches!(
+                response.status().as_u16(),
+                408 | 429 | 500 | 502 | 503 | 504
+            ) && attempt < 2
+            {
+                attempt += 1;
+                tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
+                continue;
+            }
+            bail!("HTTP {}", response.status());
+        };
         let mut stream = Decoder {
             tools_enabled: allow_tools,
             ..Default::default()

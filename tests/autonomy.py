@@ -5,6 +5,7 @@ import json,os,subprocess,tempfile,threading
 from playwright.sync_api import sync_playwright
 
 calls=[]
+flaky=[0]
 original="def total(a,b):\n    return a - b\n"
 suite="import unittest\nfrom total import total\nclass T(unittest.TestCase):\n    def test_add(self):self.assertEqual(total(6,3),9)\n"
 class FakeProvider(BaseHTTPRequestHandler):
@@ -20,8 +21,17 @@ class FakeProvider(BaseHTTPRequestHandler):
         messages=json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"]
         calls.append(messages[-1]["content"])
         step=len(calls)
+        if "Flaky please" in str(messages[-1]["content"]) and flaky[0] < 2:
+            flaky[0] += 1
+            self.send_response(503)
+            self.end_headers()
+            return
         joined=" ".join(str(m.get("content","")) for m in messages)
-        if "autonomous subagent" in joined:
+        if "autonomous subagent" in joined and "missing.py" in joined:
+            reply="Missing confirmed." if str(messages[-1]["content"]).startswith("Tool result") else '{"tool":"read","path":"missing.py"}'
+        elif "Delegate bad path" in str(messages[-1]["content"]):
+            reply='{"tool":"delegate","role":"explore","task":"Read the missing file missing.py and report"}'
+        elif "autonomous subagent" in joined:
             reply="Subagent report: total.py defines total(a, b)." if str(messages[-1]["content"]).startswith("Tool result") else '{"tool":"read","path":"total.py"}'
         elif "Delegate please" in str(messages[-1]["content"]):
             reply='{"tool":"delegate","role":"explore","task":"Find the total function"}'
@@ -158,6 +168,13 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),F
                 assert all(s['state']!='error' for s in t['steps']),t['steps']
                 assert any('def total' in c for c in calls),calls[-3:]
                 assert any('Subagent report' in c for c in calls),calls[-3:]
+                t=api('send',prompt='Delegate bad path',**args)
+                assert any(s.get('title')=='subagent: explore' for s in t['steps']),t['steps']
+                assert all(s['state']!='error' for s in t['steps']),t['steps']
+                assert any('Missing confirmed' in c for c in calls),calls[-3:]
+                t=api('send',prompt='Flaky please',**args)
+                assert not t['error'],t
+                assert flaky[0]==2
                 assert not errors,errors
                 print('AUTONOMY PASS: deliberate failure, automatic correction, local browser, protected tests, command, undo, reset')
             except Exception:

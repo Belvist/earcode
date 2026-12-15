@@ -3,6 +3,8 @@ import { doctor, introduction } from './start.js'
 import { openLab, guide } from './lab.js'
 import { preferences, cloud, provider, applyFont, supportsEffort } from './settings.js'
 let autonomous = false
+let updateProbedAt = 0
+let updateTag = ''
 let team = 0
 applyFont()
 import { studio } from './studio.js'
@@ -287,6 +289,23 @@ function renderControls() {
   if (remote) $('#model').disabled = $('#project').disabled = true
 }
 let statusSequence = 0
+async function probeUpdate() {
+  try {
+    const r = await api('update_check')
+    const pill = $('#updatePill')
+    if (r?.update && r.latest) {
+      updateTag = r.latest
+      if (pill) {
+        pill.hidden = false
+        const span = pill.querySelector('span')
+        if (span) span.textContent = 'Обновление ' + r.latest
+      }
+    } else if (pill) {
+      pill.hidden = true
+      updateTag = ''
+    }
+  } catch {}
+}
 async function check() {
   const seq = ++statusSequence
   const endpoint = state.settings.endpoint
@@ -294,6 +313,10 @@ async function check() {
   if (seq === statusSequence && endpoint === state.settings.endpoint) {
     connection = result
     renderControls()
+  }
+  if (!remote && Date.now() - updateProbedAt > 30 * 60 * 1000) {
+    updateProbedAt = Date.now()
+    probeUpdate()
   }
   return result.online
 }
@@ -1895,6 +1918,20 @@ async function act(el) {
           (isQwen() && connection.online ? item('down', 'Остановить Qwen4', 'Square') : ''),
         'status',
       )
+    case 'installUpdate': {
+      if (!updateTag) return
+      return confirmAction(
+        'Установить обновление?',
+        `Доступна версия ${updateTag}. Файлы и черновики сохраняются; приложение перезапустится при следующем запуске.`,
+        'Установить',
+        async () => {
+          const r = await api('update_install', { latest: updateTag })
+          const pill = $('#updatePill')
+          if (pill) pill.hidden = true
+          toast(r.message || 'Обновлено')
+        },
+      )
+    }
     case 'check':
       toast((await check()) ? 'Сервер доступен' : 'Сервер не отвечает')
       return

@@ -1,4 +1,7 @@
-//! Owner-initiated update check/install against GitHub Releases.
+//! Owner update check/install against GitHub Releases. The UI probes
+//! for a newer release at startup and at most every 30 minutes
+//! (owner device only) to surface the update pill; installs are
+//! always explicit.
 //! Runs only on an explicit click: no background network activity.
 //! Downloads are verified against the release SHA256SUMS before
 //! anything is replaced, and the previous installation is kept
@@ -290,6 +293,31 @@ fn apply(file: &Path, tag: &str) -> Result<String> {
     if let Err(e) = fs::rename(&new_app, &bundle) {
         let _ = fs::rename(&backup, &bundle);
         return Err(e).context("Установка обновления не удалась, старая версия возвращена");
+    }
+    // Keep only the newest backup for manual rollback; prune older ones.
+    if let Ok(entries) = fs::read_dir(bundle.parent().unwrap_or(&bundle)) {
+        let prefix = format!(
+            "{}.old-",
+            bundle.file_name().unwrap_or_default().to_string_lossy()
+        );
+        let mut olds: Vec<_> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name().is_some_and(|n| {
+                    let n = n.to_string_lossy();
+                    n.starts_with(&prefix) && n.ends_with(".app")
+                })
+            })
+            .collect();
+        olds.sort_by_key(|p| {
+            std::fs::metadata(p)
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+        });
+        for old in olds.iter().filter(|p| *p != &backup) {
+            let _ = fs::remove_dir_all(old);
+        }
     }
     // The old process owns the exclusive profile lock until it exits.
     // Pass paths as argv, never interpolate them into shell source.

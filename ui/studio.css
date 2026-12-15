@@ -1760,3 +1760,68 @@ header #find {
 #pageZoom[aria-expanded='true'] {
   background: var(--hover);
 }
+
+/* Subtle pulsing dot field behind the whole top bar (decorative). */
+#shell > header::before,
+#shell > header::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: radial-gradient(circle, var(--muted) 1px, transparent 1.3px);
+  background-size: 22px 22px;
+}
+#shell > header::before {
+  opacity: 0.16;
+  background-position: 11px 11px;
+}
+#shell > header::after {
+  opacity: 0.1;
+  background-position: 0 0;
+  animation: earai-dot-pulse 4.5s ease-in-out infinite alternate;
+}
+@keyframes earai-dot-pulse {
+  from {
+    opacity: 0.03;
+  }
+  to {
+    opacity: 0.3;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #shell > header::after,
+  #updatePill {
+    animation: none;
+  }
+}
+#shell > header > *:not(#surfaceMode) {
+  position: relative;
+  z-index: 1;
+}
+#surfaceMode {
+  z-index: 1;
+}
+#updatePill {
+  background: var(--dark);
+  color: var(--onDark);
+  border-radius: 999px;
+  padding: 3px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  height: 26px;
+  animation: earai-pill-pulse 2.2s ease-in-out infinite alternate;
+}
+@keyframes earai-pill-pulse {
+  from {
+    opacity: 0.82;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (max-width: 960px) {
+  #surfaceMode {
+    position: relative;
+    z-index: 1;
+  }
+}
