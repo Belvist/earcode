@@ -65,6 +65,11 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),P
             if expected:
                 assert turn['outcome']==expected,(scenario,turn['outcome'])
             else: assert turn['steps'][0]['state']=='error'
+            if expected and scenario!='approve':
+                edits=[s for s in turn['steps'] if s['kind']=='edit']
+                assert edits and all(s['state']=='undone' for s in edits),scenario
+                stored=[json.loads(f.read_text()) for f in (home/'chats').rglob('*.json')]
+                assert not any(s['id'] in c['undo'] for s in edits for c in stored)
             if scenario=='approve':
                 assert file.read_text()==old.replace('a-b','a+b')
                 edit=next(s for s in turn['steps'] if s['kind']=='edit')

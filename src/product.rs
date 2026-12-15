@@ -25,55 +25,47 @@ pub fn load(home: &Path) -> Result<(Preferences, bool)> {
         .read_to_end(&mut raw)
         .context("Cannot read EARAI preferences")?;
     if raw.len() <= 1_048_576
-        && let Ok(mut prefs) = serde_json::from_slice::<Preferences>(&raw)
+        && let Ok(mut value) = serde_json::from_slice::<Value>(&raw)
+        && value.is_object()
+        && value["settings"].is_object()
     {
-        let mut seen = std::collections::HashSet::new();
-        prefs.providers.retain(|p| seen.insert(p.endpoint.clone()));
-        prefs.providers.truncate(12);
-        if prefs.settings.check().is_ok() {
-            return Ok((prefs, false));
-        }
-        // Salvage: one invalid field (a retired endpoint, a new enum
-        // value from a newer build) must not wipe the whole profile.
-        // Keep everything else; reset only what fails validation.
-        let mut salvaged = prefs.clone();
-        salvaged.settings.effort.clear();
-        if salvaged.settings.check().is_ok() {
+        let mut changed = false;
+        // Validate fields independently so a new enum or malformed number
+        // cannot erase the rest of the provider profile or project policy.
+        let mut settings = json!(crate::model::Settings::default());
+        for (name, v) in &value["settings"].as_object().unwrap().clone() {
+            if settings.get(name).is_none() {
+                continue;
+            }
+            let mut candidate = settings.clone();
+            candidate[name] = v.clone();
+            if serde_json::from_value::<crate::model::Settings>(candidate.clone())
+                .is_ok_and(|mut s| s.check().is_ok())
             {
-                let backup = home.join(format!("preferences.salvage-{}.json", Uuid::new_v4()));
-                if fs::copy(&path, &backup).is_ok()
-                    && let Ok(entries) = fs::read_dir(home)
-                {
-                    for entry in entries.flatten() {
-                        if entry.path() != backup {
-                            let name = entry.file_name().to_string_lossy().into_owned();
-                            if name.starts_with("preferences.salvage-") {
-                                let _ = fs::remove_file(entry.path());
-                            }
-                        }
-                    }
+                settings = candidate;
+            } else {
+                changed = true;
+                if name == "endpoint" {
+                    value["cloud_confirmed"] = Value::Null;
                 }
             }
-            return Ok((salvaged, true));
         }
-        salvaged.settings.endpoint = crate::model::LOCAL.into();
-        if salvaged.settings.check().is_ok() {
-            {
-                let backup = home.join(format!("preferences.salvage-{}.json", Uuid::new_v4()));
-                if fs::copy(&path, &backup).is_ok()
-                    && let Ok(entries) = fs::read_dir(home)
-                {
-                    for entry in entries.flatten() {
-                        if entry.path() != backup {
-                            let name = entry.file_name().to_string_lossy().into_owned();
-                            if name.starts_with("preferences.salvage-") {
-                                let _ = fs::remove_file(entry.path());
-                            }
-                        }
-                    }
-                }
+        value["settings"] = settings;
+        if let Some(rows) = value.get_mut("providers").and_then(Value::as_array_mut) {
+            rows.retain(|r| {
+                let ok = serde_json::from_value::<crate::SavedProvider>(r.clone()).is_ok();
+                changed |= !ok;
+                ok
+            });
+        }
+        if let Ok(mut prefs) = serde_json::from_value::<Preferences>(value) {
+            let mut seen = std::collections::HashSet::new();
+            prefs.providers.retain(|p| seen.insert(p.endpoint.clone()));
+            prefs.settings.check()?;
+            if changed {
+                workspace::atomic_write(&home.join("preferences.salvage.json"), &raw)?;
             }
-            return Ok((salvaged, true));
+            return Ok((prefs, changed));
         }
     }
     let backup = home.join(format!("preferences.recovery-{}.json", Uuid::new_v4()));
@@ -99,6 +91,13 @@ pub fn load(home: &Path) -> Result<(Preferences, bool)> {
                 }
             }
         }
+    }
+    let backup = home.join("preferences.last-good.json");
+    if let Ok(file) = fs::File::open(backup)
+        && let Ok(mut prefs) = serde_json::from_reader::<_, Preferences>(file.take(1_048_577))
+        && prefs.settings.check().is_ok()
+    {
+        return Ok((prefs, true));
     }
     Ok((Preferences::default(), true))
 }
@@ -148,6 +147,33 @@ pub async fn diagnose(app: &App) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_profile_preserves_model_policy_and_path() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let path = d.path().join("preferences.json");
+        let legacy = json!({"settings":{"endpoint":"https://192.168.1.5:1234/v1","model":"demo","effort":"retired","step_limit":"many","language":"en"},"recent":["/data"],"lab_required":["/data"]});
+        fs::write(&path, legacy.to_string())?;
+        let (prefs, repaired) = load(d.path())?;
+        assert!(repaired);
+        assert_eq!(prefs.settings.model, "demo");
+        assert_eq!(prefs.settings.language, "en");
+        assert_eq!(prefs.settings.endpoint, "https://192.168.1.5:1234/v1");
+        assert!(!prefs.settings.cloud());
+        assert_eq!(prefs.settings.effort, "off");
+        assert_eq!(prefs.lab_required, prefs.recent);
+        assert_eq!(prefs.recent.len(), 1);
+        fs::write(
+            d.path().join("preferences.last-good.json"),
+            serde_json::to_vec(&prefs)?,
+        )?;
+        fs::write(path, "{")?;
+        let (reloaded, recovered) = load(d.path())?;
+        assert!(recovered);
+        assert_eq!(reloaded.settings.model, "demo");
+        assert_eq!(reloaded.lab_required, prefs.lab_required);
+        Ok(())
+    }
+
     #[test]
     fn no_overwrite() -> Result<()> {
         let d = tempfile::tempdir()?;

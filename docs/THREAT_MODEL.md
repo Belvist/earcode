@@ -11,7 +11,7 @@ less.
 | Asset | Where it lives |
 |---|---|
 | User code and data in the opened project | Host filesystem, project root chosen by the owner |
-| Secrets in files and environment | Denylisted file names in the project (`src/workspace.rs` `allowed()`); provider key held in memory only (`Settings.key`, `#[serde(skip)]`, `src/model.rs`); `EARAI_API_KEY` env var, read only for the local endpoint (`Settings::authorize`) |
+| Secrets in files and environment | Denylisted file names in the project (`src/workspace.rs` `allowed()`); provider key in memory by default, opt-in macOS Keychain or Linux Secret Service scoped to profile and endpoint (`Settings.key`, `#[serde(skip)]`, `src/model.rs`); `EARAI_API_KEY` env var, read only for the local endpoint (`Settings::authorize`) |
 | EARAI profile and chats | Profile dir (best-effort `0700` on unix, `src/main.rs`), `.session.lock` single-instance lock, `preferences.json` (recovery backups may contain personal paths — `src/product.rs` `load()`), chat JSON under the profile `chats/` store (`src/agent.rs` `Project`) |
 | Private (temporary) chats | Memory only: `PrivateChats` is an in-memory map (`src/agent.rs`); never written to disk |
 | Host machine | Agent writes, Lab Docker containers, embedded browser, local model server |
@@ -36,9 +36,8 @@ less.
   only, no localhost — `src/browser.cjs` `valid()`). Cloud models
   are disabled for paired devices.
 - **Local model server.** Semi-trusted by owner choice.
-  `Settings::check` (`src/model.rs`) allows loopback HTTP on
-  `127.0.0.1`/`localhost`/`[::1]` with no credential in the URL;
-  whatever messages are sent are visible to it, file contents
+  `Settings::check` (`src/model.rs`) allows HTTP(S) on loopback and supported private LAN hosts without credentials in the URL. Use HTTPS on a trusted LAN. Plain HTTP has no transport confidentiality.
+  Whatever messages are sent are visible to it, file contents
   included.
 - **Cloud providers.** Untrusted egress. Exactly three HTTPS hosts
   (`CLOUD` in `src/model.rs`); the shared HTTP client has proxy and

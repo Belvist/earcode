@@ -8,12 +8,12 @@ macOS app (`native/`, `scripts/package.sh`); Linux via `--web` binary.
 
 ## Commands
 
-- Rust tests: `cargo test --locked` (78 tests). Clippy gate:
+- Rust tests: `cargo test --locked` (85 tests). Clippy gate:
   `cargo clippy --locked --all-targets -- -D warnings`. `cargo fmt --check`.
 - Release binary: `cargo build --release --locked -j 3`.
 - Python suites (need a built binary, `EARAI_EXE` env, default
   `target/release/earai`): access, devices, autonomy, commits, lab,
-  preview, ui, layout, beta, browser, performance, scroll, clarity, security and fault_injection. Also run `node tests/network.cjs`.
+  preview, ui, layout, beta, browser, performance, scroll, clarity, security, fault_injection and reliability. Also run `node tests/network.cjs`.
   Full gate: `scripts/verify.sh` (needs packaged `EARAI.app`,
   `codesign`, `cargo-audit`, network for `npm audit`).
 - Package macOS app: `./scripts/package.sh` (runs `npm ci`, builds,
@@ -26,14 +26,14 @@ macOS app (`native/`, `scripts/package.sh`); Linux via `--web` binary.
   per-op allowlist in src/devices.rs; edit devices still cannot use
   terminal/open/settings, cannot save into lab-required projects, and
   existing tests are protected for them (quality::agent_check).
-- Model egress: loopback HTTP or exactly three cloud HTTPS hosts
+- Model egress: loopback/private LAN HTTP(S) or three cloud HTTPS endpoints
   (src/model.rs `Settings::check`); client has redirects/proxy off.
 - Agent tools: compact JSON text protocol (`{"tool":...}`) parsed by
   `tool_request` (line-start, trailing-only; mid-prose examples never
   execute). Non-driver endpoints also get native OpenAI `tools`;
   Decoder assembles `tool_calls` into the same object; one retry
   without `tools` on HTTP 400/422.
-- Autonomous mode: local endpoint only; browser read/find/scroll/hover
+- Autonomous mode: owner only, cloud requires provider confirmation; browser read/find/scroll/hover
   may auto-approve on the authorized origin, click/fill/select always
   ask the owner (`browser_auto_ok`).
 - Lab: offline containers. `verified()` checks suite consistency only.
@@ -67,7 +67,7 @@ easier over time; still verify every change with the gates above.
 
 ## State
 
-- 0.3.0-rc.6 in progress (Cargo.toml; docs aligned). Ad-hoc signing
+- 0.3.0-rc.7 in progress (Cargo.toml; docs aligned). Ad-hoc signing
   only — no Developer ID/notarization unless `scripts/notarize.sh`.
 - Uncommitted WIP at audit time (browser DPR frames/zoom, scroll and
   clarity tests) was completed and verified together with the audit

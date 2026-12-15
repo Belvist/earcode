@@ -4,7 +4,7 @@
 
 EARAI is a coding workspace with a Rust engine, a macOS window, an embedded Chromium view, and paired web clients. This build is for local evaluation. It does not include model weights.
 
-## 0.3.0-rc.6 on Apple Silicon
+## 0.3.0-rc.7 on Apple Silicon
 
 Use macOS 13.5 or later. Close older versions before sharing the same profile. The DMG contains a locally signed app for evaluation. Copy EARAI to Applications. This build bundles Node.js, Chromium Headless Shell and Playwright. Docker with local images is required for Lab and agent commands. The editor and chat can run without Docker.
 
@@ -16,13 +16,20 @@ Use macOS 13.5 or later. Close older versions before sharing the same profile. T
 4. Inspect the diff, current file and full command before approving. Use a disposable checkout. Approved agent commands run on a disposable offline Docker snapshot. The manual terminal still runs as your account. For untrusted projects disable agent commands in **Security**. Automatic undo only covers file-tool edits whose contents still match.
 5. To test a site, press **⌘3**, enter a URL, then enable agent access in the browser toolbar for one request. In manual mode, each action needs approval. Avoid entering secrets.
 
+## Updates and recovery
+
+- **Settings → Updates** checks GitHub for newer packages for this platform with a SHA256SUMS file. Save drafts first. An update preserves the profile. macOS keeps an adjacent `.old-….app` copy. Linux keeps an `earai.previous-…` executable and requires manual restart. Quit EARAI before switching back. A checksum from the same release does not authenticate the publisher.
+- **Restore settings** swaps the last two saved engine configurations. This excludes keys, project permissions and browser-local font size. The editor can undo one manual save per file for up to 12 files in the current project session. The Changes panel handles agent edits separately. Both require matching file contents.
+- **Memory** shortens older history, large attachments and tool observations. Large excerpts show their beginning and end, so check omitted lines before applying edits. Context savings are estimates. A provider may count tokens differently.
+- If recovery blocks writes, preserve the profile and project together. Resolve external edits, then reopen the project. Avoid deleting the transaction journal.
+
 ## Autonomous mode
 
-On the host, select a local model and a trusted project. Use **Agent → Autonomous mode** below the prompt or the lightning icon in the chat header. Confirm the folder once. The agent can now write files without further approval. Use a disposable checkout. If you need tests before every write, enable the passing-test requirement in Lab first. Otherwise the agent can save without running tests. With that requirement enabled, the engine sends failed comparisons back for revision and checks the snapshot before applying a passing patch. Recognized existing test paths and hidden files stay protected. Commands, if enabled, only run in offline Docker copies.
+On the host, select a trusted project. An explicitly confirmed cloud provider also supports autonomy. Cloud turns can make multiple paid requests and do not run the local independent verifier. Use **Agent → Autonomous mode** below the prompt or the lightning icon in the chat header. Confirm the folder once. The agent can now write files without further approval. Use a disposable checkout. If you need tests before every write, enable the passing-test requirement in Lab first. Otherwise the agent can save without running tests. With that requirement enabled, the engine sends failed comparisons back for revision and checks the snapshot before applying a passing patch. Recognized existing test paths and hidden files stay protected. Commands, if enabled, only run in offline Docker copies.
 
 Browser access remains opt-in per request. Opening a local site yourself and granting browser access auto-approves only reads, scrolling, find and hover on the original tab and local origin; clicks, fills and selections always require approval. These can have real side effects. Other sites and actions still require review. Escape stops the task. Click the lightning icon again to end the grant. Changing the project, model or mode, or reloading the app clears the grant. Undo only restores eligible file changes.
 
-## EARAI Lab · 0.3.0-rc.6
+## EARAI Lab · 0.3.0-rc.7
 
 With protected writes enabled, only `Verified` authorizes a patch. Independent checking currently supports simple Python unittest examples with integer inputs and expected integer results. Node, Rust and other Python reports can still be inspected, but a passing project log alone cannot authorize protected writes. [Coverage and limitations](docs/SECURITY_MATRIX.md).
 
@@ -47,7 +54,7 @@ Select the version number at the bottom and open **Diagnostics** to check the em
 
 In **Integrations**, enable the local service, then copy its Base URL, Model ID and dedicated bearer key into a native client. It supports `GET /v1/models` and text-only `POST /v1/chat/completions` with optional streaming. It does not grant access to files, the browser or shell. The service is loopback-only, rejects browser origins and shares the generation slot. Revoke access when done. Changing the project or model or restarting invalidates the session.
 
-OpenAI, Gemini and OpenRouter profiles use their compatible Chat Completions endpoints. Enter a key only for the selected service. Checking a connection sends the key. Saving a key keeps it in process memory. A confirmed cloud turn may send conversation history, attachments, source files and tool results across several billable calls. Use a new chat with a small selection to limit disclosure. Cloud generation is disabled for paired devices. Live provider credentials have not been tested in this build.
+OpenAI, Gemini and OpenRouter profiles use their compatible Chat Completions endpoints. Enter a key only for the selected service. Checking a connection sends the key. By default a key stays in memory for the current session, scoped to the exact endpoint. Enable **Remember key on this device** to use macOS Keychain or Linux Secret Service (requires `/usr/bin/secret-tool`). On a locked keyring, unlock it or enter a session key. **Forget** followed by **Save** removes the stored key. A confirmed cloud turn may send conversation history, attachments, source files and tool results across several billable calls. Use a new chat with a small selection to limit disclosure. Cloud generation is disabled for paired devices. Live provider credentials have not been tested in this build.
 
 Preferences, chats, command outputs and undo data are stored unencrypted under `~/Library/Application Support/EARAI` by default. Protect that directory. Paired clients require an active host, a trusted local network and HTTPS. Check the certificate fingerprint, compare both pairing numbers and grant only the access required. Keep access off outside your own network.
 

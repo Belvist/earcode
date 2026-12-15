@@ -71,7 +71,7 @@ fn endpoint(op: &str, cloud: bool) -> Option<&'static [Capability]> {
         "browser" | "frames" => &[BrowserInteraction, Network],
         "save" | "undo" => &[Write],
         "review" => &[ApproveChanges],
-        "settings" | "bridge" => &[Configure, Network, AccessSecrets],
+        "settings" | "restore_settings" | "bridge" => &[Configure, Network, AccessSecrets],
         "devices" => &[Configure, Network, ApproveChanges],
         "open" | "private" | "welcome" | "lab_require" | "lab_stop" => &[Configure],
         "memory" | "lab_info" => &[Read, Configure],
@@ -135,6 +135,7 @@ mod tests {
                 for op in [
                     "terminal",
                     "settings",
+                    "restore_settings",
                     "lab_run",
                     "bridge",
                     "devices",

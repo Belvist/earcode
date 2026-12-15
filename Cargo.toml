@@ -1,6 +1,6 @@
 [package]
 name = "earai"
-version = "0.3.0-rc.6"
+version = "0.3.0-rc.7"
 edition = "2024"
 description = "Local coding assistant with paired browser clients"
 
@@ -36,3 +36,6 @@ cc = "1"
 
 [profile.release]
 strip = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7"
