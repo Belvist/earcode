@@ -487,9 +487,11 @@ export function preferences({
     }
     latest = r.latest
     $('updateInstall').hidden = !r.update || !r.installable
-    $('updateResult').textContent = r.update
-      ? `Доступна версия ${r.latest} (текущая ${r.current})`
-      : `Установлена актуальная версия ${r.current}`
+    $('updateResult').textContent = r.disabled
+      ? 'Проверка обновлений отключена'
+      : r.update
+        ? `Доступна версия ${r.latest} (текущая ${r.current})`
+        : `Установлена актуальная версия ${r.current}`
   })
   $('updateInstall').onclick = safe(async () => {
     if (!canReload() || changed) throw Error('Сначала сохраните файлы, черновики и настройки.')
@@ -497,6 +499,11 @@ export function preferences({
     const r = await api('update_install', { latest })
     $('updateResult').textContent = r.message || 'Обновлено'
     $('updateInstall').hidden = true
+    const pill = document.querySelector('#updatePill')
+    if (pill) {
+      pill.hidden = true
+      pill.classList.remove('hasUpdate')
+    }
   })
   modal.addEventListener(
     'close',

@@ -1,4 +1,4 @@
-# EARAI 0.3.0-rc.10 · 15 декабря 2026
+# EARAI 0.3.0-rc.11 · 15 декабря 2026
 
 **Предварительный выпуск для тестирования.** Приложение для Apple Silicon требует macOS 13.5 или новее. Подпись локальная, без Developer ID и нотариализации. Gatekeeper может заблокировать открытие. Если macOS отклоняет файл, используйте сборку из проверенных исходников. Для Linux подготовлен сервер с веб-интерфейсом. Модели и Docker в образ не входят.
 
@@ -77,7 +77,7 @@ npm ci
 ./scripts/package.sh
 ./scripts/verify.sh
 ./scripts/release.sh
-./scripts/check-image.sh dist/EARAI-0.3.0-rc.10-macOS-arm64-local.dmg
+./scripts/check-image.sh dist/EARAI-0.3.0-rc.11-macOS-arm64-local.dmg
 (cd dist && shasum -a 256 -c SHA256SUMS)
 ```
 
@@ -86,3 +86,13 @@ npm ci
 Скрипт `package.sh` сверяет архив Node.js и файлы браузера с закреплёнными хешами. `verify.sh` проверяет упакованную сборку с локальными тестовыми серверами. При наличии локального драйвера и весов задайте `EARAI_TEST_QWEN=1` для дополнительных проверок с моделью. `release.sh` создаёт локальные архивы в `dist`. При запуске из архива исходников видео не включается в контрольные суммы. `check-image.sh` открывает образ только для чтения, запускает проверку нового профиля и извлекает образ.
 
 Для отдельного процесса поставки предусмотрены переменные `EARAI_SIGN_IDENTITY` с полным именем сертификата при сборке и `EARAI_NOTARY_PROFILE` с именем профиля связки ключей. Только явный запуск `scripts/notarize.sh --submit-to-apple` передаёт артефакты Apple. Он проверяет подпись, запускает тесты копии, отправляет приложение и образ на нотариализацию, прикрепляет полученные билеты и вызывает Gatekeeper. Этот путь ещё не проверен с настоящим сертификатом. Скрипт не загружает файлы в публичный каталог.
+
+## Update channels
+
+EARAI has two distribution channels, selected by the version suffix:
+
+- **Beta** (`0.3.0-rcN`): prerelease builds such as the app packaged from this repository. The in-app updater considers newer prerelease and stable releases.
+- **Main/stable** (`0.3.0`): the build shipped to users from stable GitHub releases. Its updater only considers stable (non-prerelease) releases.
+
+The header update pill appears only when a newer release exists in your channel; an update installs only after an explicit click (the pill, or Settings → Updates) — checks never download or replace anything by themselves, and local development packaging never touches an installed stable app. Developers can force a channel with `EARAI_UPDATE_CHANNEL=beta|stable` or suppress update checks with `EARAI_DISABLE_UPDATE_CHECK=1` (explicit installs from Settings remain possible).
+
