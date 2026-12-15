@@ -376,9 +376,18 @@ pub(crate) async fn compare(
     );
     let (runtime, image, cmd) = runtime(root, name)?;
     let base = image_id(image).await?;
-    let prepared = match deps::plan(root, runtime, &base) {
-        Ok(Some(plan)) => image_id(&plan.tag).await.ok(),
-        _ => None,
+    // Never silently fall back to a bare language image when the project
+    // declares dependencies. That turns a missing preparation step into a
+    // confusing compiler/test failure inside an offline container.
+    let prepared = match deps::plan(root, runtime, &base)? {
+        Some(plan) => Some(
+            image_id(&plan.tag)
+                .await
+                .with_context(|| format!(
+                    "Dependencies for {runtime} are not prepared. Open Lab, select {runtime}, and prepare the locked project dependencies before running this command."
+                ))?,
+        ),
+        None => None,
     };
     let id = prepared.as_ref().unwrap_or(&base);
     let harness = runtime == "python" && command.trim() == cmd.trim();
