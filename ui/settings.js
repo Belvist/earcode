@@ -96,17 +96,7 @@ export function preferences({
         <div><label for="budget">Мысли Qwen4</label><select id="budget">${options(
           [0, 32, 128, 256, 512, 1024, 2048].map((k) => [k, k]),
           s.reasoning,
-        )}</select></div><div><label for="effort">Режим размышления</label><select id="effort">${options(
-          [
-            ['off', 'Выкл'],
-            ['low', 'Низкий'],
-            ['medium', 'Средний'],
-            ['high', 'Высокий'],
-            ['xhigh', 'XHigh'],
-            ['max', 'Макс'],
-          ],
-          s.effort || 'off',
-        )}</select><small>Облако: OpenRouter/OpenAI reasoning. Локально: бюджет Qwen4 выше.</small></div></div>
+        )}</select></div></div>
         <label for="teamSize">Дополнительные рецензенты</label>
         <select id="teamSize">${options(
           [
@@ -166,7 +156,7 @@ export function preferences({
         context_limit: +$('ctx').value,
         step_limit: +$('steps').value,
         reasoning: +$('budget').value,
-        effort: $('effort').value,
+        effort: ['off', 'low', 'medium', 'high', 'xhigh', 'max'].includes(s.effort) ? s.effort : 'off',
         temperature: +$('temp').value,
         theme: $('themeChoice').value,
         compact: $('compactMode').checked,
