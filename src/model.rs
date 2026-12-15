@@ -598,7 +598,7 @@ fn tool_schema(consult: bool, show_file: bool) -> Value {
         ),
         f(
             "delegate",
-            "Launch a read-only subagent (own context, read/search tools only) for a focused subtask; it returns a summary or an implementation proposal you verify and apply yourself. Set await=false to run it in the background and collect the result later with await_delegate.",
+            "Launch a subagent (own context) for a focused subtask; it returns a summary you verify yourself. The implementation role edits and tests in a disposable copy and returns the applied diff with test evidence. Set await=false to run it in the background and collect the result later with await_delegate.",
             json!({"role": {"type": "string", "enum": ["explore", "architecture", "security", "tests", "implementation"]}, "task": {"type": "string"}, "await": {"type": "boolean"}}),
             &["role", "task"]
         ),

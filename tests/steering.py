@@ -28,6 +28,10 @@ def respond(messages):
         if len(messages) == 2:
             parallel.wait()
             return read
+        if role == "Prepare edit" and messages[-1]["content"].startswith("Tool result (run)"):
+            return "Fixed in copy; tests pass."
+        if role == "Prepare edit" and messages[-1]["content"].startswith("Tool result (edit)"):
+            return {"tool": "run", "command": "python3 -c \"print('ok')\""}
         if "pending" not in messages[-1]["content"]:
             return "BLOCKED: Cannot inspect answer.txt"
         return edit if role == "Prepare edit" else "Observed pending in answer.txt"
@@ -64,7 +68,7 @@ def respond(messages):
     if len(calls) in (3, 4):
         return "Done already."
     evidence = json.dumps(messages)
-    if "Proposed edit" not in evidence or "Observed pending" not in evidence:
+    if "Applied in disposable copy" not in evidence or "Observed pending" not in evidence:
         return "BLOCKED: Lost a helper result."
     return edit if len(calls) == 5 else "Implemented."
 
@@ -211,7 +215,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             cards = page.locator(".helperStep")
             assert cards.count() == 2 and not page.locator(".helperStep .spin").count()
             cards.first.locator("summary").click()
-            assert "- pending" in cards.first.inner_text() and "+ verified" in cards.first.inner_text()
+            assert "pending" in cards.first.inner_text() and "verified" in cards.first.inner_text()
             page.click(".review [data-do=approve]")
             page.wait_for_selector('.prose:has-text("Implemented.")')
             page.wait_for_selector("#taskStatus", state="hidden")
@@ -236,7 +240,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             turn = chat["turns"][-1]
             assert turn["outcome"] == "completed" and len(calls) == 6, turn
             if scenario == "parallel":
-                assert sorted(helpers) == sorted(["Inspect answer", "Prepare edit"] * 2)
+                assert sorted(helpers) == sorted(["Inspect answer"] * 2 + ["Prepare edit"] * 4), helpers
                 jobs = [s for s in turn["steps"] if s["kind"] == "await_delegate"]
                 assert len(jobs) == 2 and all(s["state"] == "ok" for s in jobs)
                 assert {s["job_id"] for s in jobs} == {s["id"] for s in turn["steps"] if s.get("background")}

@@ -67,3 +67,7 @@ and [threat model](THREAT_MODEL.md) for coverage and residual risks.
 ## 2026-12-15 rc.16: settings autosave
 
 - Settings persist automatically (600ms debounce) on any change; the modal button now reads Done and only flushes + closes. API key commits only on field blur/change to avoid saving partial keys, language switches still reload, and a small status line reports Saving/Saved/errors. Verified locally: cargo test, clippy/fmt, npm build, ui (incl. autosave persistence)/autonomy/beta suites.
+
+## 2026-12-15 rc.17: developer helpers execute in disposable shadows
+
+- The implementation helper now edits and tests inside its own disposable project copy (offline Lab runs) and returns the applied diff with test evidence; the main agent reviews and applies through the normal approval/lab path. Helper shadows are always cleaned up. Verified locally: cargo test, clippy/fmt, npm build, autonomy (incl. implementation-helper scenario)/steering/long_tasks/ui suites.
