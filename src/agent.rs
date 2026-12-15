@@ -1044,6 +1044,7 @@ You can operate EARAI's separate browser. Tool results include visible text and 
 Also: new with url, switch with tab id, back, forward, reload, close, hover with id, key with key (Enter/Tab/Escape), select with id and option value in text. Stop after a declined action."#);
     }
     if cfg.mode != "chat" {
+        system.push_str("\nFor shell commands, choose the runtime per call: runtime=\"rust\" for Cargo, runtime=\"node\" for npm/node, runtime=\"python\" for Python. The default is only a convenience, not a project-wide restriction. If a command reports missing dependencies, explain which environment needs preparation; do not repeatedly retry the same unavailable command.");
         system.push_str(r#"
 For multi-step work, create and update a short plan with {"tool":"plan","items":["task","task"],"done":0}. done counts completed tasks. Use targeted read with line and count. Prefer small edit over full write. Never weaken tests or leave stubs. If verification fails fix the cause, rerun checks and report remaining gaps. Never state that tests passed without an observed result. Send exactly one JSON tool object and nothing else: no prose before or after it."#);
     }
@@ -1483,6 +1484,17 @@ async fn perform(
             .with_context(|| format!("Missing string: {key} in {tool_name} tool call"))
     };
     let kind = field("tool")?;
+    // A polyglot repository may need more than one runtime. Let each
+    // command select its own isolated image instead of inheriting the
+    // single project-wide default.
+    let run_runtime = if kind == "run" {
+        a["runtime"].as_str().unwrap_or(&cfg.runtime)
+    } else {
+        cfg.runtime.as_str()
+    };
+    if kind == "run" {
+        crate::lab::runtime(root, run_runtime)?;
+    }
     let result = match kind {
         "plan" => {
             let rows = a["items"].as_array().context("Plan needs items")?;
@@ -1647,7 +1659,7 @@ async fn perform(
             }
             if kind == "run" {
                 step["title"] = json!(field("command")?);
-                step["runtime"] = json!(crate::lab::runtime(root, &cfg.runtime)?.1);
+                step["runtime"] = json!(crate::lab::runtime(root, run_runtime)?.1);
             }
             let automatic = cfg.autonomous
                 && browser_auto_ok(kind, a)
@@ -1661,7 +1673,7 @@ async fn perform(
                     let (_, _, cmd) = crate::lab::runtime(root, &cfg.runtime)?;
                     let history = applied.lock().unwrap().clone();
                     let report =
-                        crate::lab::compare(root, &cfg.runtime, cmd, change.clone(), &history)
+                        crate::lab::compare(root, run_runtime, cmd, change.clone(), &history)
                             .await?;
                     if crate::lab::may_apply(root, &cfg.runtime, &report)? {
                         Decision::Approve(Some(report))
@@ -1732,7 +1744,7 @@ async fn perform(
                 return Ok((message, Some(ch)));
             }
             let line = field("command")?;
-            let run = crate::lab::run(root, &cfg.runtime, line, None).await?;
+            let run = crate::lab::run(root, run_runtime, line, None).await?;
             let exit = run["after"]["exit"]
                 .as_i64()
                 .context("Missing process exit")?;
