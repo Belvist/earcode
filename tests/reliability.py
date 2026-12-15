@@ -93,6 +93,9 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
         beta_release = True
         api("settings", settings={**a, "update_channel": "stable"})
         assert not api("update_check")["update"]
+    with host() as (url, api):
+        assert api("init")["settings"]["update_channel"] == "stable"
+        assert not api("update_check")["update"]
         api("settings", settings={**a, "update_channel": "beta"})
         assert api("update_check")["latest"] == "v90.0.0"
         beta_release = False
