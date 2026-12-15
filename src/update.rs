@@ -96,7 +96,26 @@ struct Release {
     assets: Vec<(String, String)>,
 }
 
-async fn fetch_latest(current: &str) -> Result<Option<Release>> {
+fn release_visible(tag: &str, prerelease: bool, beta: bool) -> bool {
+    parse_version(tag).is_some() && (beta || !(tag.contains('-') || prerelease))
+}
+
+fn beta_channel(current: &str, override_: Option<&str>) -> bool {
+    match override_.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("beta") => true,
+        Some("stable") => false,
+        _ => current.contains('-'),
+    }
+}
+
+fn channel_beta(current: &str) -> bool {
+    beta_channel(
+        current,
+        std::env::var("EARAI_UPDATE_CHANNEL").ok().as_deref(),
+    )
+}
+
+async fn fetch_latest(current: &str, beta: bool) -> Result<Option<Release>> {
     let url = format!("{}/releases?per_page=20", api_base());
     let resp = client(Duration::from_secs(20))?
         .get(&url)
@@ -121,10 +140,7 @@ async fn fetch_latest(current: &str) -> Result<Option<Release>> {
         let Some(tag) = item["tag_name"].as_str() else {
             continue;
         };
-        if parse_version(tag).is_none()
-            || !newer(tag, current)
-            || (!current.contains('-') && (tag.contains('-') || item["prerelease"] == true))
-        {
+        if !release_visible(tag, item["prerelease"] == true, beta) || !newer(tag, current) {
             continue;
         }
         let assets = item["assets"]
@@ -160,7 +176,10 @@ fn installable(rel: &Release) -> bool {
 
 pub async fn check() -> Value {
     let current = env!("CARGO_PKG_VERSION");
-    match fetch_latest(current).await {
+    if std::env::var_os("EARAI_DISABLE_UPDATE_CHECK").is_some() {
+        return json!({"current": current, "update": false, "disabled": true});
+    }
+    match fetch_latest(current, channel_beta(current)).await {
         Ok(Some(rel)) => {
             json!({"current": current, "update": true, "latest": rel.tag, "installable":installable(&rel)})
         }
@@ -403,7 +422,7 @@ fn apply(_file: &Path, _tag: &str) -> Result<String> {
 
 pub async fn install(expected: &str) -> Result<Value> {
     let current = env!("CARGO_PKG_VERSION");
-    let rel = fetch_latest(current)
+    let rel = fetch_latest(current, channel_beta(current))
         .await?
         .context("Нет доступной версии для установки")?;
     ensure!(
@@ -444,6 +463,22 @@ pub async fn install(expected: &str) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn release_visibility_matrix() {
+        assert!(!release_visible("v0.3.0-rc.2", true, false));
+        assert!(release_visible("v0.3.0-rc.2", true, true));
+        assert!(release_visible("v0.3.0", false, false));
+        assert!(!release_visible("v0.3.0", true, false));
+        assert!(!release_visible("junk", false, true));
+    }
+    #[test]
+    fn beta_channel_matrix() {
+        assert!(beta_channel("0.3.0-rc.11", None));
+        assert!(!beta_channel("0.3.0", None));
+        assert!(beta_channel("0.3.0", Some("beta")));
+        assert!(!beta_channel("0.3.0-rc.11", Some("stable")));
+        assert!(beta_channel("0.3.0-x", Some("bogus")));
+    }
     use super::*;
 
     #[test]

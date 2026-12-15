@@ -1811,6 +1811,17 @@ header #find {
   color: var(--onDark);
   border-color: transparent;
   font-weight: 600;
+  animation: earai-pill-pop 0.35s ease-out;
+}
+@keyframes earai-pill-pop {
+  from {
+    transform: scale(0.7);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
 }
 #updatePill.hasUpdate::before,
 #updatePill.hasUpdate::after {

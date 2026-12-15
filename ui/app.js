@@ -291,7 +291,7 @@ function renderControls() {
 }
 let statusSequence = 0
 async function probeUpdate() {
-  if (updateProbing) return true
+  if (updateProbing) return false
   updateProbing = true
   try {
     const r = await api('update_check')
@@ -299,6 +299,7 @@ async function probeUpdate() {
     if (r?.update && r.latest) {
       updateTag = r.latest
       if (pill) {
+        pill.hidden = false
         pill.classList.add('hasUpdate')
         const span = pill.querySelector('span')
         if (span) span.textContent = 'Обновление ' + r.latest
@@ -306,9 +307,8 @@ async function probeUpdate() {
     } else {
       updateTag = ''
       if (pill) {
+        pill.hidden = true
         pill.classList.remove('hasUpdate')
-        const span = pill.querySelector('span')
-        if (span) span.textContent = 'Обновления'
       }
     }
     return true
@@ -1948,8 +1948,7 @@ async function act(el) {
           updateTag = ''
           if (pill) {
             pill.classList.remove('hasUpdate')
-            const span = pill.querySelector('span')
-            if (span) span.textContent = 'Обновления'
+            pill.hidden = true
           }
           toast(r.message || 'Обновлено')
         },
