@@ -12,15 +12,22 @@
 @implementation EARAI
 - (void)alignTrafficLights {
     dispatch_async(dispatch_get_main_queue(), ^{
-        CGFloat trafficY = [self.window standardWindowButton:NSWindowCloseButton].frame.origin.y;
+        // Center the 12pt buttons in our 46pt web header row (the system
+        // titlebar alone would center them ~9pt too high), at fixed
+        // 20pt steps from the left edge.
+        NSButton *closeButton = [self.window standardWindowButton:NSWindowCloseButton];
+        CGFloat titlebarHeight = closeButton.superview.frame.size.height;
+        CGFloat y = titlebarHeight - 29;
+        if (y < 0) y = 0;
         for (int i = 0; i < 3; i++) {
             NSButton *button = [self.window standardWindowButton:(NSWindowButton)(NSWindowCloseButton + i)];
-            if (button) [button setFrameOrigin:NSMakePoint(12 + i * 20, trafficY)];
+            if (button) [button setFrame:NSMakeRect(12 + i * 20, y, 12, 12)];
         }
     });
 }
 - (void)windowDidEnterFullScreen:(NSNotification *)notification { [self alignTrafficLights]; }
 - (void)windowDidExitFullScreen:(NSNotification *)notification { [self alignTrafficLights]; }
+- (void)windowDidBecomeKey:(NSNotification *)notification { [self alignTrafficLights]; }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     NSRect frame=NSMakeRect(0,0,1220,800);
