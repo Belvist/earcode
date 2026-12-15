@@ -172,7 +172,7 @@ fn files(root: &Path) -> Vec<String> {
                     .replace(std::path::MAIN_SEPARATOR, "/"),
             )
         })
-        .take(5000)
+        .take(50_000)
         .collect();
     result.sort();
     result
