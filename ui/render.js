@@ -402,6 +402,7 @@ const actions = {
   consult: ['MessageSquare', 'Консультация'],
   verifier: ['ShieldCheck', 'Проверка'],
   browser: ['Globe', 'Браузер'],
+  show_file: ['Monitor', 'Показать файл'],
   read: ['FileText', 'Чтение'],
   list: ['Folder', 'Файлы'],
   search: ['Search', 'Поиск'],
@@ -417,7 +418,43 @@ export const difftxt = (s) =>
         `<span class="${line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : ''}">${esc(line)}</span>`,
     )
     .join('\n')
+function helperResult(s) {
+  if (s.background) return ''
+  const text = s.result || ''
+  // A proposal is untrusted display data. Only the engine can apply it.
+  if (s.role === 'implementation' && text.startsWith('Proposed edit')) {
+    try {
+      const change = JSON.parse(text.slice(text.indexOf('{')))
+      if (change.tool === 'edit' && typeof change.old === 'string' && typeof change.new === 'string') {
+        const before = change.old.split('\n').map((line) => '- ' + line)
+        const after = change.new.split('\n').map((line) => '+ ' + line)
+        return `<div class="proposalLabel">Предложение · ${esc(change.path)}</div><pre>${difftxt([...before, ...after].join('\n'))}</pre>`
+      }
+    } catch {}
+  }
+  return `<pre>${esc(text)}</pre>`
+}
 export function stepCard(s) {
+  if (s.kind === 'instruction')
+    return `<div class="user followup"><div><small>${s.state === 'skipped' ? 'Не передано модели' : 'Уточнение задачи'}</small>${esc(s.result)}</div></div>`
+  if (s.kind === 'delegate' || s.kind === 'await_delegate') {
+    const role = {
+      explore: 'Поиск',
+      architecture: 'Архитектура',
+      security: 'Безопасность',
+      tests: 'Тесты',
+      implementation: 'Правка',
+    }[s.role] || 'Помощник'
+    const status = s.state === 'error' ? 'Ошибка' : s.stopped ? 'Остановлен' : s.background ? 'В работе' : 'Готово'
+    const marker = s.background && !s.stopped ? icon('LoaderCircle', 15, 'spin') : icon('UsersRound', 15)
+    return `<details data-helper="${esc(s.job_id || s.id)}" class="step helperStep">
+      <summary>${marker}<span>${esc(role)}</span><small class="${s.state === 'error' ? 'error' : ''}">${status}</small>${icon('ChevronDown',15)}</summary>
+      ${s.task ? `<div class="helperTask">${esc(s.task)}</div>` : ''}
+      ${helperResult(s)}
+    </details>`
+  }
+  if (s.state === 'skipped')
+    return `<div class="step"><small>Пропущено после уточнения · ${esc(s.title)}</small></div>`
   if (s.kind === 'plan' && s.items)
     return `<details class="step taskPlan" open><summary>${icon('ListChecks', 16)}<span>План работы</span><small>${esc(s.title)}</small></summary>${s.items.map((title, i) => `<div class="planItem ${i < s.done ? 'done' : ''}">${i < s.done ? icon('Check', 15) : i + 1} <span>${esc(title)}</span></div>`).join('')}</details>`
   const [ic, title] = Object.hasOwn(actions, s.kind) ? actions[s.kind] : ['File', 'Действие']
@@ -443,6 +480,9 @@ export function stepCard(s) {
   return `<details class="step" ${s.blocked ? 'open' : ''} data-step="${esc(s.id)}"><summary>${icon(ic, 16)}<span class="truncate">${title} · ${esc((s.kind === 'browser' ? message(s.title) : s.title) || 'проект')}</span><small class="${s.state}">${s.automatic ? 'Авто · ' : ''}${state}</small>${icon('ChevronDown', 15)}</summary>${s.kind === 'run' ? `<pre>${esc(s.title)}</pre>` : ''}<pre>${s.diff ? difftxt(s.diff) : esc(s.kind === 'browser' || s.state === 'error' ? message(s.result) : s.result)}</pre>${evidence}${s.diff && s.state === 'ok' ? btn('undo', 'Undo2', 'Отменить изменение', s.id, 'Отменить правку') : ''}</details>`
 }
 export function reviewCard(s, remote = false) {
+  if (s.kind === 'show_file')
+    return `<div class="review"><div class="line">${icon('Monitor', 16)}<b>Показать файл на компьютере?</b></div><pre>${esc(s.title)}</pre>
+      <div class="line"><button class="secondary" data-do="deny" data-value="${esc(s.id)}">Отклонить</button><button class="solid" data-do="approve" data-value="${esc(s.id)}">Показать файл</button></div></div>`
   const web = s.kind === 'browser'
   const run = s.kind === 'run'
   return `<div class="review"><div class="line">${icon(web ? 'Globe' : run ? 'SquareTerminal' : 'FilePenLine', 16)}<b>${web ? 'Разрешить действие в браузере?' : run ? 'Запустить команду?' : 'Применить изменения?'}</b>${run || web ? '' : esc(s.title)}</div><pre>${run || web ? esc(web ? message(s.title) : s.title) : difftxt(s.diff)}</pre>

@@ -3,7 +3,6 @@ import { doctor, introduction } from './start.js'
 import { openLab, guide } from './lab.js'
 import { preferences, cloud, provider, applyFont, supportsEffort } from './settings.js'
 let autonomous = false
-let longTask = false
 let updateProbedAt = 0
 let updateTag = ''
 let updateProbing = false
@@ -50,6 +49,7 @@ let waitingSince = 0,
   attachments = [],
   folders = new Set(),
   busy = false,
+  activeTurn = null,
   driverBusy = false,
   connection = { online: false, models: [] },
   currentFile = null,
@@ -191,7 +191,7 @@ async function saveSettings(change, credentials = {}) {
   state.settings = settings
   Object.assign(state, profile)
   if (old !== state.settings.endpoint || oldModel !== state.settings.model || state.settings.mode !== 'agent')
-    autonomous = longTask = false
+    autonomous = false
   if (old !== state.settings.endpoint || credentials.api_key || credentials.forget_key)
     connection = { online: false, models: [] }
 
@@ -697,7 +697,12 @@ function add(path) {
   fit()
   input.focus()
 }
+const defaultPlaceholder = input.placeholder
 function fit() {
+  const live = activeTurn?.accepting
+  $('#steer').hidden = !live || !input.value.trim()
+  $('#steer').disabled = !!activeTurn?.sending || !!attachments.length
+  input.placeholder = live ? 'Уточнить текущую задачу…' : defaultPlaceholder
   $('#composer').classList.toggle('hasText', !!input.value.trim() || !!busy)
   $('#shortcuts').hidden = !!input.value || !!attachments.length
   input.style.height = '0px'
@@ -712,7 +717,6 @@ function setPrompt(text) {
 const pendingPrompts = new Map()
 let chatRequest = 0
 function switchChat(next) {
-  longTask = false
   taskStatus()
   const key = chat?.id || ''
   if (input.value || attachments.length)
@@ -744,7 +748,6 @@ const lastSaves = new Map()
 function init(data) {
   lastSaves.clear()
   web.resetView()
-  longTask = false
   autonomous = false
   state.private = false
   Object.assign(state, data)
@@ -1289,12 +1292,14 @@ function renderMessages() {
   }
   chat.turns.forEach((t, i) => {
     const node = document.createElement('article')
+    const interrupted = !busy && t.turn_id && t.mode === 'agent' && !t.outcome && i === chat.turns.length - 1
+    const resume = t.mode === 'agent' && i === chat.turns.length - 1 && (interrupted || ['incomplete', 'failed', 'rolled_back'].includes(t.outcome))
     node.className = 'turn'
     node.innerHTML = `<div class="user"><div>${esc(t.prompt)}</div>${t.files.length ? `<div class="tags">${t.files.map((f) => `<button class="tag" data-do="file" data-value="${esc(f)}">${fileIcon(f)}<span class="truncate">${esc(nameOf(f))}</span></button>`).join('')}</div>` : ''}</div>
       <div class="byline line"><span class="mark"></span>EARAI<button data-do="responseInfo" data-value="${i}" title="Сведения о модели"><span class="truncate">${esc(modelName(t.reported_model || t.model))}</span>${icon('ChevronDown', 12)}</button></div>
-      <div class="steps">${t.steps.map(stepCard).join('')}</div>${proof(t)}
+      <div class="steps">${stepHistory(t.steps)}</div>${proof(t)}
       <div class="prose"></div><div class="progress"></div>
-      ${t.error ? `<div class="notice">${esc(message(t.error))}${t.outcome === 'incomplete' && i === chat.turns.length - 1 ? btn('resume', 'RotateCcw', 'Подготовить продолжение', i, 'Продолжить') : btn('retry', 'RotateCcw', 'Вернуть запрос в поле ввода', i, 'Повторить')}</div>` : ''}
+      ${t.error || interrupted ? `<div class="notice">${interrupted ? 'Задача прервана. Проверьте состояние файлов перед продолжением.' : esc(message(t.error))}${resume ? btn('resume', 'RotateCcw', 'Подготовить продолжение', i, 'Продолжить') : btn('retry', 'RotateCcw', 'Вернуть запрос в поле ввода', i, 'Повторить')}</div>` : ''}
       ${t.elapsed ? `<div class="turnActions line">${t.answer ? btn('copy', 'Copy', 'Скопировать ответ', i) : ''}${t.error ? '' : btn('retry', 'RotateCcw', 'Вернуть запрос в поле ввода', i)}<small>${(t.elapsed / 1000).toFixed(1)} с</small></div>` : ''}`
     prose(
       node.querySelector('.prose'),
@@ -1306,16 +1311,68 @@ function renderMessages() {
   scrollEnd()
 }
 const last = (sel) => messages.lastElementChild.querySelector(sel)
-function taskStatus(turn, pass, limit) {
+// Join the lifecycle events in the projection only. Keep each raw event
+// in the turn so retries, accounting and history still have the full log.
+function timeline(steps) {
+  const rows = []
+  const jobs = new Map()
+  const stop = () => {
+    for (const index of jobs.values()) rows[index] = { ...rows[index], stopped: true }
+    jobs.clear()
+  }
+  for (const step of steps) {
+    if (step.kind === 'instruction') stop()
+    if (step.kind === 'await_delegate' && jobs.has(step.job_id)) {
+      const index = jobs.get(step.job_id)
+      rows[index] = { ...step, task: rows[index].task }
+      jobs.delete(step.job_id)
+      continue
+    }
+    if (step.background) jobs.set(step.id, rows.length)
+    rows.push(step)
+  }
+  stop()
+  return rows
+}
+function stepHistory(events) {
+  const steps = timeline(events)
+  const parts = []
+  for (let i = 0; i < steps.length; ) {
+    const start = i
+    while (i < steps.length && steps[i].state === 'ok' && ['read', 'search', 'list'].includes(steps[i].kind)) i++
+    if (i === start) {
+      parts.push(stepCard(steps[i++]))
+      continue
+    }
+    const group = steps.slice(start, i)
+    const cards = group.map(stepCard).join('')
+    parts.push(group.length < 4 ? cards : `<details class="step scanGroup"><summary>${icon('ListTree',16)}<span>Изучение проекта</span><small>${group.length}</small></summary>${cards}</details>`)
+  }
+  return parts.join('')
+}
+function taskStatus(turn, pass) {
   const row = $('#taskStatus')
-  const active = !!turn && turn.mode === 'agent'
-  row.hidden = !active && !longTask
+  const pending = $('#pendingInstruction')
+  pending.hidden = !activeTurn?.pending.size
+  pending.textContent = pending.hidden ? '' : 'Принято · на следующем шаге · ' + [...activeTurn.pending.values()].at(-1)
+  row.hidden = turn?.mode !== 'agent'
   if (row.hidden) return
-  const plan = turn?.steps.findLast((s) => s.items && s.kind === 'plan')
-  const title = plan?.items[plan.done] || (active ? 'Выполняю задачу' : 'Длинная задача')
-  const budget = limit || 1000
-  const counter = active ? `Шаг ${pass} / ${budget}` : `Лимит ${budget} шагов · один запрос`
-  row.innerHTML = `${icon('ListChecks',15)}<span class="truncate" title="${esc(title)}">${esc(title)}</span><small>${counter}</small>${active ? '' : btn('longTask','X','Обычный режим')}`
+  if (pass) turn.pass = pass
+  const plan = turn.steps.findLast((s) => s.items && s.kind === 'plan' && s.state === 'ok')
+  const title = plan?.items[plan.done] || 'Выполняю задачу'
+  const working = new Set()
+  for (const s of turn.steps) {
+    if (s.kind === 'instruction') working.clear()
+    if (s.background) working.add(s.id)
+    if (s.job_id) working.delete(s.job_id)
+  }
+  $('#teamCount').textContent = String(team + 1 + working.size)
+  const counter = [
+    working.size && `Помощники · ${working.size}`,
+    plan && `${plan.done}/${plan.items.length}`,
+    turn.pass && `Шаг ${turn.pass}`,
+  ].filter(Boolean).join(' · ')
+  row.innerHTML = `${icon(working.size ? 'UsersRound' : 'ListChecks',15)}<span class="truncate" title="${esc(title)}">${esc(title)}</span><small>${counter}</small>`
 }
 function waiting(text) {
   waitingSince = Date.now()
@@ -1328,6 +1385,28 @@ setInterval(() => {
   if (clock && sec > 0) clock.textContent = sec + ' с'
   if (driverBusy) $('#status').innerHTML = `<span class="point"></span> Загрузка · ${sec} с`
 }, 1000)
+async function steer() {
+  const text = input.value.trim()
+  const run = activeTurn
+  if (!text || run?.sending) return
+  if (!run?.accepting) return toast('Сейчас нельзя уточнить задачу. Текст сохранён в поле ввода.')
+  if (attachments.length) return toast('Уточнение принимает только текст. Уберите вложения.')
+  run.sending = true
+  const id = run.retry?.text === text ? run.retry.id : crypto.randomUUID()
+  run.retry = { id, text }
+  fit()
+  try {
+    await api('steer', { id: run.chat, turn_id: run.turn.turn_id, message_id: id, text })
+    if (activeTurn !== run) return
+    run.retry = null
+    if (!run.turn.steps.some((s) => s.message_id === id)) run.pending.set(id, text)
+    if (input.value.trim() === text) setPrompt('')
+    taskStatus(run.turn)
+  } finally {
+    run.sending = false
+    fit()
+  }
+}
 async function send(confirmed = '', remember = false) {
   if (busy) {
     await api('stop')
@@ -1345,16 +1424,20 @@ async function send(confirmed = '', remember = false) {
     return
   }
   // A slow model start must never send a draft the user changed in the meantime.
-  const extended = longTask && !remote && state.settings.mode === 'agent'
   const requestChat = chat,
     requestFiles = attachments.slice(),
     root = state.root
   const changed = () =>
-    chat !== requestChat || longTask !== extended ||
+    chat !== requestChat ||
     input.value.trim() !== prompt ||
     state.root !== root ||
     requestFiles.length !== attachments.length ||
     requestFiles.some((p, i) => p !== attachments[i] || dirtyFiles.has(p))
+  if (!remote && !state.has_key && state.providers?.some((p) => p.endpoint === state.settings.endpoint && p.remember && !p.has_key)) {
+    settings()
+    $('#unlockProvider')?.focus()
+    return
+  }
   if (!connection.online && !(await check()) && !connection.manual) {
     if (changed()) return
     if (remote) {
@@ -1382,7 +1465,7 @@ async function send(confirmed = '', remember = false) {
         state.settings.model +
         '\n' +
         'Провайдер получит текущий запрос, контекст чата, вложения и результаты инструментов. Возможна плата за использование.' +
-        (extended ? `\n\nДлинная задача · без лимита шагов. Вызовы помощников и повторы оплачиваются по тарифу провайдера.` : ''),
+        (state.settings.mode === 'agent' ? `\n\nВызовы помощников и повторы оплачиваются по тарифу провайдера.` : ''),
       'Отправить',
       () => {
         const remember = $('#rememberCloud')?.checked
@@ -1400,7 +1483,6 @@ async function send(confirmed = '', remember = false) {
   ++chatRequest
   pendingPrompts.delete(chat?.id || '')
   showChat()
-  longTask = false
   taskStatus()
   busy = 'send'
   renderControls()
@@ -1440,7 +1522,6 @@ async function send(confirmed = '', remember = false) {
         files: t.files,
         mode: t.mode,
         team: t.mode === 'chat' || remote || cloud(state.settings) ? 0 : team,
-        long_task: extended,
         autonomous: autonomous && !remote && t.mode === 'agent',
         confirm_endpoint: confirmed,
         remember_endpoint: remember || undefined,
@@ -1468,6 +1549,7 @@ async function send(confirmed = '', remember = false) {
         switch (e.event) {
           case 'begin':
             if (remember && confirmed === target) state.cloudConfirmed = target
+            t.turn_id = e.turn_id
             chat.id = e.id
             chat.title = e.title
             state.chats = [
@@ -1475,6 +1557,10 @@ async function send(confirmed = '', remember = false) {
               ...state.chats.filter((c) => c.id !== e.id),
             ]
             renderChats()
+            break
+          case 'accepting':
+            activeTurn = { turn: t, chat: chat.id, accepting: true, pending: new Map() }
+            fit()
             break
           case 'usage':
             t.usage = e.usage
@@ -1487,10 +1573,17 @@ async function send(confirmed = '', remember = false) {
           case 'retry':
             t.answer = ''
             last('.prose').replaceChildren()
-            waiting(e.reason === 'plan' ? 'Продолжаю по плану…' : e.reason === 'length' ? 'Запрашиваю короткую правку…' : 'Уточняю формат действия…')
+            waiting({
+              stream: 'Связь прервалась. Повторяю запрос…',
+              delegate: 'Собираю результаты помощников…',
+              repeat: 'Пробую другой подход…',
+              plan: 'Продолжаю по плану…',
+              length: 'Запрашиваю короткую правку…',
+              inspect: 'Проверяю файлы…',
+            }[e.reason] || 'Уточняю формат действия…')
             break
           case 'thinking':
-            if (e.pass) taskStatus(t, e.pass, e.limit)
+            if (e.pass) taskStatus(t, e.pass)
             waiting('Модель думает…')
             break
           case 'text':
@@ -1499,6 +1592,19 @@ async function send(confirmed = '', remember = false) {
             if (performance.now() > nextPaint) {
               prose(last('.prose'), t.answer)
               nextPaint = performance.now() + 55
+            }
+            break
+          case 'show_file':
+            if (!remote) {
+              try {
+                await openFile(e.path)
+                if (currentFile?.path === e.path) {
+                  web.revealCode()
+                  editor?.navigation.go(e.line)
+                }
+              } catch (err) {
+                toast(err.message)
+              }
             }
             break
           case 'review':
@@ -1522,12 +1628,34 @@ async function send(confirmed = '', remember = false) {
             )
             break
           case 'step':
-            if (e.step.kind === 'browser') web.refresh()
+            if (e.step.kind === 'browser') {
+              web.clearReview()
+              web.refresh()
+            }
             t.steps.push(e.step)
+            if (e.step.message_id) activeTurn?.pending.delete(e.step.message_id)
+            taskStatus(t)
             t.answer = ''
             last('.prose').innerHTML = ''
             last('.progress').innerHTML = ''
-            last('.steps').insertAdjacentHTML('beforeend', stepCard(e.step))
+            const steps = last('.steps')
+            if (e.step.kind === 'await_delegate' && e.step.job_id) {
+              const node = steps.querySelector(`[data-helper="${CSS.escape(e.step.job_id)}"]`)
+              const start = t.steps.find((s) => s.id === e.step.job_id)
+              const card = stepCard({ ...e.step, task: start?.task })
+              if (node) {
+                node.insertAdjacentHTML('afterend', card)
+                node.nextElementSibling.open = node.open
+                node.remove()
+              } else steps.insertAdjacentHTML('beforeend', card)
+            } else if (e.step.kind === 'instruction') {
+              for (const node of steps.querySelectorAll('[data-helper]')) {
+                if (!node.querySelector('.spin')) continue
+                const start = t.steps.find((s) => s.id === node.dataset.helper)
+                if (start) node.outerHTML = stepCard({ ...start, stopped: true })
+              }
+              steps.insertAdjacentHTML('beforeend', stepCard(e.step))
+            } else steps.insertAdjacentHTML('beforeend', stepCard(e.step))
             if (e.step.diff || e.step.kind === 'run') safe(updateChanged)()
             break
           case 'error':
@@ -1564,6 +1692,7 @@ async function send(confirmed = '', remember = false) {
     if (!resynced) t.error = e.message
   } finally {
     web.clearReview()
+    activeTurn = null
     busy = false
     renderControls()
     renderMessages()
@@ -1890,18 +2019,13 @@ async function act(el) {
           .filter(([k]) => !remote || state.edit || k !== 'agent')
           .map(([k, [ic, l, d]]) => item('chooseMode', l, ic, k, d, k === state.settings.mode))
           .join('') +
-          (!remote && state.settings.mode === 'agent' ? '<hr>' + item('longTask','Длинная задача','ListChecks','',`Без лимита шагов · один запрос`,longTask) : '') +
           ($('#autonomy').hidden
             ? ''
             : '<hr>' + item('autonomy', $('#autonomy').title, 'Zap', '', '', autonomous)),
         'mode',
       )
-    case 'longTask':
-      idle()
-      longTask = !longTask
-      taskStatus()
-      input.focus()
-      return
+    case 'steer':
+      return steer()
     case 'chooseMode':
       await saveSettings({ mode: v })
       input.focus()
@@ -2032,7 +2156,9 @@ async function act(el) {
         const restore = () => {
           attachments = turn.files.slice()
           tags()
-          setPrompt(op === 'resume' ? 'Продолжи задачу. Сначала проверь текущее состояние файлов и незавершённые шаги.\n\n' + turn.prompt : turn.prompt)
+          const updates = turn.steps.filter((s) => s.kind === 'instruction').map((s) => s.result)
+          const brief = [turn.prompt, ...updates].join('\n\n')
+          setPrompt(op === 'resume' ? 'Продолжи задачу. Сначала проверь текущее состояние файлов и незавершённые шаги.\n\n' + brief : brief)
         }
         if (input.value || attachments.length)
           return confirmAction(
@@ -2220,7 +2346,8 @@ document.addEventListener('keydown', (e) => {
     (!matchMedia('(pointer: coarse)').matches || e.metaKey || e.ctrlKey)
   ) {
     e.preventDefault()
-    if (!busy && !driverBusy) safe(send)()
+    if (busy) safe(steer)()
+    else if (!driverBusy) safe(send)()
   }
   if (e.target.matches('[role=button]') && key === 'enter') e.target.click()
   if (e.target.id === 'command' && ['arrowup', 'arrowdown'].includes(key)) {

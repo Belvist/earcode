@@ -51,29 +51,54 @@ function publish(current, data) {
   if (current !== stream || focused() !== current.page) return
   // Check size before storing: an oversize frame must not become the
   // poll-reply frame either (its JSON line would kill the bound reader).
-  const pixels = Buffer.from(data, 'base64')
-  if (!pixels.length || pixels.length > MAX_BYTES) return
+  // The cap is divisible by three. Avoid decoding a full image just to
+  // drop it when there is no listener or stdout is under backpressure.
+  if (!data.length || data.length > (MAX_BYTES * 4) / 3) return
   current.frame = data
   current.id = ++frameSerial
+  current.ready?.()
+  current.ready = null
   // Keep control RPCs on independent messages. The binary payload is length
   // prefixed so neither newline nor arbitrary pixels can frame a command.
   if (!current.push || process.stdout.writableNeedDrain) return
+  const pixels = Buffer.from(data, 'base64')
   const head = Buffer.from(
     '@' + [active, current.id, viewport.width, viewport.height, pixels.length].join(',') + '\n',
   )
   current.lastPush = Date.now()
   process.stdout.write(Buffer.concat([head, pixels]))
 }
+async function cropMotion(current) {
+  if (current.cropping || current.sampling || current !== stream) return
+  current.cropping = true
+  const base = current.id
+  try {
+    const { data } = await current.session.send('Page.captureScreenshot', {
+      format: 'jpeg', quality: 86, fromSurface: true,
+      clip: { x: 0, y: 0, width: current.width, height: current.height, scale: 1 },
+    })
+    if (current.id === base) publish(current, data)
+  } catch {
+    // Tab closed or replaced.
+  } finally {
+    current.cropping = false
+    if (current === stream) settle(current)
+  }
+}
 function settle(current) {
   clearTimeout(current.polish)
   const base = current.id
   current.polish = setTimeout(async () => {
     if (current !== stream || current.id !== base || focused() !== current.page || current.sampling) return
+    current.polish = null
     current.sampling = true
     try {
       const { data } = await current.session.send('Page.captureScreenshot', {
         format: 'png',
         fromSurface: true,
+        // Chrome can allocate a wider backing surface for narrow windows.
+        // Only the requested CSS viewport maps to EARAI pointer coordinates.
+        clip: { x: 0, y: 0, width: current.width, height: current.height, scale: 1 },
       })
       if (current === stream && current.id === base && data.length <= (MAX_BYTES * 4) / 3)
         publish(current, data)
@@ -89,21 +114,28 @@ async function frameFor(p, a) {
     await detach()
     return {}
   }
-  if (stream?.page !== p || a.action === 'size' || a.action === 'switch') {
+  if (stream?.page !== p || stream.width !== viewport.width || stream.height !== viewport.height) {
+    const push = !!stream?.push
     await detach()
     const session = await context.newCDPSession(p)
-    const current = (stream = { page: p, session })
+    const current = (stream = { page: p, session, push, ...viewport })
     session.on('Page.screencastFrame', ({ data, sessionId, metadata }) => {
       session.send('Page.screencastFrameAck', { sessionId }).catch(() => {})
       if (
         stream !== current ||
         focused() !== p ||
-        metadata.deviceWidth !== viewport.width ||
-        metadata.deviceHeight !== viewport.height ||
+        current.width !== viewport.width ||
+        current.height !== viewport.height ||
         data === current.lastMotion
       )
         return
       current.lastMotion = data
+      if (metadata.deviceWidth !== current.width || metadata.deviceHeight !== current.height) {
+        // The compositor can include unused margins. Never stretch those
+        // pixels to fill the viewport. Coalesce motion while a crop is busy.
+        cropMotion(current)
+        return
+      }
       publish(current, data)
       settle(current)
     })
@@ -131,16 +163,30 @@ async function frameFor(p, a) {
     return { frame: stream.frame, frameId: stream.id }
   }
   if (['click', 'scroll', 'drag', 'find'].includes(a.action) && stream) return {}
-  const startId = stream?.id
-  if (stream?.frame && a.action === 'closeTab') return { frame: stream.frame, frameId: stream.id }
-  const snap = await p.screenshot({ type: 'jpeg', quality: 92, timeout: 3600, scale: 'device' })
-  if (stream?.frame && stream.id !== startId) return { frame: stream.frame, frameId: stream.id }
-  if (stream && !stream.id) settle(stream)
-  // An oversize screenshot must not become an oversize JSON line on stdout:
-  // reply with frameId only, like the live-push path above, and let the
-  // next poll deliver a stream frame instead of killing the worker.
-  if (snap.length > MAX_BYTES) return { frameId: stream?.id || ++frameSerial }
-  return { frame: snap.toString('base64'), frameId: stream?.id || ++frameSerial }
+  // The compositor already encodes the page. Never queue a second
+  // Playwright screenshot behind fonts or animations on the input path.
+  const current = stream
+  if (current && !current.frame) {
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 160)
+      current.ready = () => {
+        clearTimeout(timer)
+        resolve()
+      }
+    })
+  }
+  if (stream === current && current?.frame) {
+    return { frame: current.frame, frameId: current.id }
+  }
+  // Some pages don't emit a first frame. Request one directly from CDP,
+  // without tying up navigation if the compositor is not ready yet.
+  if (current) {
+    if (!current.sampling && !current.polish) settle(current)
+    return {}
+  }
+  const snap = await p.screenshot({ type: 'jpeg', quality: 92, timeout: 1200, scale: 'device' }).catch(() => null)
+  if (!snap || snap.length > MAX_BYTES) return {}
+  return { frame: snap.toString('base64'), frameId: ++frameSerial }
 }
 const isLocal = (u) => ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname)
 // Browser egress. Retain the URL and Host header for origin policy and TLS.
@@ -647,6 +693,7 @@ async function run(a, agent, ref) {
   let found, selectionText, typing
   if (action === 'open' || action === 'new') {
     const u = valid(a.url, !agent)
+    if (!agent && action === 'open') await detach()
     const created = action === 'new' || !p
     const previous = active
     if (created) {
@@ -678,8 +725,12 @@ async function run(a, agent, ref) {
     await pages.get(a.id).close()
     if (focused()) await focused().bringToFront()
   } else if (action === 'size') {
-    viewport = { width: clamp(a.width, 300, 1920), height: clamp(a.height, 250, 1440) }
-    await Promise.all([...pages.values()].map((t) => t.setViewportSize(viewport)))
+    const width = clamp(a.width, 300, 1920)
+    const height = clamp(a.height, 250, 1440)
+    if (width !== viewport.width || height !== viewport.height) {
+      viewport = { width, height }
+      await Promise.all([...pages.values()].map((t) => t.setViewportSize(viewport)))
+    }
     // Resizing the panel during approval preserves the same DOM handles.
     // The target below is remeasured and checked again before execution.
   } else if (action !== 'read' && action !== 'frame') {

@@ -211,6 +211,7 @@
               <button type="button" id="privateNote" data-do="private" hidden>Временный сеанс · Завершить</button>
               <div id="messages" class="scroll"></div>
               <div id="composeWrap">
+                <div id="pendingInstruction" role="status" hidden></div>
                 <div id="taskStatus" hidden></div>
                 <div id="composer">
                   <button id="showThread" data-do="panel" title="Развернуть чат (⌘I)">
@@ -246,6 +247,7 @@
                       title="История чатов"
                     ></button>
                     <div class="spacer"></div>
+                    <button hidden id="steer" data-do="steer" data-icon="ArrowUp" title="Уточнить задачу (Enter)" aria-label="Уточнить задачу"></button>
                     <button
                       id="send"
                       title="Отправить (Enter)"

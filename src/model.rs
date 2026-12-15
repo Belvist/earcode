@@ -44,6 +44,8 @@ pub struct Settings {
     #[serde(skip)]
     pub long_task: bool,
     #[serde(skip)]
+    pub show_project_file: bool,
+    #[serde(skip)]
     pub web_scope: Option<String>,
     #[serde(skip)]
     pub browser: Option<std::sync::Arc<crate::browser::Browser>>,
@@ -73,6 +75,7 @@ impl Default for Settings {
             autonomous: false,
             long_task: false,
             web_scope: None,
+            show_project_file: false,
             browser: None,
             mode: "agent".into(),
         }
@@ -380,7 +383,7 @@ impl Settings {
         // text-protocol driver endpoint. A server that rejects `tools`
         // gets one retry with the compact JSON protocol, not a failure.
         let schema = (!protocol.reduced && allow_tools && self.endpoint != LOCAL)
-            .then(|| tool_schema(!self.cloud()));
+            .then(|| tool_schema(!self.cloud(), self.show_project_file));
         let native_tools = schema.as_ref().is_some_and(|tools| {
             let cost = (tools.to_string().len() as u64).div_ceil(3);
             cost + u64::from(output) + 64 <= remaining
@@ -461,10 +464,12 @@ impl Settings {
             Ok(Some(chunk)) => Some(chunk),
             Ok(None) => None,
             Err(e) => {
-                // A stream that dies before producing any text can be
-                // retried wholesale; nothing was shown to the user or
-                // executed yet. Mid-stream breaks still fail the call.
-                if stream.text.is_empty() && retries_left > 0 {
+                // A partial proposal has no effect until Decoder::finish.
+                // Discard it completely before retrying this one inference.
+                if !stream.ended && (stream.text.is_empty() || allow_tools) && retries_left > 0 {
+                    if !stream.text.is_empty() {
+                        update("");
+                    }
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     return Box::pin(self.complete_in_turn_inner(
                         client,
@@ -485,7 +490,13 @@ impl Settings {
                 break;
             }
         }
-        if !stream.ended && stream.text.is_empty() && retries_left > 0 {
+        // Some compatible providers send one JSON reply without a trailing
+        // newline. Decode it before deciding whether the connection was lost.
+        stream.push(b"\n", &mut update)?;
+        if !stream.ended && (stream.text.is_empty() || allow_tools) && retries_left > 0 {
+            if !stream.text.is_empty() {
+                update("");
+            }
             tokio::time::sleep(Duration::from_secs(1)).await;
             return Box::pin(self.complete_in_turn_inner(
                 client,
@@ -497,7 +508,6 @@ impl Settings {
             ))
             .await;
         }
-        stream.push(b"\n", &mut update)?;
         let usage = stream.usage.unwrap_or_else(|| Usage {
             prompt: estimate(messages),
             output: (stream.text.len() as u64).div_ceil(3),
@@ -514,7 +524,7 @@ impl Settings {
 /// OpenAI-style function schema mirroring the compact JSON tool kinds,
 /// so servers with native tool calling can return structured calls
 /// (assembled by Decoder into the same {"tool": ...} object).
-fn tool_schema(consult: bool) -> Value {
+fn tool_schema(consult: bool, show_file: bool) -> Value {
     let f = |name: &str, description: &str, properties: Value, required: &[&str]| {
         json!({"type": "function", "function": {"name": name, "description": description,
             "parameters": {"type": "object", "properties": properties, "required": required, "additionalProperties": true}}})
@@ -588,9 +598,15 @@ fn tool_schema(consult: bool) -> Value {
         ),
         f(
             "delegate",
-            "Launch a read-only subagent (own context, read/search tools only) for a focused subtask; it returns a summary you verify yourself.",
-            json!({"role": {"type": "string", "enum": ["explore", "architecture", "security", "tests"]}, "task": {"type": "string"}}),
+            "Launch a read-only subagent (own context, read/search tools only) for a focused subtask; it returns a summary or an implementation proposal you verify and apply yourself. Set await=false to run it in the background and collect the result later with await_delegate.",
+            json!({"role": {"type": "string", "enum": ["explore", "architecture", "security", "tests", "implementation"]}, "task": {"type": "string"}, "await": {"type": "boolean"}}),
             &["role", "task"]
+        ),
+        f(
+            "await_delegate",
+            "Collect a background delegate job started with await=false by its id.",
+            json!({"id": {"type": "string"}}),
+            &["id"]
         ),
         f(
             "browser",
@@ -599,6 +615,17 @@ fn tool_schema(consult: bool) -> Value {
             &["action"]
         ),
     ]);
+    if show_file {
+        let actions = if cfg!(target_os = "macos") {
+            json!(["editor", "finder"])
+        } else {
+            json!(["editor"])
+        };
+        value.as_array_mut().unwrap().push(f(
+            "show_file","With owner approval, show a project file in EARAI at a line or select it in Finder.",
+            json!({"action":{"type":"string","enum":actions},"path":{"type":"string"},"line":{"type":"integer","minimum":1}}),
+            &["action","path"]));
+    }
     if !consult {
         value
             .as_array_mut()
@@ -1347,7 +1374,7 @@ mod tests {
     use super::*;
     #[test]
     fn agent_env_tools_exposed() -> Result<()> {
-        let schema = tool_schema(true);
+        let schema = tool_schema(true, false);
         let names: Vec<&str> = schema
             .as_array()
             .unwrap()
@@ -1368,7 +1395,7 @@ mod tests {
     }
     #[test]
     fn run_tool_exposes_per_command_runtime() -> Result<()> {
-        let schema = tool_schema(true);
+        let schema = tool_schema(true, false);
         let run = schema
             .as_array()
             .unwrap()
@@ -1528,7 +1555,7 @@ mod tests {
             serde_json::from_str(include_str!("model/secret_cases.json")).unwrap();
         let (mut tp, mut fp, mut missed, mut tn) = (0, 0, 0, 0);
         for (idx, (blocked, value)) in cases.into_iter().enumerate() {
-            let body = json!({"messages":[value],"model":"local","tools":tool_schema(false)});
+            let body = json!({"messages":[value],"model":"local","tools":tool_schema(false,false)});
             // Handled = blocked outright or redacted on egress (the
             // secret value no longer appears in the outbound copy).
             let actual = match cloud_body(&body) {

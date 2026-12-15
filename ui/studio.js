@@ -187,6 +187,7 @@ export function studio({
   }
   function resetView() {
     ++serial
+    pendingFrame = null
     stopFeed()
     scrolling = null
     frameId = 0
@@ -400,8 +401,20 @@ export function studio({
   function release(src) {
     if (src?.startsWith('blob:')) URL.revokeObjectURL(src)
   }
+  // Decode at most one image per display tick. Until then only retain
+  // the newest complete frame, including across poll/stream races.
+  let pendingFrame, paintTick
   function paint(data) {
-    if ((!data.frame && !data.blob) || blank || data.tab !== tab || data.frameId < frameId) return
+    if ((!data.frame && !data.blob) || blank || data.tab !== tab || data.frameId <= frameId) return
+    if (pendingFrame?.tab === tab && pendingFrame.frameId >= data.frameId) return
+    pendingFrame = data
+    if (!paintTick) paintTick = requestAnimationFrame(paintLatest)
+  }
+  function paintLatest() {
+    paintTick = 0
+    const data = pendingFrame
+    pendingFrame = null
+    if (!data || blank || data.tab !== tab || data.frameId <= frameId) return
     frameId = data.frameId || 0
     lastFrame = performance.now()
     const previous = live.src
@@ -469,6 +482,7 @@ export function studio({
       } finally {
         if (id === serial) {
           if (!fast) waiting = Math.max(0, waiting - 1)
+          if (action === 'size') feedAt = 0
           if (foreground) deck.classList.remove('loading')
           lastInput = Date.now()
           if (!waiting && !blank && !reading && action !== 'move' && (!fast || !feedAt)) scheduleFrame(1)
@@ -516,7 +530,7 @@ export function studio({
         ? 6
         : Date.now() - lastInput < 1700
           ? 65
-          : 215,
+          : 600,
     )
   }
   poll()
