@@ -555,5 +555,6 @@
   "Выполняю задачу": "Working",
   "Подготовить продолжение": "Prepare to continue",
   "Запрашиваю короткую правку": "Requesting a smaller edit",
-  "Лимит": "Up to"
+  "Лимит": "Up to",
+  "шагов. Вызовы помощников и повторы оплачиваются по тарифу провайдера": "steps. Additional assistant calls and retries may incur provider charges"
 }

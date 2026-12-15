@@ -114,7 +114,8 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             assert "80" in page.inner_text("#taskStatus")
             page.press("#prompt", "Enter")
             page.wait_for_selector("[data-do=resume]")
-            assert not page.is_visible("#taskStatus") and len(requests) == 6
+            assert not page.is_visible("#taskStatus") and len(requests) == 4
+            assert ["tools" in req for req in requests] == [True, False, False, False]
             page.click("[data-do=resume]")
             draft = page.input_value("#prompt")
             assert draft.startswith("Resume") and draft.endswith("Keep my unsent draft")

@@ -101,6 +101,28 @@ fn private_host(host: &str) -> bool {
     false
 }
 
+/// Only the executor loop retains a negotiated request format. Never store
+/// this in a profile or reuse it across turns, providers or models.
+#[derive(Default)]
+pub struct TurnProtocol {
+    reduced: bool,
+}
+
+fn reduce_payload(payload: &mut Value) {
+    if let Some(fields) = payload.as_object_mut() {
+        for key in [
+            "stream_options",
+            "reasoning_budget_tokens",
+            "tools",
+            "tool_choice",
+            "reasoning",
+            "reasoning_effort",
+        ] {
+            fields.remove(key);
+        }
+    }
+}
+
 impl Settings {
     pub fn check(&mut self) -> Result<()> {
         ensure!(
@@ -283,6 +305,24 @@ impl Settings {
         client: &Client,
         messages: &[Value],
         allow_tools: bool,
+        update: impl FnMut(&str),
+    ) -> Result<(String, Usage, Option<String>)> {
+        self.complete_in_turn(
+            client,
+            messages,
+            allow_tools,
+            &mut TurnProtocol::default(),
+            update,
+        )
+        .await
+    }
+
+    pub async fn complete_in_turn(
+        &self,
+        client: &Client,
+        messages: &[Value],
+        allow_tools: bool,
+        protocol: &mut TurnProtocol,
         mut update: impl FnMut(&str),
     ) -> Result<(String, Usage, Option<String>)> {
         let remaining = u64::from(self.context_limit).saturating_sub(estimate(messages));
@@ -326,7 +366,8 @@ impl Settings {
         // Native function calling everywhere except the bundled
         // text-protocol driver endpoint. A server that rejects `tools`
         // gets one retry with the compact JSON protocol, not a failure.
-        let schema = (allow_tools && self.endpoint != LOCAL).then(|| tool_schema(!self.cloud()));
+        let schema = (!protocol.reduced && allow_tools && self.endpoint != LOCAL)
+            .then(|| tool_schema(!self.cloud()));
         let native_tools = schema.as_ref().is_some_and(|tools| {
             let cost = (tools.to_string().len() as u64).div_ceil(3);
             cost + u64::from(output) + 64 <= remaining
@@ -334,6 +375,9 @@ impl Settings {
         if native_tools {
             payload["tools"] = schema.unwrap();
             payload["tool_choice"] = json!("auto");
+        }
+        if protocol.reduced {
+            reduce_payload(&mut payload);
         }
         let mut payload = if self.cloud() {
             cloud_body(&payload)?
@@ -344,7 +388,7 @@ impl Settings {
         // retry with backoff so a long agent run survives a blip
         // instead of dying mid-task. The 400/422 strip-retry for
         // unsupported payload fields stays a separate one-shot path.
-        let mut stripped = false;
+        let mut stripped = protocol.reduced;
         let mut attempt = 0u32;
         let mut response = loop {
             let sent = self
@@ -364,25 +408,19 @@ impl Settings {
                 }
             };
             if response.status().is_success() {
+                protocol.reduced = stripped;
                 break response;
             }
-            let stripable = !stripped
+            if !stripped
                 && matches!(response.status().as_u16(), 400 | 422)
                 && (native_tools
                     || payload.get("reasoning").is_some()
                     || payload.get("reasoning_effort").is_some()
-                    || self.qwen());
-            if stripable {
+                    || payload.get("stream_options").is_some()
+                    || self.qwen())
+            {
                 stripped = true;
-                payload.as_object_mut().unwrap().remove("stream_options");
-                payload
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("reasoning_budget_tokens");
-                payload.as_object_mut().unwrap().remove("tools");
-                payload.as_object_mut().unwrap().remove("tool_choice");
-                payload.as_object_mut().unwrap().remove("reasoning");
-                payload.as_object_mut().unwrap().remove("reasoning_effort");
+                reduce_payload(&mut payload);
                 payload = if self.cloud() {
                     cloud_body(&payload)?
                 } else {

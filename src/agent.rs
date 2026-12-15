@@ -1120,6 +1120,7 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
     let mut recent_reads = progress::Reads::default();
     let task = messages[base - 1]["content"].as_str().unwrap().to_owned();
     let mut nudges = 0;
+    let mut protocol = model::TurnProtocol::default();
     for pass in 0..cfg.step_limit {
         let final_pass = pass + 1 == cfg.step_limit;
         if final_pass {
@@ -1160,10 +1161,11 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
             json!({"event":"usage","usage":{"prompt":model::estimate(&messages),"output":0,"estimated":true}}),
         );
         let completion = cfg
-            .complete(
+            .complete_in_turn(
                 &app.client,
                 &messages,
                 cfg.mode != "chat" && !final_pass,
+                &mut protocol,
                 |raw| {
                     let text = model::visible(raw);
                     if cfg.mode != "chat" && text.len() <= 262_144 && looks_like_tool_start(text) {
