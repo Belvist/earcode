@@ -41,9 +41,8 @@ class FakeProvider(BaseHTTPRequestHandler):
             stream_tries[0]+=1
             self.send_response(200)
             self.send_header('Content-Type','text/event-stream')
-            self.send_header('Content-Length','500')
             self.end_headers()
-            self.wfile.write(b'data: {"choices":[{"delta":{"content":"partial')
+            self.wfile.write(b'data: {"choices":[{"delta":{"content":"partial "}}]}\n\n')
             self.close_connection=True
             return
         elif '"text":"Stream please"' in last_str:
@@ -55,6 +54,19 @@ class FakeProvider(BaseHTTPRequestHandler):
             parallel_started[0]=2; reply=json.dumps({"tool":"await_delegate","id":m.group(1) if m else "missing"})
         elif parallel_started[0]==2 and last_str.startswith("Tool result (await_delegate)"):
             parallel_started[0]=3; reply="Parallel done."
+        elif '"text":"Impl please"' in last_str:
+            reply='{"tool":"delegate","role":"implementation","task":"Fix the subtraction in total.py"}'
+        elif 'Applied in disposable copy' in last_str:
+            reply='{"tool":"edit","path":"total.py","old":"a - b","new":"a + b"}'
+        elif 'disposable copy' in joined and 'autonomous subagent' in joined:
+            if last_str.startswith("Tool result (run)"):
+                reply="Fixed in copy; tests pass."
+            elif last_str.startswith("Tool result (edit)"):
+                reply='{"tool":"run","command":"python3 -m unittest"}'
+            elif last_str.startswith("Tool result (read)"):
+                reply='{"tool":"edit","path":"total.py","old":"a - b","new":"a + b"}'
+            else:
+                reply='{"tool":"read","path":"total.py"}'
         elif "autonomous subagent" in joined and "missing.py" in joined:
             if "def total" in last_str:
                 reply="Missing confirmed. Found total.py instead."
@@ -281,6 +293,9 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),F
                 assert any(s['kind']=='await_delegate' for s in t['steps']),t['steps']
                 assert any('Subagent report' in str(s.get('result','')) for s in t['steps']),t['steps']
                 assert t['answer']=='Parallel done.',t
+                t=api('send',prompt='Impl please',**args)
+                assert any(s['kind']=='delegate' and 'Applied in disposable copy' in str(s.get('result','')) for s in t['steps']),t['steps']
+                assert 'a + b' in (project/'total.py').read_text()
                 assert not errors,errors
                 print('AUTONOMY PASS: deliberate failure, automatic correction, local browser, protected tests, command, undo, reset')
             except Exception:

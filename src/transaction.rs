@@ -174,9 +174,42 @@ pub(crate) async fn create_shadow(
         .join("worktrees")
         .join(format!("{chat_id}-{turn_idx}-base"));
     let files = workspace::index(&project.root).await?;
+    // Generated/vendor trees are never copied into the shadow even
+    // when the project has no .gitignore for them: they are rebuildable
+    // artifacts, not source the agent should edit.
+    const SHADOW_SKIP: &[&str] = &[
+        "library",
+        "temp",
+        "logs",
+        "obj",
+        "bin",
+        ".git",
+        "node_modules",
+        "target",
+        ".next",
+        "deriveddata",
+        "pods",
+        ".gradle",
+        "__pycache__",
+        ".venv",
+        "venv",
+    ];
+    let files: Vec<String> = files
+        .into_iter()
+        .filter(|f| {
+            let mut parts = f.split('/');
+            let first = parts.next().unwrap_or("");
+            if f.contains('/') && matches!(first.to_ascii_lowercase().as_str(), "build" | "dist") {
+                return false;
+            }
+            !f.split('/')
+                .any(|c| SHADOW_SKIP.contains(&c.to_ascii_lowercase().as_str()))
+        })
+        .collect();
     ensure!(
-        files.len() < 5000,
-        "Проект слишком большой для изолированного запуска: лимит индекса 5000 файлов"
+        files.len() <= 50_000,
+        "Проект слишком большой для изолированной копии: {} файлов (лимит 50000). Добавьте исключения в .gitignore (Library/, Temp/, node_modules/) или откройте подпроект поменьше.",
+        files.len()
     );
     let _ = fs::remove_dir_all(&base);
     let _ = fs::remove_dir_all(&orig_base);
@@ -188,46 +221,49 @@ pub(crate) async fn create_shadow(
     let copy_result = (|| -> Result<()> {
         let mut total: u64 = 0;
         for f in &files {
-            let handle = workspace::open_file(&project.root, f)?;
-            // Fail fast on the declared size before buffering the
-            // whole file in memory; rechecked on actual bytes below.
+            let mut handle = workspace::open_file(&project.root, f)?;
+            // Fail fast on the declared size before copying; the
+            // streamed byte count is rechecked below.
             let meta = handle.metadata()?;
             let declared = meta.len();
             ensure!(
                 total
                     .checked_add(declared)
-                    .is_some_and(|t| t <= 1024 * 1024 * 1024),
-                "Проект слишком большой для изолированной копии"
+                    .is_some_and(|t| t <= 16 * 1024 * 1024 * 1024),
+                "Проект слишком большой для изолированной копии: больше 16 ГиБ после исключений. Добавьте генерируемые каталоги в .gitignore."
             );
             #[cfg(unix)]
             let exec = {
                 use std::os::unix::fs::PermissionsExt;
                 meta.permissions().mode() & 0o111 != 0
             };
-            let mut bytes = Vec::new();
-            {
-                use std::io::Read as _;
-                handle.take(declared + 1).read_to_end(&mut bytes)?;
-            }
-            ensure!(
-                bytes.len() as u64 == declared,
-                "Файл изменился во время копирования: {f}"
-            );
-            total += bytes.len() as u64;
-            ensure!(
-                total <= 1024 * 1024 * 1024,
-                "Проект слишком большой для изолированной копии"
-            );
             let dst = base.join(f);
             if let Some(p) = dst.parent() {
                 fs::create_dir_all(p)?;
             }
-            fs::write(&dst, &bytes)?;
             let odst = orig_base.join(f);
             if let Some(p) = odst.parent() {
                 fs::create_dir_all(p)?;
             }
-            fs::write(&odst, &bytes)?;
+            let mut d1 = fs::File::create(&dst)?;
+            let mut d2 = fs::File::create(&odst)?;
+            let mut copied: u64 = 0;
+            let mut buf = [0u8; 262_144];
+            loop {
+                use std::io::{Read as _, Write as _};
+                let n = handle.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                d1.write_all(&buf[..n])?;
+                d2.write_all(&buf[..n])?;
+                copied += n as u64;
+            }
+            ensure!(
+                copied == declared,
+                "Файл изменился во время копирования: {f}"
+            );
+            total += copied;
             #[cfg(unix)]
             if exec {
                 use std::os::unix::fs::PermissionsExt;
@@ -1350,6 +1386,22 @@ mod tests {
                 fs::read(base.join("run.sh"))?
             );
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn shadow_handles_many_files_and_skips_generated() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let root = d.path().canonicalize()?;
+        for i in 0..5100 {
+            fs::write(root.join(format!("f{i}.txt")), "x")?;
+        }
+        fs::create_dir_all(root.join("Library"))?;
+        fs::write(root.join("Library/big.bin"), vec![0u8; 1024 * 1024])?;
+        let project = Project::new(root.clone(), d.path().join("data"));
+        let (shadow, _base) = create_shadow(&project, "big1", 0).await?;
+        assert_eq!(fs::read(shadow.join("f5099.txt"))?, b"x");
+        assert!(!shadow.join("Library/big.bin").exists());
         Ok(())
     }
 

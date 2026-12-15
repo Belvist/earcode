@@ -449,8 +449,15 @@ impl Settings {
                 408 | 429 | 500 | 502 | 503 | 504
             ) && attempt < 2
             {
+                let retry_after = response
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .unwrap_or(0)
+                    .min(60);
                 attempt += 1;
-                tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
+                tokio::time::sleep(Duration::from_secs((1u64 << attempt).max(retry_after))).await;
                 continue;
             }
             bail!("HTTP {}", response.status());
@@ -466,7 +473,7 @@ impl Settings {
             Err(e) => {
                 // A partial proposal has no effect until Decoder::finish.
                 // Discard it completely before retrying this one inference.
-                if !stream.ended && (stream.text.is_empty() || allow_tools) && retries_left > 0 {
+                if !stream.ended && retries_left > 0 {
                     if !stream.text.is_empty() {
                         update("");
                     }
@@ -493,7 +500,7 @@ impl Settings {
         // Some compatible providers send one JSON reply without a trailing
         // newline. Decode it before deciding whether the connection was lost.
         stream.push(b"\n", &mut update)?;
-        if !stream.ended && (stream.text.is_empty() || allow_tools) && retries_left > 0 {
+        if !stream.ended && retries_left > 0 {
             if !stream.text.is_empty() {
                 update("");
             }
@@ -598,7 +605,7 @@ fn tool_schema(consult: bool, show_file: bool) -> Value {
         ),
         f(
             "delegate",
-            "Launch a read-only subagent (own context, read/search tools only) for a focused subtask; it returns a summary or an implementation proposal you verify and apply yourself. Set await=false to run it in the background and collect the result later with await_delegate.",
+            "Launch a subagent (own context) for a focused subtask; it returns a summary you verify yourself. The implementation role edits and tests in a disposable copy and returns the applied diff with test evidence. Set await=false to run it in the background and collect the result later with await_delegate.",
             json!({"role": {"type": "string", "enum": ["explore", "architecture", "security", "tests", "implementation"]}, "task": {"type": "string"}, "await": {"type": "boolean"}}),
             &["role", "task"]
         ),
