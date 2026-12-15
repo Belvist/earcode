@@ -27,11 +27,19 @@ const CODE_EXTS: &[&str] = &[
 
 fn allowed(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    !name.chars().any(char::is_control)
+    // Keep rollback bundles out of indexing and snapshots. They are large
+    // application artifacts, not source files, and may contain bundled Node.
+    !n.starts_with("earai.app.old-")
+        && !name.chars().any(char::is_control)
         && (!n.starts_with('.')
             || matches!(
                 n.as_str(),
-                ".gitignore" | ".editorconfig" | ".env.example" | ".prettierrc"
+                ".gitignore"
+                    | ".editorconfig"
+                    | ".env.example"
+                    | ".prettierrc"
+                    | ".github"
+                    | "workflows"
             ))
         && !matches!(
             n.as_str(),
@@ -786,9 +794,17 @@ mod tests {
         ] {
             assert!(!allowed(bad), "{bad}");
         }
-        for good in ["notes.md", ".env.example", "env.example", "myenv.txt"] {
+        for good in [
+            "notes.md",
+            ".env.example",
+            "env.example",
+            "myenv.txt",
+            ".github",
+            "workflows",
+        ] {
             assert!(allowed(good), "{good}");
         }
+        assert!(!allowed("EARAI.app.old-75005"));
     }
     #[test]
     fn review_and_undo_guard_user_changes() -> Result<()> {

@@ -462,8 +462,8 @@ fn tool_schema(consult: bool) -> Value {
         ),
         f(
             "run",
-            "Run a shell command in an offline container.",
-            json!({"command": {"type": "string"}}),
+            "Run a shell command in an offline container. Select python, node or rust for this command when the project contains multiple languages; omit runtime to use the project default.",
+            json!({"command": {"type": "string"}, "runtime": {"type": "string", "enum": ["auto", "python", "node", "rust"]}}),
             &["command"]
         ),
         f(
@@ -1222,6 +1222,25 @@ pub async fn driver(action: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn run_tool_exposes_per_command_runtime() -> Result<()> {
+        let schema = tool_schema(true);
+        let run = schema
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["function"]["name"] == "run")
+            .context("run tool missing")?;
+        assert_eq!(
+            run["function"]["parameters"]["properties"]["runtime"]["enum"],
+            json!(["auto", "python", "node", "rust"])
+        );
+        assert_eq!(
+            run["function"]["parameters"]["required"],
+            json!(["command"])
+        );
+        Ok(())
+    }
     #[test]
     fn split_sse() -> Result<()> {
         let mut s = Decoder {
