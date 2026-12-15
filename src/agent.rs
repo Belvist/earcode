@@ -1273,7 +1273,8 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
                 return Ok(TaskOutcome::Incomplete);
             }
             if cfg.mode == "agent"
-                && (cfg.autonomous || cfg.long_task)
+                && cfg.autonomous
+                && !cfg.long_task
                 && !inspected_nudge
                 && turn.steps.is_empty()
             {
@@ -1285,7 +1286,6 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
                 continue;
             }
             let missing_work = cfg.long_task
-                && !inspected_nudge
                 && (progress::plan(&turn.steps).is_none()
                     || !turn.steps.iter().any(|s| {
                         s["state"] == "ok"
