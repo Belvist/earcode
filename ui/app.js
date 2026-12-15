@@ -3,6 +3,7 @@ import { doctor, introduction } from './start.js'
 import { openLab, guide } from './lab.js'
 import { preferences, cloud, provider, applyFont, supportsEffort } from './settings.js'
 let autonomous = false
+let longTask = false
 let updateProbedAt = 0
 let updateTag = ''
 let updateProbing = false
@@ -182,10 +183,15 @@ async function saveSettings(change, credentials = {}) {
     settings: { ...state.settings, ...change },
     ...credentials,
   })
+  if (state.settings.update_channel !== settings.update_channel) {
+    updateTag = ''
+    $('#updatePill').hidden = true
+    updateProbedAt = 0
+  }
   state.settings = settings
   Object.assign(state, profile)
   if (old !== state.settings.endpoint || oldModel !== state.settings.model || state.settings.mode !== 'agent')
-    autonomous = false
+    autonomous = longTask = false
   if (old !== state.settings.endpoint || credentials.api_key || credentials.forget_key)
     connection = { online: false, models: [] }
 
@@ -275,6 +281,7 @@ function renderControls() {
     }
   }
   $('#model').title = model
+  if (!busy) taskStatus()
   web.syncMode(mode)
   const button = $('#send')
   button.innerHTML = icon(busy ? 'Square' : 'ArrowUp')
@@ -295,6 +302,7 @@ async function probeUpdate() {
   updateProbing = true
   try {
     const r = await api('update_check')
+    if (r?.error) return false
     const pill = $('#updatePill')
     if (r?.update && r.latest) {
       updateTag = r.latest
@@ -357,6 +365,10 @@ async function driver(op, then) {
   toast(op === 'up' ? 'Qwen4 подключена' : 'Сервер остановлен')
   if (then) await then()
 }
+function canReload() {
+  return !busy && !driverBusy && !dirtyFiles.size && !input.value.trim() && !attachments.length &&
+    ![...pendingPrompts.values()].some((x) => x?.text || x?.prompt || x?.files?.length)
+}
 function settings(initial = 0) {
   if (remote) return
   idle()
@@ -376,11 +388,7 @@ function settings(initial = 0) {
       renderControls()
     },
     initial: typeof initial === 'number' ? initial : 0,
-    canReload: () =>
-      !dirtyFiles.size &&
-      !input.value.trim() &&
-      !attachments.length &&
-      ![...pendingPrompts.values()].some((x) => x?.text || x?.prompt || x?.files?.length),
+    canReload,
   })
 }
 function renderChats() {
@@ -704,6 +712,8 @@ function setPrompt(text) {
 const pendingPrompts = new Map()
 let chatRequest = 0
 function switchChat(next) {
+  longTask = false
+  taskStatus()
   const key = chat?.id || ''
   if (input.value || attachments.length)
     pendingPrompts.set(key, { text: input.value, files: attachments.slice() })
@@ -734,6 +744,7 @@ const lastSaves = new Map()
 function init(data) {
   lastSaves.clear()
   web.resetView()
+  longTask = false
   autonomous = false
   state.private = false
   Object.assign(state, data)
@@ -1283,7 +1294,7 @@ function renderMessages() {
       <div class="byline line"><span class="mark"></span>EARAI<button data-do="responseInfo" data-value="${i}" title="Сведения о модели"><span class="truncate">${esc(modelName(t.reported_model || t.model))}</span>${icon('ChevronDown', 12)}</button></div>
       <div class="steps">${t.steps.map(stepCard).join('')}</div>${proof(t)}
       <div class="prose"></div><div class="progress"></div>
-      ${t.error ? `<div class="notice">${esc(message(t.error))}${btn('retry', 'RotateCcw', 'Вернуть запрос в поле ввода', i, 'Повторить')}</div>` : ''}
+      ${t.error ? `<div class="notice">${esc(message(t.error))}${t.outcome === 'incomplete' && i === chat.turns.length - 1 ? btn('resume', 'RotateCcw', 'Подготовить продолжение', i, 'Продолжить') : btn('retry', 'RotateCcw', 'Вернуть запрос в поле ввода', i, 'Повторить')}</div>` : ''}
       ${t.elapsed ? `<div class="turnActions line">${t.answer ? btn('copy', 'Copy', 'Скопировать ответ', i) : ''}${t.error ? '' : btn('retry', 'RotateCcw', 'Вернуть запрос в поле ввода', i)}<small>${(t.elapsed / 1000).toFixed(1)} с</small></div>` : ''}`
     prose(
       node.querySelector('.prose'),
@@ -1295,6 +1306,17 @@ function renderMessages() {
   scrollEnd()
 }
 const last = (sel) => messages.lastElementChild.querySelector(sel)
+function taskStatus(turn, pass, limit) {
+  const row = $('#taskStatus')
+  const active = !!turn && turn.mode === 'agent'
+  row.hidden = !active && !longTask
+  if (row.hidden) return
+  const plan = turn?.steps.findLast((s) => s.items && s.kind === 'plan')
+  const title = plan?.items[plan.done] || (active ? 'Выполняю задачу' : 'Длинная задача')
+  const budget = limit || Math.max(80, state.settings.step_limit || 32)
+  const counter = active ? `Шаг ${pass} / ${budget}` : `Лимит ${budget} шагов · один запрос`
+  row.innerHTML = `${icon('ListChecks',15)}<span class="truncate" title="${esc(title)}">${esc(title)}</span><small>${counter}</small>${active ? '' : btn('longTask','X','Обычный режим')}`
+}
 function waiting(text) {
   waitingSince = Date.now()
   last('.progress').innerHTML =
@@ -1323,11 +1345,12 @@ async function send(confirmed = '', remember = false) {
     return
   }
   // A slow model start must never send a draft the user changed in the meantime.
+  const extended = longTask && !remote && state.settings.mode === 'agent'
   const requestChat = chat,
     requestFiles = attachments.slice(),
     root = state.root
   const changed = () =>
-    chat !== requestChat ||
+    chat !== requestChat || longTask !== extended ||
     input.value.trim() !== prompt ||
     state.root !== root ||
     requestFiles.length !== attachments.length ||
@@ -1358,7 +1381,8 @@ async function send(confirmed = '', remember = false) {
         ' · ' +
         state.settings.model +
         '\n' +
-        'Провайдер получит текущий запрос, контекст чата, вложения и результаты инструментов. Возможна плата за использование.',
+        'Провайдер получит текущий запрос, контекст чата, вложения и результаты инструментов. Возможна плата за использование.' +
+        (extended ? `\n\nДлинная задача · ${Math.max(80, state.settings.step_limit || 32)} шагов. Вызовы помощников и повторы оплачиваются по тарифу провайдера.` : ''),
       'Отправить',
       () => {
         const remember = $('#rememberCloud')?.checked
@@ -1376,6 +1400,8 @@ async function send(confirmed = '', remember = false) {
   ++chatRequest
   pendingPrompts.delete(chat?.id || '')
   showChat()
+  longTask = false
+  taskStatus()
   busy = 'send'
   renderControls()
   closeMenu()
@@ -1414,6 +1440,7 @@ async function send(confirmed = '', remember = false) {
         files: t.files,
         mode: t.mode,
         team: t.mode === 'chat' || remote || cloud(state.settings) ? 0 : team,
+        long_task: extended,
         autonomous: autonomous && !remote && t.mode === 'agent',
         confirm_endpoint: confirmed,
         remember_endpoint: remember || undefined,
@@ -1460,9 +1487,10 @@ async function send(confirmed = '', remember = false) {
           case 'retry':
             t.answer = ''
             last('.prose').replaceChildren()
-            waiting('Уточняю формат действия…')
+            waiting(e.reason === 'plan' ? 'Продолжаю по плану…' : e.reason === 'length' ? 'Запрашиваю короткую правку…' : 'Уточняю формат действия…')
             break
           case 'thinking':
+            if (e.pass) taskStatus(t, e.pass, e.limit)
             waiting('Модель думает…')
             break
           case 'text':
@@ -1862,11 +1890,18 @@ async function act(el) {
           .filter(([k]) => !remote || state.edit || k !== 'agent')
           .map(([k, [ic, l, d]]) => item('chooseMode', l, ic, k, d, k === state.settings.mode))
           .join('') +
+          (!remote && state.settings.mode === 'agent' ? '<hr>' + item('longTask','Длинная задача','ListChecks','',`Лимит ${Math.max(80,state.settings.step_limit || 32)} шагов · один запрос`,longTask) : '') +
           ($('#autonomy').hidden
             ? ''
             : '<hr>' + item('autonomy', $('#autonomy').title, 'Zap', '', '', autonomous)),
         'mode',
       )
+    case 'longTask':
+      idle()
+      longTask = !longTask
+      taskStatus()
+      input.focus()
+      return
     case 'chooseMode':
       await saveSettings({ mode: v })
       input.focus()
@@ -1931,6 +1966,8 @@ async function act(el) {
         'status',
       )
     case 'installUpdate': {
+      idle()
+      if (!canReload()) throw Error('Сначала сохраните файлы и черновики.')
       if (!updateTag) {
         const ok = await probeUpdate()
         if (!updateTag) {
@@ -1940,9 +1977,10 @@ async function act(el) {
       }
       return confirmAction(
         'Установить обновление?',
-        `Доступна версия ${updateTag}. Файлы и черновики сохраняются; приложение перезапустится при следующем запуске.`,
+        `Доступна версия ${updateTag}. На Mac приложение перезапустится автоматически. На Linux откройте его снова после установки.`,
         'Установить',
         async () => {
+          if (!canReload()) throw Error('Сначала сохраните файлы и черновики.')
           const r = await api('update_install', { latest: updateTag })
           const pill = $('#updatePill')
           updateTag = ''
@@ -1986,6 +2024,7 @@ async function act(el) {
         'Отменить правку',
         () => undo(v),
       )
+    case 'resume':
     case 'retry':
       idle()
       {
@@ -1993,7 +2032,7 @@ async function act(el) {
         const restore = () => {
           attachments = turn.files.slice()
           tags()
-          setPrompt(turn.prompt)
+          setPrompt(op === 'resume' ? 'Продолжи задачу. Сначала проверь текущее состояние файлов и незавершённые шаги.\n\n' + turn.prompt : turn.prompt)
         }
         if (input.value || attachments.length)
           return confirmAction(

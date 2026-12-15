@@ -31,6 +31,8 @@ pub struct Settings {
     pub reviewers: u8,
     #[serde(default)]
     pub step_limit: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update_channel: Option<String>,
     pub permit_commands: bool,
     #[serde(skip)]
     pub key: Option<String>,
@@ -39,6 +41,8 @@ pub struct Settings {
     pub allow_shell: bool,
     #[serde(skip)]
     pub autonomous: bool,
+    #[serde(skip)]
+    pub long_task: bool,
     #[serde(skip)]
     pub web_scope: Option<String>,
     #[serde(skip)]
@@ -61,11 +65,13 @@ impl Default for Settings {
             protect_tests: true,
             runtime: "auto".into(),
             reviewers: 0,
-            step_limit: 14,
+            step_limit: 32,
+            update_channel: None,
             permit_commands: true,
             key: None,
             allow_shell: true,
             autonomous: false,
+            long_task: false,
             web_scope: None,
             browser: None,
             mode: "agent".into(),
@@ -95,13 +101,42 @@ fn private_host(host: &str) -> bool {
     false
 }
 
+/// Only the executor loop retains a negotiated request format. Never store
+/// this in a profile or reuse it across turns, providers or models.
+#[derive(Default)]
+pub struct TurnProtocol {
+    reduced: bool,
+}
+
+fn reduce_payload(payload: &mut Value) {
+    if let Some(fields) = payload.as_object_mut() {
+        for key in [
+            "stream_options",
+            "reasoning_budget_tokens",
+            "tools",
+            "tool_choice",
+            "reasoning",
+            "reasoning_effort",
+        ] {
+            fields.remove(key);
+        }
+    }
+}
+
 impl Settings {
     pub fn check(&mut self) -> Result<()> {
+        ensure!(
+            matches!(
+                self.update_channel.as_deref(),
+                None | Some("stable" | "beta")
+            ),
+            "Unknown update channel"
+        );
         if self.step_limit == 0 {
-            self.step_limit = 14;
+            self.step_limit = 32;
         }
         ensure!(
-            (6..=40).contains(&self.step_limit),
+            (6..=120).contains(&self.step_limit),
             "Проверьте лимит шагов агента"
         );
         let mut url = Url::parse(self.endpoint.trim()).context("Неверный адрес сервера")?;
@@ -270,6 +305,24 @@ impl Settings {
         client: &Client,
         messages: &[Value],
         allow_tools: bool,
+        update: impl FnMut(&str),
+    ) -> Result<(String, Usage, Option<String>)> {
+        self.complete_in_turn(
+            client,
+            messages,
+            allow_tools,
+            &mut TurnProtocol::default(),
+            update,
+        )
+        .await
+    }
+
+    pub async fn complete_in_turn(
+        &self,
+        client: &Client,
+        messages: &[Value],
+        allow_tools: bool,
+        protocol: &mut TurnProtocol,
         mut update: impl FnMut(&str),
     ) -> Result<(String, Usage, Option<String>)> {
         let remaining = u64::from(self.context_limit).saturating_sub(estimate(messages));
@@ -313,7 +366,8 @@ impl Settings {
         // Native function calling everywhere except the bundled
         // text-protocol driver endpoint. A server that rejects `tools`
         // gets one retry with the compact JSON protocol, not a failure.
-        let schema = (allow_tools && self.endpoint != LOCAL).then(|| tool_schema(!self.cloud()));
+        let schema = (!protocol.reduced && allow_tools && self.endpoint != LOCAL)
+            .then(|| tool_schema(!self.cloud()));
         let native_tools = schema.as_ref().is_some_and(|tools| {
             let cost = (tools.to_string().len() as u64).div_ceil(3);
             cost + u64::from(output) + 64 <= remaining
@@ -321,6 +375,9 @@ impl Settings {
         if native_tools {
             payload["tools"] = schema.unwrap();
             payload["tool_choice"] = json!("auto");
+        }
+        if protocol.reduced {
+            reduce_payload(&mut payload);
         }
         let mut payload = if self.cloud() {
             cloud_body(&payload)?
@@ -331,7 +388,7 @@ impl Settings {
         // retry with backoff so a long agent run survives a blip
         // instead of dying mid-task. The 400/422 strip-retry for
         // unsupported payload fields stays a separate one-shot path.
-        let mut stripped = false;
+        let mut stripped = protocol.reduced;
         let mut attempt = 0u32;
         let mut response = loop {
             let sent = self
@@ -351,25 +408,19 @@ impl Settings {
                 }
             };
             if response.status().is_success() {
+                protocol.reduced = stripped;
                 break response;
             }
-            let stripable = !stripped
+            if !stripped
                 && matches!(response.status().as_u16(), 400 | 422)
                 && (native_tools
                     || payload.get("reasoning").is_some()
                     || payload.get("reasoning_effort").is_some()
-                    || self.qwen());
-            if stripable {
+                    || payload.get("stream_options").is_some()
+                    || self.qwen())
+            {
                 stripped = true;
-                payload.as_object_mut().unwrap().remove("stream_options");
-                payload
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("reasoning_budget_tokens");
-                payload.as_object_mut().unwrap().remove("tools");
-                payload.as_object_mut().unwrap().remove("tool_choice");
-                payload.as_object_mut().unwrap().remove("reasoning");
-                payload.as_object_mut().unwrap().remove("reasoning_effort");
+                reduce_payload(&mut payload);
                 payload = if self.cloud() {
                     cloud_body(&payload)?
                 } else {
@@ -410,6 +461,9 @@ impl Settings {
             output: (stream.text.len() as u64).div_ceil(3),
             estimated: true,
         });
+        if allow_tools && stream.truncated && stream.ended {
+            return Err(OutputLimit(usage).into());
+        }
         let reported = stream.reported.take();
         Ok((stream.finish()?, usage, reported))
     }
@@ -999,6 +1053,15 @@ pub struct Usage {
     pub output: u64,
     pub estimated: bool,
 }
+
+#[derive(Debug)]
+pub struct OutputLimit(pub Usage);
+impl std::fmt::Display for OutputLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Не хватило токенов для кода. Увеличьте лимит ответа.")
+    }
+}
+impl std::error::Error for OutputLimit {}
 
 #[derive(Default)]
 struct Decoder {

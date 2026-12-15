@@ -33,6 +33,9 @@ pub fn load(home: &Path) -> Result<(Preferences, bool)> {
         // Validate fields independently so a new enum or malformed number
         // cannot erase the rest of the provider profile or project policy.
         let mut settings = json!(crate::model::Settings::default());
+        // None is omitted on the wire to preserve legacy profile shape.
+        // Include it in the known fields for per-field validation on restart.
+        settings["update_channel"] = Value::Null;
         for (name, v) in &value["settings"].as_object().unwrap().clone() {
             if settings.get(name).is_none() {
                 continue;
@@ -171,6 +174,34 @@ mod tests {
         assert!(recovered);
         assert_eq!(reloaded.settings.model, "demo");
         assert_eq!(reloaded.lab_required, prefs.lab_required);
+        Ok(())
+    }
+
+    #[test]
+    fn saved_channel_survives_restarts_and_independent_repairs() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let path = d.path().join("preferences.json");
+        for channel in ["stable", "beta"] {
+            let mut stored = json!({"settings":{"update_channel":channel,"step_limit":120}});
+            fs::write(&path, stored.to_string())?;
+            let (prefs, repaired) = load(d.path())?;
+            assert!(!repaired);
+            assert_eq!(prefs.settings.update_channel.as_deref(), Some(channel));
+            assert_eq!(prefs.settings.step_limit, 120);
+            stored["settings"]["step_limit"] = json!(-1);
+            fs::write(&path, stored.to_string())?;
+            let (prefs, repaired) = load(d.path())?;
+            assert!(repaired);
+            assert_eq!(prefs.settings.update_channel.as_deref(), Some(channel));
+        }
+        fs::write(
+            &path,
+            br#"{"settings":{"update_channel":"unknown","step_limit":14}}"#,
+        )?;
+        let (prefs, repaired) = load(d.path())?;
+        assert!(repaired);
+        assert_eq!(prefs.settings.update_channel, None);
+        assert_eq!(prefs.settings.step_limit, 14);
         Ok(())
     }
 

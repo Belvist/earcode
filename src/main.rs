@@ -412,7 +412,7 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             }
             result
         }
-        "update_check" if peer.is_none() => update::check().await,
+        "update_check" if peer.is_none() => update::check(cfg.update_channel.as_deref()).await,
         "update_install" if peer.is_none() => {
             let lock = idle()?;
             transaction::ready(&project)?;
@@ -420,7 +420,8 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                 app.temporary.lock().unwrap().is_none() && app.lab_cancel.lock().unwrap().is_none(),
                 "Close private chat and stop Lab first."
             );
-            let result = update::install(param(&v, "latest")?).await?;
+            let result =
+                update::install(param(&v, "latest")?, cfg.update_channel.as_deref()).await?;
             // Prevent another task from starting during the scheduled exit.
             std::mem::forget(lock);
             result
@@ -435,6 +436,7 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
         "init" => {
             let mut data = app.snapshot(v["deferFiles"] == true).await?;
             if peer.is_none() {
+                data["forced_channel"] = json!(update::forced_channel());
                 data["has_key"] = json!(cfg.key.is_some());
                 data["welcome"] = json!(app.welcome && !app.prefs.lock().unwrap().onboarded);
                 data["cloud_confirmed"] = json!(app.prefs.lock().unwrap().cloud_confirmed);
@@ -809,6 +811,14 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                 app.update(|p| p.cloud_confirmed = Some(cfg.endpoint.clone()))?;
             }
             cfg.memory &= !cfg.cloud() && peer.is_none();
+            if v["long_task"] == true {
+                ensure!(
+                    peer.is_none() && cfg.mode == "agent",
+                    "Long tasks require the owner in agent mode"
+                );
+                cfg.long_task = true;
+                cfg.step_limit = cfg.step_limit.max(80);
+            }
             if v["autonomous"] == true {
                 ensure!(
                     peer.is_none()
