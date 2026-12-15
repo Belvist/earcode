@@ -50,3 +50,9 @@ and [threat model](THREAT_MODEL.md) for coverage and residual risks.
 ## 2026-12-15 rc.13: unbounded agent budget
 
 - Agent mode no longer honors a user step limit: work continues until the plan/task completes, bounded by a 1000-pass safety ceiling plus action-window and error-streak guards against loops. Settings no longer exposes a step limit (persisted value kept for compatibility; plan/chat unchanged). Verified locally: cargo test, clippy/fmt, npm build, long_tasks/autonomy/ui/beta suites.
+
+## 2026-12-15 rc.14: git isolation, early-finish nudge
+
+- Agent git tool disables fsmonitor/external diff/textconv/pager/credential helpers and filters diff/status to workspace-visible paths, with a negative autonomy test (evil textconv/external drivers must not execute).
+- Agent mode nudges once when the model tries to finish without inspecting anything.
+- Verified locally: cargo test, clippy/fmt, autonomy suite. Parallel delegation, persistent task engine and code intelligence remain roadmap items (M3).

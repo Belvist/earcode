@@ -323,7 +323,20 @@ impl Settings {
         messages: &[Value],
         allow_tools: bool,
         protocol: &mut TurnProtocol,
+        update: impl FnMut(&str),
+    ) -> Result<(String, Usage, Option<String>)> {
+        self.complete_in_turn_inner(client, messages, allow_tools, protocol, update, 2)
+            .await
+    }
+
+    async fn complete_in_turn_inner(
+        &self,
+        client: &Client,
+        messages: &[Value],
+        allow_tools: bool,
+        protocol: &mut TurnProtocol,
         mut update: impl FnMut(&str),
+        retries_left: u32,
     ) -> Result<(String, Usage, Option<String>)> {
         let remaining = u64::from(self.context_limit).saturating_sub(estimate(messages));
         ensure!(
@@ -444,16 +457,45 @@ impl Settings {
             ..Default::default()
         };
         let mut received = 0usize;
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .context("Соединение с моделью прервано")?
-        {
+        while let Some(chunk) = match response.chunk().await {
+            Ok(Some(chunk)) => Some(chunk),
+            Ok(None) => None,
+            Err(e) => {
+                // A stream that dies before producing any text can be
+                // retried wholesale; nothing was shown to the user or
+                // executed yet. Mid-stream breaks still fail the call.
+                if stream.text.is_empty() && retries_left > 0 {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    return Box::pin(self.complete_in_turn_inner(
+                        client,
+                        messages,
+                        allow_tools,
+                        protocol,
+                        update,
+                        retries_left - 1,
+                    ))
+                    .await;
+                }
+                return Err(e).context("Соединение с моделью прервано");
+            }
+        } {
             received += chunk.len();
             ensure!(received <= 12 * 1024 * 1024, "Model response too large");
             if stream.push(&chunk, &mut update)? {
                 break;
             }
+        }
+        if !stream.ended && stream.text.is_empty() && retries_left > 0 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            return Box::pin(self.complete_in_turn_inner(
+                client,
+                messages,
+                allow_tools,
+                protocol,
+                update,
+                retries_left - 1,
+            ))
+            .await;
         }
         stream.push(b"\n", &mut update)?;
         let usage = stream.usage.unwrap_or_else(|| Usage {

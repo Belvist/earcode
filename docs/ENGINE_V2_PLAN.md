@@ -159,3 +159,12 @@ list, with this actual state:
   eight scenario executions (five `EARAI_FAULTPOINT` points + recovery-mid/recovery-metadata + sigkill-mid-turn) (`after-shadow`, `before-apply`,
   `apply-mid`, `after-apply` converge to the pre-task state;
   `after-mark` converges to the committed changeset).
+
+## M3 roadmap (from rc.13 audit)
+
+- M3.1 Persistent Task Engine: resume a long task across restarts with sandbox/plan/artifacts intact (currently Continue = new turn with prepared prompt).
+- M3.2 Cached Execution Runtime: reusable build containers/artifacts across run calls.
+- M3.3 Code intelligence: incremental symbol index / AST / LSP instead of text search.
+- M3.4 Parallel Agent Scheduler: concurrent delegate workers with independent results (today sequential).
+- M3.5 Git transactions: commit/branch tools beyond read-only status/diff/log/branch.
+- M3.6 Real-model benchmarks: 100+ tasks (bugs, features, refactors, security, browser) measuring success/tokens/time/regressions.

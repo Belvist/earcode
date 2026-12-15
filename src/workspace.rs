@@ -25,6 +25,12 @@ const CODE_EXTS: &[&str] = &[
     "swift", "kt", "cs", "vue", "svelte", "sh",
 ];
 
+pub(crate) fn path_visible(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && path.split('/').all(|c| !c.is_empty() && allowed(c))
+}
+
 fn allowed(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     // Keep rollback bundles out of indexing and snapshots. They are large
@@ -805,6 +811,10 @@ mod tests {
             assert!(allowed(good), "{good}");
         }
         assert!(!allowed("EARAI.app.old-75005"));
+        assert!(path_visible(".github/workflows/ci.yml"));
+        assert!(!path_visible(".env"));
+        assert!(!path_visible("src/.hidden/file.rs"));
+        assert!(path_visible("src/main.rs"));
     }
     #[test]
     fn review_and_undo_guard_user_changes() -> Result<()> {
