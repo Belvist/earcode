@@ -51,9 +51,93 @@ export function preferences({
   const s = state.settings
   const modal = document.querySelector('#modal')
   const $ = (id) => modal.querySelector('#' + id)
+  let lastSavedJson = null
+  let autosaveTimer = null
+  let autosaveBusy = false
+  function setSaveState(text) {
+    const el = $('autosaveState')
+    if (el) el.textContent = text
+  }
+  function collectSettings() {
+    const next = {
+      language: $('language').value,
+      update_channel: state.forced_channel ? s.update_channel : $('updateChannel').value || null,
+      endpoint: $('address').value.trim(),
+      model: $('modelId').value.trim(),
+      max_tokens: +$('limit').value,
+      context_limit: +$('ctx').value,
+      step_limit: s.step_limit || 32,
+      reasoning: +$('budget').value,
+      effort: ['off', 'low', 'medium', 'high', 'xhigh', 'max'].includes(s.effort) ? s.effort : 'off',
+      temperature: +$('temp').value,
+      theme: $('themeChoice').value,
+      compact: $('compactMode').checked,
+      memory: $('projectMemory').checked,
+      permit_commands: $('commands').checked,
+      protect_tests: $('protectTests').checked,
+      runtime: $('runtime').value,
+      reviewers: +$('teamSize').value,
+    }
+    if (next.max_tokens >= next.context_limit) {
+      selectTab(2)
+      throw Error('Лимит ответа должен быть меньше окна контекста.')
+    }
+    return next
+  }
+  async function autosaveNow(includeKey = false, strict = false) {
+    clearTimeout(autosaveTimer)
+    while (autosaveBusy) await new Promise((r) => setTimeout(r, 50))
+    let next
+    try {
+      next = collectSettings()
+    } catch (e) {
+      if (strict) throw e
+      setSaveState(e.message)
+      return false
+    }
+    const snap = JSON.stringify(next)
+    if (snap === lastSavedJson && !includeKey) return true
+    const reload = s.language !== next.language
+    if (reload && !canReload()) {
+      const msg = 'Сохраните правки и отправьте или очистите черновики перед сменой языка.'
+      $('language').value = s.language
+      if (strict) throw Error(msg)
+      setSaveState(msg)
+      return false
+    }
+    autosaveBusy = true
+    setSaveState('Сохранение…')
+    try {
+      await save(
+        next,
+        includeKey
+          ? { ...credentials(), remember_key: !$('rememberKey').disabled && $('rememberKey').checked }
+          : {},
+      )
+      lastSavedJson = snap
+      setTeam(cloud(next) ? 0 : +$('teamSize').value)
+      try {
+        localStorage.setItem('earai.font', $('fontSize').value)
+      } catch {}
+      applyFont()
+      setSaveState('Сохранено')
+      if (reload) location.reload()
+      return true
+    } catch (e) {
+      setSaveState(e.message || 'Не удалось сохранить')
+      return false
+    } finally {
+      autosaveBusy = false
+    }
+  }
+  function scheduleAutosave(includeKey = false) {
+    clearTimeout(autosaveTimer)
+    autosaveTimer = setTimeout(() => autosaveNow(includeKey), 600)
+  }
   dialog(
     'Настройки',
     `<div id="preferences">
+    <div id="autosaveState" class="hint" role="status"></div>
     <nav><strong class="prefBrand">EARAI <small>${esc(state.version)}</small></strong>${tabs.map(([ic, title], i) => `<button type="button" data-section="${i}">${icon(ic, 16)}${title}</button>`).join('')}</nav>
     <div class="prefPages">
       <section>
@@ -168,45 +252,12 @@ export function preferences({
         <div class="restorePreview">${state.previous_settings ? esc(state.previous_settings.model + ' · ' + state.previous_settings.endpoint) : 'Нет сохранённых изменений'}</div>
         <button type="button" id="restoreSettings" class="secondary" ${state.previous_settings ? '' : 'disabled'}>${icon('RotateCcw', 14)}Вернуть настройки</button>
       </section>
-    </div></div>${bottom('Сохранить')}`,
+    </div></div>${bottom('Готово')}`,
     async () => {
-      const language = $('language').value
-      const reload = s.language !== language
-      if (reload && !canReload())
-        throw Error('Сохраните правки и отправьте или очистите черновики перед сменой языка.')
-      const next = {
-        language,
-        update_channel: state.forced_channel ? s.update_channel : $('updateChannel').value || null,
-        endpoint: $('address').value.trim(),
-        model: $('modelId').value.trim(),
-        max_tokens: +$('limit').value,
-        context_limit: +$('ctx').value,
-        step_limit: s.step_limit || 32,
-        reasoning: +$('budget').value,
-        effort: ['off', 'low', 'medium', 'high', 'xhigh', 'max'].includes(s.effort) ? s.effort : 'off',
-        temperature: +$('temp').value,
-        theme: $('themeChoice').value,
-        compact: $('compactMode').checked,
-        memory: $('projectMemory').checked,
-        permit_commands: $('commands').checked,
-        protect_tests: $('protectTests').checked,
-        runtime: $('runtime').value,
-        reviewers: +$('teamSize').value,
+      if (await autosaveNow(true, true)) {
+        modal.close()
+        await check()
       }
-      if (next.max_tokens >= next.context_limit) {
-        selectTab(2)
-        throw Error('Лимит ответа должен быть меньше окна контекста.')
-      }
-      await save(next, {
-        ...credentials(),
-        remember_key: !$('rememberKey').disabled && $('rememberKey').checked,
-      })
-      setTeam(cloud(next) ? 0 : +$('teamSize').value)
-      localStorage.setItem('earai.font', $('fontSize').value)
-      applyFont()
-      modal.close()
-      if (reload) location.reload()
-      else await check()
     },
   )
   let forget = false,
@@ -217,6 +268,17 @@ export function preferences({
   function credentials() {
     return $('keyField').value ? { api_key: $('keyField').value } : forget ? { forget_key: true } : {}
   }
+  try {
+    lastSavedJson = JSON.stringify(collectSettings())
+  } catch {}
+  modal.addEventListener('input', (e) => {
+    if (e.target.id === 'modelId' || e.target.id === 'keyField') return
+    scheduleAutosave()
+  })
+  modal.addEventListener('change', (e) => {
+    if (e.target.id === 'keyField') scheduleAutosave(true)
+    else scheduleAutosave()
+  })
   const memory = async () => {
     const n = ++lookup
     const rows = await api('memory', { query: $('recallQuery').value })
@@ -286,7 +348,6 @@ export function preferences({
   showBudget()
   let modelsAttempt = 0
   function update() {
-    ++modelsAttempt
     const url = canonical($('address').value)
     const row = state.providers?.find((p) => p.endpoint === url)
     const saved = (row?.remember || row?.has_key || (url === s.endpoint && state.has_key)) && !forget
@@ -445,7 +506,7 @@ export function preferences({
       }
       return
     }
-    if (n !== modelsAttempt || !modal.open || $('address')?.value !== ep) return
+    if (!modal.open || $('address')?.value !== ep) return
     discovered = (result.model_info || result.models.map((id) => ({ id }))).map((m) => ({
       id: m.id,
       context: m.context || null,
