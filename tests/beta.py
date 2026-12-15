@@ -144,7 +144,7 @@ with tempfile.TemporaryDirectory() as tmp,ThreadingHTTPServer(('127.0.0.1',0),Mo
                     return lines[-1]['chat']
                 c=ask('quartz cache previous note')
                 r=ask('quartz lookup')
-                assert r['turns'][0]['memory'] and 'quartz cache' in seen[-1][-1]['content']
+                assert r['turns'][0]['memory'] and any('quartz cache' in m['content'] for m in seen[-1])
                 api('delete',{'id':c['id']})
                 assert not any(x['id']==c['id'] for x in api('memory',{'query':'quartz'}).json())
                 thread=ask('repeat-history')

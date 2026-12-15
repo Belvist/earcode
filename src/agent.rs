@@ -1272,8 +1272,7 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
             if cfg.mode == "agent" && trimmed.starts_with("BLOCKED:") {
                 return Ok(TaskOutcome::Incomplete);
             }
-            if cfg.mode == "agent" && !inspected_nudge && turn.steps.is_empty() && turn.memory == 0
-            {
+            if cfg.mode == "agent" && !inspected_nudge && turn.steps.is_empty() {
                 inspected_nudge = true;
                 messages.push(json!({"role":"assistant","content":clip(&answer, 900)}));
                 messages.push(json!({"role":"user","content":"Inspect the project with a single tool before answering, or reply again to confirm that no inspection is needed."}));
