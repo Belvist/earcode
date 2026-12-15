@@ -56,3 +56,10 @@ and [threat model](THREAT_MODEL.md) for coverage and residual risks.
 - Agent git tool disables fsmonitor/external diff/textconv/pager/credential helpers and filters diff/status to workspace-visible paths, with a negative autonomy test (evil textconv/external drivers must not execute).
 - Agent mode nudges once when the model tries to finish without inspecting anything.
 - Verified locally: cargo test, clippy/fmt, autonomy suite. Parallel delegation, persistent task engine and code intelligence remain roadmap items (M3).
+
+## 2026-12-15 rc.15
+
+- [Running tasks and provider access](RC15.md) covers the owner-only instruction inbox, explicit key unlock and independent helper jobs.
+- A new instruction can supersede an unexecuted proposal. Stop never auto-sends a draft. Interrupted inferences are retried before a tool is dispatched.
+- Tests exercise real file changes in disposable projects with a scripted model, including overlapping helpers, independent edit validation, approval withdrawal and undo.
+- Browser rendering uses the active stream and cropped frames on narrow displays. Host file presentation is restricted to approved editor and Finder requests.

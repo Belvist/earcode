@@ -71,6 +71,8 @@ fn endpoint(op: &str, cloud: bool) -> Option<&'static [Capability]> {
         "browser" | "frames" => &[BrowserInteraction, Network],
         "save" | "undo" => &[Write],
         "review" => &[ApproveChanges],
+        "steer" => &[Configure, Generate],
+        "unlock_provider" => &[Configure, AccessSecrets],
         "settings" | "restore_settings" | "bridge" => &[Configure, Network, AccessSecrets],
         "devices" => &[Configure, Network, ApproveChanges],
         "open" | "private" | "welcome" | "lab_require" | "lab_stop" => &[Configure],
@@ -89,7 +91,10 @@ pub struct ToolPermission(pub &'static [Capability]);
 pub fn tool(cfg: &Settings, kind: &str) -> Result<ToolPermission> {
     let agent = cfg.mode == "agent";
     let required: &[Capability] = match kind {
-        "list" | "search" | "read" | "plan" | "delegate" | "git" | "doctor" => &[Read],
+        "list" | "search" | "read" | "plan" | "delegate" | "await_delegate" | "git" | "doctor" => {
+            &[Read]
+        }
+        "show_file" if agent && cfg.show_project_file => &[Read],
         "consult" => &[Read, Generate],
         "write" | "edit" => &[Read, Write],
         "run" | "prepare" => &[Execute],
@@ -134,6 +139,8 @@ mod tests {
             for browser in [false, true] {
                 let who = Principal::Device { edit, browser };
                 for op in [
+                    "steer",
+                    "unlock_provider",
                     "terminal",
                     "settings",
                     "restore_settings",
@@ -164,7 +171,14 @@ mod tests {
             ..Default::default()
         };
         for kind in [
-            "approve", "commit", "settings", "secret", "run", "browser", "unknown",
+            "approve",
+            "commit",
+            "settings",
+            "secret",
+            "run",
+            "browser",
+            "show_file",
+            "unknown",
         ] {
             assert!(tool(&cfg, kind).is_err())
         }

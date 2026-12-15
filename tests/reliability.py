@@ -1,4 +1,5 @@
 """Exercise a real host across restarts with two disposable model endpoints."""
+import hashlib
 import json
 import os
 import platform
@@ -110,10 +111,12 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             page.wait_for_selector("#toast:visible")
             assert not page.is_visible("#modal") and page.input_value("#prompt") == "Keep my unsent draft"
             page.click("#mode")
-            page.click("[data-do=longTask]:visible")
-            assert "1000" in page.inner_text("#taskStatus")
+            page.wait_for_selector("[data-do=chooseMode]:visible")
+            assert page.locator("[data-do=longTask]").count() == 0
+            page.keyboard.press("Escape")
+            page.fill("#prompt", "Implement a note. Keep my unsent draft")
             page.press("#prompt", "Enter")
-            page.wait_for_selector("[data-do=resume]")
+            page.wait_for_selector("[data-do=resume]", timeout=30000)
             assert not page.is_visible("#taskStatus") and len(requests) == 4
             assert ["tools" in req for req in requests] == [True, False, False, False]
             page.click("[data-do=resume]")
@@ -159,13 +162,49 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             assert all(b"FIXTURE_" not in f.read_bytes() for f in home.rglob("*.json"))
         with host() as (_, api):
             try:
-                assert api("init")["has_key"]
+                assert not api("init")["has_key"]
+                assert api("unlock_provider",endpoint=b["endpoint"])["has_key"]
                 api("status")
                 assert calls[-1] == ("/b/models", "Bearer FIXTURE_PERSIST")
             finally:
                 api("settings", settings=b, forget_key=True)
             assert not api("init")["has_key"]
         print("System key storage round trip passed")
+    # A disposable legacy fixture exercises the real Unlock button without
+    # invoking system UI or using the user's keychain.
+    before = prefs.read_bytes()
+    saved = json.loads(before)
+    saved["providers"] = [{"endpoint": b["endpoint"], "model": "B", "remember": True}]
+    prefs.write_text(json.dumps(saved))
+    legacy = home / "provider-keys.json"
+    key_id = hashlib.sha256(os.fsencode(home.resolve()) + bytes(1) + b["endpoint"].encode()).hexdigest()
+    legacy.write_text(json.dumps({key_id: "FIXTURE_CACHED"}))
+    with host() as (url, api):
+        assert not api("init")["has_key"]
+        api("status")
+        assert calls[-1] == ("/b/models", None)
+        with sync_playwright() as pw:
+            browser = (pw.chromium if os.getenv("CHROMIUM") else pw.webkit).launch()
+            page = browser.new_page(viewport={"width": 1180, "height": 790})
+            page.set_default_timeout(12000)
+            page.goto(url)
+            page.locator("[data-do=settings]").first.click()
+            page.wait_for_selector("#unlockProvider:visible")
+            assert not api("init")["has_key"]
+            page.click("#unlockProvider")
+            page.wait_for_selector("#lockedKey", state="hidden")
+            assert api("init")["has_key"] and page.input_value("#keyField") == ""
+            assert "FIXTURE_CACHED" not in page.content()
+            browser.close()
+        api("status")
+        assert calls[-1] == ("/b/models", "Bearer FIXTURE_CACHED")
+        api("settings", settings=b, api_key="FIXTURE_SESSION", remember_key=False)
+        api("status")
+        assert calls[-1] == ("/b/models", "Bearer FIXTURE_SESSION")
+        assert json.loads(legacy.read_text())[key_id] == "FIXTURE_CACHED"
+        assert "FIXTURE_" not in prefs.read_text()
+    legacy.unlink()
+    prefs.write_bytes(before)
     prefs.write_bytes(b"{")
     with host() as (url, api):
         data = api("init")

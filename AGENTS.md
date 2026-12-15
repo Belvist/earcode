@@ -8,12 +8,12 @@ macOS app (`native/`, `scripts/package.sh`); Linux via `--web` binary.
 
 ## Commands
 
-- Rust tests: `cargo test --locked` (95 tests). Clippy gate:
+- Rust tests: `cargo test --locked` (98 tests). Clippy gate:
   `cargo clippy --locked --all-targets -- -D warnings`. `cargo fmt --check`.
 - Release binary: `cargo build --release --locked -j 3`.
 - Python suites (need a built binary, `EARAI_EXE` env, default
   `target/release/earai`): access, devices, autonomy, commits, lab,
-  preview, ui, layout, beta, browser, performance, scroll, clarity, security, fault_injection reliability and long_tasks. Also run `node tests/network.cjs`.
+  preview, ui, layout, beta, browser, performance, scroll, clarity, security, fault_injection reliability long_tasks and steering. Also run `node tests/network.cjs`.
   Full gate: `scripts/verify.sh` (needs packaged `EARAI.app`,
   `codesign`, `cargo-audit`, network for `npm audit`).
 - Package macOS app: `./scripts/package.sh` (runs `npm ci`, builds,
@@ -45,7 +45,12 @@ macOS app (`native/`, `scripts/package.sh`); Linux via `--web` binary.
   can send the executor back for one fix round. Lessons (failed step
   later fixed for the same kind+title) are kept in turn digests and
   boosted in recall ranking.
-- Long tasks: agent mode has no user-facing step cap (1000-pass safety ceiling; repeat/plan-stall guards still stop runaway loops). Persisted `step_limit` is compat-only (plan/chat). Owner-only `long_task` retained for compatibility. See `docs/RC12.md` and `tests/long_tasks.py`.
+- Long tasks: agent mode has no user-facing step cap (1000-pass safety ceiling; repeat/plan-stall guards still stop runaway loops). Persisted `step_limit` is compat-only (plan/chat). Owner-only `long_task` retained for compatibility. See `docs/RC15.md`, `tests/long_tasks.py` and `tests/steering.py`.
+- Owner follow-ups are bound to a chat and turn. Never start another turn
+  after Stop. Pending approvals are withdrawn on a changed task. Helpers
+  belong to one turn and can propose edits only. Host file presentation
+  requires approval even with autonomy. Keychain reads require an explicit
+  owner unlock and never run on profile load or polling.
 - Model discovery: /models keeps per-model context where reported
   (plus a conservative known-family table); Settings has a searchable
   model dropdown and auto-fills context unless edited manually.
@@ -68,7 +73,7 @@ easier over time; still verify every change with the gates above.
 
 ## State
 
-- 0.3.0-rc.14 (Cargo.toml; docs aligned). Ad-hoc signing
+- 0.3.0-rc.15 (Cargo.toml; docs aligned). Ad-hoc signing
   only — no Developer ID/notarization unless `scripts/notarize.sh`.
 - Uncommitted WIP at audit time (browser DPR frames/zoom, scroll and
   clarity tests) was completed and verified together with the audit

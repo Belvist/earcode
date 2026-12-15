@@ -78,6 +78,7 @@ struct Shared {
     prefs: Mutex<Preferences>,
     client: reqwest::Client,
     review: Mutex<Option<agent::Review>>,
+    inbox: Mutex<Option<agent::Inbox>>,
     lab_cancel: Mutex<Option<oneshot::Sender<()>>>,
     cancel: Mutex<Option<(String, oneshot::Sender<()>)>>,
     network: Mutex<Option<devices::Network>>,
@@ -123,9 +124,6 @@ impl Shared {
                 .cloned();
             if let Some(provider) = row {
                 settings.key = provider.session;
-                if settings.key.is_none() && provider.remember {
-                    settings.key = Some(vault::read(&self.home, &settings.endpoint)?);
-                }
             }
         }
         Ok(())
@@ -567,6 +565,49 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             }
             project.undo(param(&v, "id")?, param(&v, "step")?)?
         }
+        "unlock_provider" if peer.is_none() => {
+            let _lock = idle()?;
+            let endpoint = param(&v, "endpoint")?.to_owned();
+            let saved = app
+                .prefs
+                .lock()
+                .unwrap()
+                .providers
+                .iter()
+                .find(|p| p.endpoint == endpoint && p.remember)
+                .cloned()
+                .context("No saved key for this provider")?;
+            let key = if let Some(session) = saved.session {
+                session
+            } else {
+                let home = app.home.clone();
+                tokio::task::spawn_blocking(move || vault::read(&home, &saved.endpoint)).await??
+            };
+            let mut prefs = app.prefs.lock().unwrap();
+            let row = prefs
+                .providers
+                .iter_mut()
+                .find(|p| p.endpoint == endpoint && p.remember)
+                .context("Provider changed")?;
+            row.session = Some(key.clone());
+            if prefs.settings.endpoint == endpoint {
+                prefs.settings.key = Some(key);
+            }
+            json!({"has_key":prefs.settings.key.is_some(),"providers":prefs.public_providers()})
+        }
+        "steer" if peer.is_none() => {
+            let mut inbox = app.inbox.lock().unwrap();
+            let inbox = inbox
+                .as_mut()
+                .context("This task is no longer accepting updates")?;
+            let receipt = inbox.push(&v)?;
+            if inbox.pending()
+                && let Some(review) = app.review.lock().unwrap().take()
+            {
+                let _ = review.response.send(agent::Decision::Superseded);
+            }
+            receipt
+        }
         "settings" | "restore_settings" => {
             ensure!(peer.is_none(), "Only available on the host");
             let _lock = idle()?;
@@ -602,8 +643,11 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                     || v["remember_key"] != true,
                 "Forget a saved key before adding another connection."
             );
-            let remember = v["forget_key"] != true && v["remember_key"].as_bool().unwrap_or(stored);
-            if remember && (!stored || v.get("api_key").is_some()) {
+            // A typed session override must not delete or silently overwrite
+            // a previously saved key. Only Forget removes an existing key.
+            let save_key = v["forget_key"] != true && v["remember_key"] == true;
+            let remember = v["forget_key"] != true && (stored || save_key);
+            if save_key && (!stored || v.get("api_key").is_some()) {
                 let key = s.key.as_deref().context("Enter a key before saving it")?;
                 vault::write(&app.home, &s.endpoint, Some(key))?;
             } else if stored && !remember {
@@ -811,6 +855,7 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                 app.update(|p| p.cloud_confirmed = Some(cfg.endpoint.clone()))?;
             }
             cfg.memory &= !cfg.cloud() && peer.is_none();
+            cfg.show_project_file = peer.is_none() && cfg.mode == "agent";
             if v["long_task"] == true {
                 ensure!(
                     peer.is_none() && cfg.mode == "agent",
@@ -960,14 +1005,6 @@ async fn start() -> Result<(String, bool)> {
         .context("EARAI is already using this profile. Open its existing window.")?;
     let (mut prefs, recovered) = product::load(&home)?;
     prefs.settings.check()?;
-    if let Some(provider) = prefs
-        .providers
-        .iter_mut()
-        .find(|p| p.remember && p.endpoint == prefs.settings.endpoint)
-    {
-        provider.session = vault::read(&home, &provider.endpoint).ok();
-        prefs.settings.key = provider.session.clone();
-    }
     let exe = env::current_exe()?;
     let bundle = exe
         .ancestors()
@@ -1009,6 +1046,7 @@ async fn start() -> Result<(String, bool)> {
             .timeout(Duration::from_secs(900))
             .build()?,
         review: Mutex::default(),
+        inbox: Mutex::default(),
         lab_cancel: Mutex::default(),
         cancel: Mutex::default(),
         network: Mutex::default(),

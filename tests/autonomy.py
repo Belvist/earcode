@@ -1,13 +1,14 @@
 """A deliberately wrong patch, retry, offline test command, local browser and undo."""
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
-import json,os,subprocess,tempfile,threading
+import json,os,re,subprocess,tempfile,threading
 from playwright.sync_api import sync_playwright
 
 calls=[]
 flaky=[0]
 lazy=[0]
 stream_tries=[0]
+parallel_started=[0]
 original="def total(a,b):\n    return a - b\n"
 suite="import unittest\nfrom total import total\nclass T(unittest.TestCase):\n    def test_add(self):self.assertEqual(total(6,3),9)\n"
 class FakeProvider(BaseHTTPRequestHandler):
@@ -47,8 +48,20 @@ class FakeProvider(BaseHTTPRequestHandler):
             return
         elif '"text":"Stream please"' in last_str:
             reply="Stream recovered."
+        elif '"text":"Parallel please"' in last_str and parallel_started[0]==0:
+            parallel_started[0]=1; reply='{"tool":"delegate","role":"explore","task":"Find the total function","await":false}'
+        elif parallel_started[0]==1 and 'delegate job' in last_str:
+            m=re.search(r'delegate job (\S+) started', last_str)
+            parallel_started[0]=2; reply=json.dumps({"tool":"await_delegate","id":m.group(1) if m else "missing"})
+        elif parallel_started[0]==2 and last_str.startswith("Tool result (await_delegate)"):
+            parallel_started[0]=3; reply="Parallel done."
         elif "autonomous subagent" in joined and "missing.py" in joined:
-            reply="Missing confirmed." if str(messages[-1]["content"]).startswith("Tool result") else '{"tool":"read","path":"missing.py"}'
+            if "def total" in last_str:
+                reply="Missing confirmed. Found total.py instead."
+            elif last_str.startswith("Tool result"):
+                reply='{"tool":"read","path":"total.py"}'
+            else:
+                reply='{"tool":"read","path":"missing.py"}'
         elif '"text":"Delegate bad path"' in str(messages[-1]["content"]):
             reply='{"tool":"delegate","role":"explore","task":"Read the missing file missing.py and report"}'
         elif "autonomous subagent" in joined:
@@ -263,6 +276,11 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),F
                 assert stream_tries[0]==1
                 assert not t['error'],t
                 assert t['answer'] in ('Stream recovered.','Done.'),t
+                t=api('send',prompt='Parallel please',**args)
+                assert any(s['kind']=='delegate' for s in t['steps']),t['steps']
+                assert any(s['kind']=='await_delegate' for s in t['steps']),t['steps']
+                assert any('Subagent report' in str(s.get('result','')) for s in t['steps']),t['steps']
+                assert t['answer']=='Parallel done.',t
                 assert not errors,errors
                 print('AUTONOMY PASS: deliberate failure, automatic correction, local browser, protected tests, command, undo, reset')
             except Exception:

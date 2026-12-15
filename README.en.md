@@ -16,9 +16,11 @@ EARAI is a coding workspace with a Rust engine, a macOS window, an embedded Chro
 
 **Which file?** macOS: DMG for a fresh install, ZIP when updating through the in-app updater. Linux: pick your CPU architecture. Every build with SHA-256 checksums: [all releases](https://github.com/Belvist/earcode/releases). The in-app update pill appears only when a newer release exists in your channel.
 
-## [Long tasks and updates](docs/RC12.md)
+## [Agent controls in the RC.15 source build](docs/RC15.md)
 
-Choose **Agent → Long task** for the next request. The composer shows progress. Choose **Continue** to prepare a follow-up if a plan stalls. **Settings → Generation** controls the normal budget. **Settings → Updates** lets you include beta releases or use stable releases only.
+Choose **Agent** for short or long tasks. Type an update while it works and press **Enter** to change the current task. The square button stops work. **Continue** prepares an editable draft after an interruption. The agent can ask up to three helpers to work in parallel. Each proposed edit goes through the main agent.
+
+The [RC.12 download](docs/RC12.md) uses the older long-task menu. **Settings → Updates** lets you include beta releases or use stable releases only.
 
 ## 0.3.0-rc.12 on Apple Silicon
 
@@ -70,7 +72,7 @@ Select the version number at the bottom and open **Diagnostics** to check the em
 
 In **Integrations**, enable the local service, then copy its Base URL, Model ID and dedicated bearer key into a native client. It supports `GET /v1/models` and text-only `POST /v1/chat/completions` with optional streaming. It does not grant access to files, the browser or shell. The service is loopback-only, rejects browser origins and shares the generation slot. Revoke access when done. Changing the project or model or restarting invalidates the session.
 
-OpenAI, Gemini and OpenRouter profiles use their compatible Chat Completions endpoints. Enter a key only for the selected service. Checking a connection sends the key. By default a key stays in memory for the current session, scoped to the exact endpoint. Enable **Remember key on this device** to use macOS Keychain or Linux Secret Service (requires `/usr/bin/secret-tool`). On a locked keyring, unlock it or enter a session key. **Forget** followed by **Save** removes the stored key. A confirmed cloud turn may send conversation history, attachments, source files and tool results across several billable calls. Use a new chat with a small selection to limit disclosure. Cloud generation is disabled for paired devices. Live provider credentials have not been tested in this build.
+OpenAI, Gemini and OpenRouter profiles use their compatible Chat Completions endpoints. Enter a key only for the selected service. Checking a connection sends the key. By default a key stays in memory for the current session, scoped to the exact endpoint. Enable **Remember key on this device** to use macOS Keychain or Linux Secret Service (requires `/usr/bin/secret-tool`). In the RC.15 source build, choose **Unlock key** once per session or enter a temporary key. **Forget** followed by **Save** removes the stored key. A confirmed cloud turn may send conversation history, attachments, source files and tool results across several billable calls. Use a new chat with a small selection to limit disclosure. Cloud generation is disabled for paired devices. Live provider credentials have not been tested in this build.
 
 Preferences, chats, command outputs and undo data are stored unencrypted under `~/Library/Application Support/EARAI` by default. Protect that directory. Paired clients require an active host, a trusted local network and HTTPS. Check the certificate fingerprint, compare both pairing numbers and grant only the access required. Keep access off outside your own network.
 

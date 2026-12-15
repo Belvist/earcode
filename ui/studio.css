@@ -1881,3 +1881,43 @@ header #find {
 #taskStatus[hidden] {
   display: none;
 }
+
+#pendingInstruction {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  padding: 0 4px 6px;
+  font-size: 12px;
+}
+#bar #steer {
+  background: var(--text);
+  color: var(--bg);
+  width: 27px;
+  height: 27px;
+  border-radius: 50%;
+  flex: none;
+}
+#steer[hidden], .unlockRow[hidden] { display: none !important; }
+.unlockRow {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  font-size: 12px;
+  margin: 8px 0;
+  color: var(--muted);
+}
+.unlockRow button { flex-shrink: 0; }
+.followup { margin: 14px 0; }
+.followup small { display: block; color: var(--muted); font-size: 11px; margin-bottom: 3px; }
+.helperStep summary > span { flex: 1; }
+.helperStep .helperTask, .helperStep .proposalLabel {
+  font-size: 12px;
+  padding: 8px 10px 3px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.helperStep .helperTask:last-child { padding-bottom: 10px; }
+.helperStep + .helperStep { margin-top: -3px; }
+.helperStep pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.scanGroup > .step { margin-left: 15px; }

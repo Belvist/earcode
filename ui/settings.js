@@ -63,6 +63,7 @@ export function preferences({
         <label for="address">API URL</label><input id="address" spellcheck="false" value="${esc(s.endpoint)}" required>
         <label for="keyField">API key</label>
         <div class="line"><input id="keyField" type="password" autocomplete="new-password" spellcheck="false" maxlength="4096"><button type="button" class="secondary" id="forgetKey">Забыть</button></div>
+        <div class="unlockRow" hidden id="lockedKey"><span>Ключ сохранён. Откройте его один раз на этот сеанс.</span><button type="button" class="secondary" id="unlockProvider">Подключить ключ</button></div>
         ${toggle('rememberKey', false, 'Сохранить ключ на устройстве', 'macOS Keychain · Linux Secret Service')}
         <label for="modelId">Модель</label>
         <div class="line"><input id="modelId" autocomplete="off" spellcheck="false" value="${esc(s.model)}" required>
@@ -292,9 +293,11 @@ export function preferences({
     const external = cloud({ endpoint: url })
     $('endpointKind').textContent = external ? 'Облако' : 'Локально / LAN'
     $('rememberKey').checked = !!row?.remember && !forget
-    $('rememberKey').disabled = !saved
+    $('rememberKey').disabled = !saved || !!row?.remember
     $('keyField').value = ''
-    $('keyField').placeholder = saved ? '••••••••' : external ? 'API key' : 'Необязательно'
+    const locked = row?.remember && !row.has_key && !forget && !(url === s.endpoint && state.has_key)
+    $('lockedKey').hidden = !locked
+    $('keyField').placeholder = locked ? 'Ключ на один сеанс' : saved ? '••••••••' : external ? 'API key' : 'Необязательно'
     $('forgetKey').hidden = !saved
     $('teamSize').disabled = external
     $('temp').disabled = url === presets[3][1]
@@ -315,6 +318,20 @@ export function preferences({
         ),
       )
   }
+  $('unlockProvider').onclick = safe(async () => {
+    const url = canonical($('address').value)
+    const button = $('unlockProvider')
+    button.disabled = true
+    try {
+      const profile = await api('unlock_provider', { endpoint: url })
+      Object.assign(state, profile)
+      if (!button.isConnected || canonical($('address').value) !== url || forget || $('keyField').value) return
+      update()
+      $('testResult').textContent = 'Ключ подключён до выхода из EARAI.'
+    } finally {
+      button.disabled = false
+    }
+  })
   $('forgetKey').onclick = () => {
     forget = true
     update()
@@ -330,7 +347,14 @@ export function preferences({
       loadTimer = setTimeout(() => safe(() => loadModels(false))(), 800)
   }
   $('keyField').oninput = () => {
-    $('rememberKey').disabled = !$('keyField').value && $('forgetKey').hidden
+    if (!$('keyField').value) {
+      forget = false
+      update()
+      return
+    }
+    if ($('rememberKey').disabled) $('rememberKey').checked = false
+    $('lockedKey').hidden = true
+    $('rememberKey').disabled = false
     forget = false
     ++modelsAttempt
     clearTimeout(loadTimer)

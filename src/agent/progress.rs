@@ -82,10 +82,84 @@ impl Reads {
     }
 }
 
+/// Only direct requests to change the workspace need evidence of a write.
+/// Discussion, diagnosis and ordinary questions can finish without edits.
+pub(super) fn implementation(steps: &[Value], initial: &str) -> bool {
+    let latest = steps
+        .iter()
+        .rev()
+        .find(|s| s["kind"] == "instruction")
+        .and_then(|s| s["result"].as_str())
+        .unwrap_or(initial);
+    let text = latest.trim().to_lowercase();
+    let text = text
+        .strip_prefix("please ")
+        .or_else(|| text.strip_prefix("пожалуйста, "))
+        .unwrap_or(&text);
+    !text.contains('?')
+        && ![
+            "create a plan",
+            "create an outline",
+            "создай план",
+            "создай список",
+        ]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+        && !matches!(
+            (
+                text.split_whitespace().next().unwrap_or(""),
+                text.split_whitespace().nth(1).unwrap_or("")
+            ),
+            (
+                "create" | "напиши" | "составь" | "подготовь",
+                "summary"
+                    | "list"
+                    | "table"
+                    | "report"
+                    | "draft"
+                    | "text"
+                    | "overview"
+                    | "comparison"
+                    | "outline"
+                    | "plan"
+                    | "список"
+                    | "таблицу"
+                    | "сводку"
+                    | "текст"
+                    | "обзор"
+                    | "план"
+            )
+        )
+        && matches!(
+            text.split_whitespace().next().unwrap_or(""),
+            "implement"
+                | "create"
+                | "edit"
+                | "fix"
+                | "modify"
+                | "исправь"
+                | "создай"
+                | "реализуй"
+                | "отредактируй"
+                | "измени"
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn explicit_edit_request_respects_updated_scope() {
+        assert!(implementation(&[], "Исправь повторное открытие"));
+        assert!(implementation(&[], "Please fix parsing"));
+        assert!(!implementation(&[], "Create a plan for the upgrade"));
+        assert!(!implementation(&[], "Fix this?"));
+        assert!(!implementation(
+            &[json!({"kind":"instruction","result":"Explain only"})],
+            "Fix it"
+        ));
+    }
     #[test]
     fn plan_uses_last_successful_update() {
         let mut steps = vec![
