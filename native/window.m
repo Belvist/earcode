@@ -10,6 +10,18 @@
 @end
 
 @implementation EARAI
+- (void)alignTrafficLights {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        CGFloat trafficY = [self.window standardWindowButton:NSWindowCloseButton].frame.origin.y;
+        for (int i = 0; i < 3; i++) {
+            NSButton *button = [self.window standardWindowButton:(NSWindowButton)(NSWindowCloseButton + i)];
+            if (button) [button setFrameOrigin:NSMakePoint(12 + i * 20, trafficY)];
+        }
+    });
+}
+- (void)windowDidEnterFullScreen:(NSNotification *)notification { [self alignTrafficLights]; }
+- (void)windowDidExitFullScreen:(NSNotification *)notification { [self alignTrafficLights]; }
+
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     NSRect frame=NSMakeRect(0,0,1220,800);
     NSSize screen=NSScreen.mainScreen.visibleFrame.size;
@@ -20,6 +32,7 @@
         backing:NSBackingStoreBuffered defer:NO];
     self.window.titlebarAppearsTransparent=YES;
     self.window.titleVisibility=NSWindowTitleHidden;
+    [self alignTrafficLights];
     self.window.title=@"EARAI";
     self.window.minSize=NSMakeSize(790,530);
     self.window.releasedWhenClosed=NO;

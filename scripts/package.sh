@@ -57,4 +57,12 @@ codesign "${sign[@]}" "$stage/EARAI.app"
 codesign --verify --deep --strict "$stage/EARAI.app"
 if [[ -e EARAI.app ]]; then mv EARAI.app "$stage/previous.app"; fi
 mv "$stage/EARAI.app" EARAI.app
+# Keep exactly one previous build for manual rollback; prune older ones.
+old_apps=("$PWD"/EARAI.app.old-*)
+if [[ -e ${old_apps[0]:-} ]]; then
+  newest_old=$(ls -td "${old_apps[@]}" | head -1)
+  for d in "${old_apps[@]}"; do
+    if [[ "$d" != "$newest_old" ]]; then rm -rf "$d"; fi
+  done
+fi
 echo "$PWD/EARAI.app"
