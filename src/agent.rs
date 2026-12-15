@@ -1438,11 +1438,11 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
             if rounds < 2 && wrote && cfg.mode == "agent" && !cfg.cloud() && team > 0 {
                 rounds += 1;
                 let digest = crate::transaction::reviewed_sha(&applied.lock().unwrap());
-                match verifier_pass(app, cfg, chat, &answer, tx, &digest).await? {
-                    Verdict::Approved => {
+                match verifier_pass(app, cfg, chat, &answer, tx, &digest).await {
+                    Ok(Verdict::Approved) => {
                         last_verdict = Some(Verdict::Approved);
                     }
-                    Verdict::Rejected(issues) => {
+                    Ok(Verdict::Rejected(issues)) => {
                         if pass + 2 >= pass_budget {
                             return Ok(TaskOutcome::VerificationRejected);
                         }
@@ -1453,8 +1453,11 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
                         emit(tx, json!({"event":"retry"}));
                         continue;
                     }
-                    other => {
+                    Ok(other) => {
                         last_verdict = Some(other);
+                    }
+                    Err(_) => {
+                        last_verdict = Some(Verdict::Unavailable);
                     }
                 }
             }

@@ -41,9 +41,8 @@ class FakeProvider(BaseHTTPRequestHandler):
             stream_tries[0]+=1
             self.send_response(200)
             self.send_header('Content-Type','text/event-stream')
-            self.send_header('Content-Length','500')
             self.end_headers()
-            self.wfile.write(b'data: {"choices":[{"delta":{"content":"partial')
+            self.wfile.write(b'data: {"choices":[{"delta":{"content":"partial "}}]}\n\n')
             self.close_connection=True
             return
         elif '"text":"Stream please"' in last_str:
