@@ -31,6 +31,8 @@ pub struct Settings {
     pub reviewers: u8,
     #[serde(default)]
     pub step_limit: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update_channel: Option<String>,
     pub permit_commands: bool,
     #[serde(skip)]
     pub key: Option<String>,
@@ -39,6 +41,8 @@ pub struct Settings {
     pub allow_shell: bool,
     #[serde(skip)]
     pub autonomous: bool,
+    #[serde(skip)]
+    pub long_task: bool,
     #[serde(skip)]
     pub web_scope: Option<String>,
     #[serde(skip)]
@@ -61,11 +65,13 @@ impl Default for Settings {
             protect_tests: true,
             runtime: "auto".into(),
             reviewers: 0,
-            step_limit: 14,
+            step_limit: 32,
+            update_channel: None,
             permit_commands: true,
             key: None,
             allow_shell: true,
             autonomous: false,
+            long_task: false,
             web_scope: None,
             browser: None,
             mode: "agent".into(),
@@ -97,11 +103,18 @@ fn private_host(host: &str) -> bool {
 
 impl Settings {
     pub fn check(&mut self) -> Result<()> {
+        ensure!(
+            matches!(
+                self.update_channel.as_deref(),
+                None | Some("stable" | "beta")
+            ),
+            "Unknown update channel"
+        );
         if self.step_limit == 0 {
-            self.step_limit = 14;
+            self.step_limit = 32;
         }
         ensure!(
-            (6..=40).contains(&self.step_limit),
+            (6..=120).contains(&self.step_limit),
             "Проверьте лимит шагов агента"
         );
         let mut url = Url::parse(self.endpoint.trim()).context("Неверный адрес сервера")?;
@@ -410,6 +423,9 @@ impl Settings {
             output: (stream.text.len() as u64).div_ceil(3),
             estimated: true,
         });
+        if allow_tools && stream.truncated && stream.ended {
+            return Err(OutputLimit(usage).into());
+        }
         let reported = stream.reported.take();
         Ok((stream.finish()?, usage, reported))
     }
@@ -999,6 +1015,15 @@ pub struct Usage {
     pub output: u64,
     pub estimated: bool,
 }
+
+#[derive(Debug)]
+pub struct OutputLimit(pub Usage);
+impl std::fmt::Display for OutputLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Не хватило токенов для кода. Увеличьте лимит ответа.")
+    }
+}
+impl std::error::Error for OutputLimit {}
 
 #[derive(Default)]
 struct Decoder {

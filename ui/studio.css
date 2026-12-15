@@ -1855,3 +1855,29 @@ header #find {
   }
 }
 
+
+#taskStatus {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  min-width: 0;
+  padding: 0 4px 7px;
+}
+#taskStatus .truncate {
+  flex: 1;
+  min-width: 0;
+}
+#taskStatus small {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+#taskStatus button {
+  display: grid;
+  place-items: center;
+  padding: 4px;
+}
+#taskStatus[hidden] {
+  display: none;
+}

@@ -2,7 +2,6 @@
 //! for a newer release at startup and at most every 30 minutes
 //! (owner device only) to surface the update pill; installs are
 //! always explicit.
-//! Runs only on an explicit click: no background network activity.
 //! Downloads are verified against the release SHA256SUMS before
 //! anything is replaced, and the previous installation is kept
 //! next to the new one.
@@ -108,11 +107,15 @@ fn beta_channel(current: &str, override_: Option<&str>) -> bool {
     }
 }
 
-fn channel_beta(current: &str) -> bool {
-    beta_channel(
-        current,
-        std::env::var("EARAI_UPDATE_CHANNEL").ok().as_deref(),
-    )
+pub fn forced_channel() -> Option<String> {
+    std::env::var("EARAI_UPDATE_CHANNEL")
+        .ok()
+        .map(|c| c.trim().to_ascii_lowercase())
+        .filter(|c| matches!(c.as_str(), "beta" | "stable"))
+}
+
+fn channel_beta(current: &str, saved: Option<&str>) -> bool {
+    beta_channel(current, forced_channel().as_deref().or(saved))
 }
 
 async fn fetch_latest(current: &str, beta: bool) -> Result<Option<Release>> {
@@ -174,12 +177,12 @@ fn installable(rel: &Release) -> bool {
     pick_asset(rel).is_some() && rel.assets.iter().any(|(name, _)| name == "SHA256SUMS")
 }
 
-pub async fn check() -> Value {
+pub async fn check(channel: Option<&str>) -> Value {
     let current = env!("CARGO_PKG_VERSION");
     if std::env::var_os("EARAI_DISABLE_UPDATE_CHECK").is_some() {
         return json!({"current": current, "update": false, "disabled": true});
     }
-    match fetch_latest(current, channel_beta(current)).await {
+    match fetch_latest(current, channel_beta(current, channel)).await {
         Ok(Some(rel)) => {
             json!({"current": current, "update": true, "latest": rel.tag, "installable":installable(&rel)})
         }
@@ -420,9 +423,9 @@ fn apply(_file: &Path, _tag: &str) -> Result<String> {
     bail!("Автообновление недоступно на этой платформе")
 }
 
-pub async fn install(expected: &str) -> Result<Value> {
+pub async fn install(expected: &str, channel: Option<&str>) -> Result<Value> {
     let current = env!("CARGO_PKG_VERSION");
-    let rel = fetch_latest(current, channel_beta(current))
+    let rel = fetch_latest(current, channel_beta(current, channel))
         .await?
         .context("Нет доступной версии для установки")?;
     ensure!(

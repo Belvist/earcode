@@ -2,14 +2,16 @@
 
 A local-first coding workspace built in Rust. Connect a local model, review its edits, test them in offline containers and let the agent retry a failed patch before it reaches your files.
 
-**[Download v0.3.0-rc.11](https://github.com/Belvist/earcode/releases/tag/v0.3.0-rc.11)** · [English quick start](README.en.md) · [Русское руководство](#первый-запуск) · [Watch the film](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.11/EARAI-12A.mp4)
+**[Download v0.3.0-rc.12](https://github.com/Belvist/earcode/releases/tag/v0.3.0-rc.12)** · [English quick start](README.en.md) · [Русское руководство](#первый-запуск) · [Watch the film](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.12/EARAI-12A.mp4)
 
 | Platform | Start here |
 |---|---|
-| macOS 13.5+, Apple Silicon | [DMG](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.11/EARAI-0.3.0-rc.11-macOS-arm64-local.dmg) · [ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.11/EARAI-macOS-arm64-local.zip) |
-| GNU/Linux ARM64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.11/EARAI-0.3.0-rc.11-linux-arm64.tar.gz) · Extract and run `./earai --web /path/to/project` |
-| GNU/Linux x86-64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.11/EARAI-0.3.0-rc.11-linux-x86_64.tar.gz) · Extract and run `./earai --web /path/to/project` |
+| macOS 13.5+, Apple Silicon | [DMG](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.12/EARAI-0.3.0-rc.12-macOS-arm64-local.dmg) · [ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.12/EARAI-macOS-arm64-local.zip) |
+| GNU/Linux ARM64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.12/EARAI-0.3.0-rc.12-linux-arm64.tar.gz) · Extract and run `./earai --web /path/to/project` |
+| GNU/Linux x86-64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.12/EARAI-0.3.0-rc.12-linux-x86_64.tar.gz) · Extract and run `./earai --web /path/to/project` |
 | Phones, tablets and other computers | Pair a web browser with a running host over HTTPS on a trusted network. No standalone mobile client. |
+
+**[Long tasks and updates](docs/RC12.md)** · Choose **Agent → Long task** for a one-off 80-step run. Track progress above the prompt. Use **Continue** to review the next request if a plan stalls.
 
 **Preview build.** The macOS application has an ad hoc signature. Gatekeeper may block it. You can build locally from source. Model weights and Docker are separate. Start with the built-in Playground. Choose **Lab → Try the discount example** with Docker, or select a running model in **Settings → Models**. Test on a disposable project before enabling autonomous edits. See [verification and limits](RELEASE.md).
 
@@ -19,7 +21,7 @@ A local-first coding workspace built in Rust. Connect a local model, review its 
 
 Локальный помощник для кода с окном для macOS и веб-клиентом для телефона, планшета и компьютера. Движок на Rust работает с уже установленным сервером модели. Окно использует системный WebKit, ресурсы интерфейса встроены в исполняемый файл.
 
-## EARAI 0.3.0-rc.11
+## EARAI 0.3.0-rc.12
 
 Локальная сборка для Mac с чипом Apple Silicon и macOS 13.5 или новее. Для проверки на этом Mac откройте EARAI.app. Если используете образ DMG, перенесите EARAI в Applications и запустите оттуда. Закройте более ранние версии перед работой в том же профиле. У этой сборки локальная подпись. [Ограничения выпуска](RELEASE.md).
 
@@ -171,7 +173,7 @@ Chromium работает на основном компьютере в отде
 - Дерево учитывает `.gitignore`. Доступ через файловые инструменты ограничен папкой проекта. Они пропускают символические ссылки, служебные каталоги и распространённые файлы с секретами. Эти фильтры не обнаруживают все возможные секреты.
 - В меню изменений справа можно отменить каждую **файловую правку агента**, если файл с тех пор не изменился. Откатывайте несколько правок одного файла в обратном порядке.
 - **Команды ручного терминала выполняются с правами текущего пользователя**, без контейнера. Они могут обращаться к сети, менять файлы вне проекта и не поддерживают автоматическую отмену. Встроенная строка команд запускает каждую команду отдельно в корне проекта, до 120 секунд, без интерактивного ввода.
-- Лимиты составляют 5 000 путей в дереве, 512 КБ для отдельного текстового файла, до 10 вложений общим размером около 44 КБ, до 14 шагов на сообщение. История для модели ограничена последними репликами. Длинные результаты инструментов сокращаются.
+- Лимиты составляют 5 000 путей в дереве, 512 КБ для отдельного текстового файла, до 10 вложений общим размером около 44 КБ, от 6 до 120 шагов основного агента за запрос (32 для нового профиля). История для модели ограничена последними репликами. Длинные результаты инструментов сокращаются.
 - Инструменты используют компактные JSON-инструкции. От выбранной модели зависит, насколько точно она соблюдает формат. Если модель ответила только текстом, убедитесь, что в истории видна карточка применённой правки.
 
 ## Linux ARM64 и x86-64

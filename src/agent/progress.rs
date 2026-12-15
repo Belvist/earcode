@@ -1,0 +1,131 @@
+//! Per-turn state derived from actual observations. Never grants permissions.
+use super::*;
+
+pub(super) fn plan(steps: &[Value]) -> Option<&Value> {
+    steps
+        .iter()
+        .rev()
+        .find(|s| s["kind"] == "plan" && s["state"] == "ok" && s["items"].is_array())
+}
+
+pub(super) fn pending(steps: &[Value]) -> bool {
+    plan(steps).is_some_and(|p| {
+        p["done"].as_u64().unwrap_or_default() < p["items"].as_array().unwrap().len() as u64
+    })
+}
+
+/// Keep just the next target and recent outcomes. Never carry raw file contents,
+/// browser results or tool arguments into the pinned task.
+pub(super) fn checkpoint(steps: &[Value]) -> String {
+    let mut note = String::new();
+    if let Some(p) = plan(steps) {
+        let items = p["items"].as_array().unwrap();
+        let done = p["done"].as_u64().unwrap_or_default() as usize;
+        let next = items.get(done).and_then(Value::as_str).unwrap_or("");
+        note = format!(
+            "Plan {done}/{} next: {}. ",
+            items.len(),
+            json!(clip(next, 180))
+        );
+    }
+    for step in steps
+        .iter()
+        .rev()
+        .filter(|s| {
+            matches!(
+                s["kind"].as_str(),
+                Some("edit" | "write" | "run" | "delegate")
+            )
+        })
+        .take(3)
+    {
+        let path = if matches!(step["kind"].as_str(), Some("edit" | "write")) {
+            clip(step["title"].as_str().unwrap_or_default(), 90)
+        } else {
+            ""
+        };
+        note.push_str(&format!(
+            "{} {} {}. ",
+            step["kind"],
+            json!(path),
+            step["state"]
+        ));
+    }
+    note
+}
+
+/// Remember a read only while its complete observation is still in context.
+/// Sequence numbers count appended pairs, including repairs and verifier feedback.
+#[derive(Default)]
+pub(super) struct Reads(BTreeMap<String, usize>);
+
+impl Reads {
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub(super) fn repeated(&self, action: &Value, pass: usize, retained: &[Value]) -> bool {
+        let Some(index) = self.0.get(&action.to_string()) else {
+            return false;
+        };
+        let offset = (pass - index) * 2;
+        retained
+            .len()
+            .checked_sub(offset)
+            .and_then(|i| retained.get(i + 1))
+            .and_then(|m| m["content"].as_str())
+            .is_some_and(|s| !s.contains("[truncated untrusted data]") && !s.ends_with('…'))
+    }
+
+    pub(super) fn record(&mut self, action: &Value, pass: usize) {
+        self.0.insert(action.to_string(), pass);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan_uses_last_successful_update() {
+        let mut steps = vec![
+            json!({"kind":"plan","state":"ok","items":["read","fix"],"done":1}),
+            json!({"kind":"plan","state":"error","items":[]}),
+        ];
+        assert!(pending(&steps));
+        assert!(checkpoint(&steps).contains("fix"));
+        steps.push(json!({"kind":"plan","state":"ok","items":["read","fix"],"done":2}));
+        assert!(!pending(&steps));
+    }
+
+    #[test]
+    fn checkpoint_bounds_utf8_and_omits_command_data() {
+        let steps = [
+            json!({"kind":"plan","state":"ok","items":["中".repeat(100)],"done":0}),
+            json!({"kind":"run","title":"cmd-data","result":"cmd-output","state":"error"}),
+        ];
+        let note = checkpoint(&steps);
+        assert!(!note.contains("cmd-"));
+        assert!(note.contains("error") && note.len() < 256);
+    }
+
+    #[test]
+    fn read_cache_expires_on_eviction_truncation_and_writes() {
+        let mut reads = Reads::default();
+        let action = json!({"tool":"read","path":"note.txt"});
+        let mut pairs = [
+            action.clone(),
+            json!({"content":"body"}),
+            json!({}),
+            json!({}),
+        ];
+        reads.record(&action, 0);
+        assert!(reads.repeated(&action, 2, &pairs));
+        assert!(!reads.repeated(&action, 2, &pairs[2..]));
+        pairs[1]["content"] = json!("body…");
+        assert!(!reads.repeated(&action, 2, &pairs));
+        reads.clear();
+        pairs[1]["content"] = json!("body");
+        assert!(!reads.repeated(&action, 2, &pairs));
+    }
+}

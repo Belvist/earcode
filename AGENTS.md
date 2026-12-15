@@ -8,12 +8,12 @@ macOS app (`native/`, `scripts/package.sh`); Linux via `--web` binary.
 
 ## Commands
 
-- Rust tests: `cargo test --locked` (91 tests). Clippy gate:
+- Rust tests: `cargo test --locked` (94 tests). Clippy gate:
   `cargo clippy --locked --all-targets -- -D warnings`. `cargo fmt --check`.
 - Release binary: `cargo build --release --locked -j 3`.
 - Python suites (need a built binary, `EARAI_EXE` env, default
   `target/release/earai`): access, devices, autonomy, commits, lab,
-  preview, ui, layout, beta, browser, performance, scroll, clarity, security, fault_injection and reliability. Also run `node tests/network.cjs`.
+  preview, ui, layout, beta, browser, performance, scroll, clarity, security, fault_injection reliability and long_tasks. Also run `node tests/network.cjs`.
   Full gate: `scripts/verify.sh` (needs packaged `EARAI.app`,
   `codesign`, `cargo-audit`, network for `npm audit`).
 - Package macOS app: `./scripts/package.sh` (runs `npm ci`, builds,
@@ -45,6 +45,7 @@ macOS app (`native/`, `scripts/package.sh`); Linux via `--web` binary.
   can send the executor back for one fix round. Lessons (failed step
   later fixed for the same kind+title) are kept in turn digests and
   boosted in recall ranking.
+- Long tasks: owner-only `long_task` on one Agent send raises the main pass budget to at least 80. Normal limits are 6–120. See `docs/RC12.md` and `tests/long_tasks.py`.
 - Model discovery: /models keeps per-model context where reported
   (plus a conservative known-family table); Settings has a searchable
   model dropdown and auto-fills context unless edited manually.
@@ -67,7 +68,7 @@ easier over time; still verify every change with the gates above.
 
 ## State
 
-- 0.3.0-rc.11 in progress (Cargo.toml; docs aligned). Ad-hoc signing
+- 0.3.0-rc.12 (Cargo.toml; docs aligned). Ad-hoc signing
   only — no Developer ID/notarization unless `scripts/notarize.sh`.
 - Uncommitted WIP at audit time (browser DPR frames/zoom, scroll and
   clarity tests) was completed and verified together with the audit

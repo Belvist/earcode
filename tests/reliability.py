@@ -29,7 +29,7 @@ class Fixture(BaseHTTPRequestHandler):
                       for n in ("SHA256SUMS", asset)]
             self.reply(json.dumps([
                 {"tag_name": "v99.0.0", "assets": []},
-                {"tag_name": "v90.0.0", "assets": assets}]).encode())
+                {"tag_name": "v90.0.0", "assets": assets, "prerelease": beta_release}]).encode())
         elif self.path == "/" + asset:
             self.reply(b"incomplete archive")
         elif self.path == "/SHA256SUMS":
@@ -73,6 +73,7 @@ def host():
 
 
 calls, requests = [], []
+beta_release = False
 arch = "arm64" if platform.machine() in ("arm64", "aarch64") else "x86_64"
 asset = ("EARAI-macOS-arm64-local.zip" if platform.system() == "Darwin"
          else f"EARAI-90.0.0-linux-{arch}.tar.gz")
@@ -89,6 +90,36 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
     prefs.write_text(json.dumps({"settings": a}))
     with host() as (url, api):
         assert api("init")["settings"]["model"] == "A"
+        beta_release = True
+        api("settings", settings={**a, "update_channel": "stable"})
+        assert not api("update_check")["update"]
+        api("settings", settings={**a, "update_channel": "beta"})
+        assert api("update_check")["latest"] == "v90.0.0"
+        beta_release = False
+        with sync_playwright() as pw:
+            browser = (pw.chromium if os.getenv("CHROMIUM") else pw.webkit).launch()
+            page = browser.new_page(viewport={"width": 1180, "height": 790})
+            page.set_default_timeout(8000)
+            page.goto(url)
+            page.wait_for_selector("#status.online")
+            page.fill("#prompt", "Keep my unsent draft")
+            page.click("#updatePill")
+            page.wait_for_selector("#toast:visible")
+            assert not page.is_visible("#modal") and page.input_value("#prompt") == "Keep my unsent draft"
+            page.click("#mode")
+            page.click("[data-do=longTask]:visible")
+            assert "80" in page.inner_text("#taskStatus")
+            page.press("#prompt", "Enter")
+            page.wait_for_selector("[data-do=resume]")
+            assert not page.is_visible("#taskStatus") and len(requests) == 6
+            page.click("[data-do=resume]")
+            draft = page.input_value("#prompt")
+            assert draft.startswith("Resume") and draft.endswith("Keep my unsent draft")
+            page.click("[data-do=settings]")
+            page.click("[data-section='6']")
+            assert page.input_value("#updateChannel") == "beta"
+            browser.close()
+        requests.clear()
         api("settings", settings=a, api_key="FIXTURE_A")
         assert api("status")["online"] and calls[-1] == ("/a/models", "Bearer FIXTURE_A")
         assert api("init")["settings"]["context_limit"] == 16384
