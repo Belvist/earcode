@@ -1223,6 +1223,25 @@ pub async fn driver(action: &str) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn run_tool_exposes_per_command_runtime() -> Result<()> {
+        let schema = tool_schema(true);
+        let run = schema
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["function"]["name"] == "run")
+            .context("run tool missing")?;
+        assert_eq!(
+            run["function"]["parameters"]["properties"]["runtime"]["enum"],
+            json!(["auto", "python", "node", "rust"])
+        );
+        assert_eq!(
+            run["function"]["parameters"]["required"],
+            json!(["command"])
+        );
+        Ok(())
+    }
+    #[test]
     fn split_sse() -> Result<()> {
         let mut s = Decoder {
             tools_enabled: true,
