@@ -29,11 +29,17 @@ class FakeProvider(BaseHTTPRequestHandler):
         joined=" ".join(str(m.get("content","")) for m in messages)
         if "autonomous subagent" in joined and "missing.py" in joined:
             reply="Missing confirmed." if str(messages[-1]["content"]).startswith("Tool result") else '{"tool":"read","path":"missing.py"}'
-        elif "Delegate bad path" in str(messages[-1]["content"]):
+        elif '"text":"Delegate bad path"' in str(messages[-1]["content"]):
             reply='{"tool":"delegate","role":"explore","task":"Read the missing file missing.py and report"}'
         elif "autonomous subagent" in joined:
             reply="Subagent report: total.py defines total(a, b)." if str(messages[-1]["content"]).startswith("Tool result") else '{"tool":"read","path":"total.py"}'
-        elif "Delegate please" in str(messages[-1]["content"]):
+        elif '"text":"Doctor please"' in str(messages[-1]["content"]):
+            reply='{"tool":"doctor"}'
+        elif '"text":"Git please"' in str(messages[-1]["content"]):
+            reply='{"tool":"git","action":"status"}'
+        elif '"text":"Prepare please"' in str(messages[-1]["content"]):
+            reply='{"tool":"prepare","runtime":"python"}'
+        elif '"text":"Delegate please"' in str(messages[-1]["content"]):
             reply='{"tool":"delegate","role":"explore","task":"Find the total function"}'
         else:
             reply={
@@ -175,6 +181,40 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),F
                 t=api('send',prompt='Flaky please',**args)
                 assert not t['error'],t
                 assert flaky[0]==2
+                subprocess.run(['git','init','-q',str(project)],check=True)
+                subprocess.run(['git','-C',str(project),'config','user.email','t@t.t'],check=True)
+                subprocess.run(['git','-C',str(project),'config','user.name','T'],check=True)
+                subprocess.run(['git','-C',str(project),'add','total.py'],check=True)
+                subprocess.run(['git','-C',str(project),'commit','-qm','init'],check=True)
+                t=api('send',prompt='Doctor please',**args)
+                assert any(s.get('title')=='doctor' for s in t['steps']),t['steps']
+                assert any('python' in c and 'pulled' in c for c in calls),calls[-2:]
+                t=api('send',prompt='Git please',**args)
+                assert any(s.get('title')=='git status' for s in t['steps']),t['steps']
+                assert any('?? test_total.py' in c for c in calls),calls[-2:]
+                # prepare downloads with network egress: even autonomous
+                # mode waits for an explicit owner approval.
+                prep_body=json.dumps({'prompt':'Prepare please',**args}).encode()
+                prep_req=urllib.request.Request(base+'api/send',data=prep_body,headers={'X-EARAI':token,'Content-Type':'application/json'})
+                prep_events=[];prep_review={}
+                def prep_thread():
+                    with urllib.request.urlopen(prep_req,timeout=90) as r:
+                        for line in r:
+                            if not line.strip():continue
+                            e=json.loads(line);prep_events.append(e)
+                            if e['event']=='review':prep_review['id']=e['step']['id']
+                prep_th=threading.Thread(target=prep_thread,daemon=True);prep_th.start()
+                for _ in range(200):
+                    if 'id' in prep_review:break
+                    prep_th.join(0.1)
+                assert 'id' in prep_review,prep_events[-3:]
+                api('review',id=prep_review['id'],approve=True)
+                prep_th.join(30)
+                assert not prep_th.is_alive() and prep_events[-1]['event']=='end',prep_events[-3:]
+                t=prep_events[-1]['chat']['turns'][-1]
+                assert any(s.get('title')=='prepare python' for s in t['steps']),t['steps']
+                assert not t['steps'][0].get('automatic'),t['steps']
+                assert any('No locked dependencies' in c for c in calls),calls[-2:]
                 assert not errors,errors
                 print('AUTONOMY PASS: deliberate failure, automatic correction, local browser, protected tests, command, undo, reset')
             except Exception:

@@ -1,4 +1,4 @@
-# EARAI 0.3.0-rc.8 · 15 декабря 2026
+# EARAI 0.3.0-rc.9 · 15 декабря 2026
 
 **Предварительный выпуск для тестирования.** Приложение для Apple Silicon требует macOS 13.5 или новее. Подпись локальная, без Developer ID и нотариализации. Gatekeeper может заблокировать открытие. Если macOS отклоняет файл, используйте сборку из проверенных исходников. Для Linux подготовлен сервер с веб-интерфейсом. Модели и Docker в образ не входят.
 
@@ -77,7 +77,7 @@ npm ci
 ./scripts/package.sh
 ./scripts/verify.sh
 ./scripts/release.sh
-./scripts/check-image.sh dist/EARAI-0.3.0-rc.8-macOS-arm64-local.dmg
+./scripts/check-image.sh dist/EARAI-0.3.0-rc.9-macOS-arm64-local.dmg
 (cd dist && shasum -a 256 -c SHA256SUMS)
 ```
 

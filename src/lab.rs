@@ -353,6 +353,82 @@ pub async fn sample() -> Result<Value> {
 pub async fn run(root: &Path, name: &str, command: &str, change: Option<Change>) -> Result<Value> {
     compare(root, name, command, change, &[]).await
 }
+pub(crate) async fn doctor(root: &Path) -> Result<String> {
+    let mut lines = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for key in ["auto", "python", "node", "rust"] {
+        let (runtime, image, cmd) = runtime(root, key)?;
+        if !seen.insert(runtime) {
+            continue;
+        }
+        match image_id(image).await {
+            Ok(base) => {
+                let deps = match deps::plan(root, runtime, &base) {
+                    Ok(Some(p)) => {
+                        if image_id(&p.tag).await.is_ok() {
+                            "dependencies prepared".to_string()
+                        } else {
+                            "dependencies NOT prepared (prepare them first)".to_string()
+                        }
+                    }
+                    Ok(None) => "no locked dependencies".to_string(),
+                    Err(e) => format!(
+                        "dependency plan error: {}",
+                        workspace::clip(&e.to_string(), 120)
+                    ),
+                };
+                lines.push(format!(
+                    "{runtime}: image {image} pulled, command `{cmd}`, {deps}"
+                ));
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                if msg.to_lowercase().contains("docker pull")
+                    || msg.to_lowercase().contains("no such image")
+                {
+                    lines.push(format!(
+                        "{runtime}: image {image} NOT pulled, command `{cmd}` (pull/prepare first)"
+                    ));
+                } else {
+                    lines.push(format!(
+                        "{runtime}: image {image} check failed: {}, command `{cmd}`",
+                        workspace::clip(&msg, 120)
+                    ));
+                }
+            }
+        }
+    }
+    Ok(lines.join("\n"))
+}
+
+pub(crate) async fn prepare_deps(root: &Path, key: &str) -> Result<String> {
+    let (runtime, image, _) = runtime(root, key)?;
+    let base = match image_id(image).await {
+        Ok(base) => base,
+        Err(_) => {
+            return Ok(format!(
+                "Cannot prepare {runtime}: base image {image} is not pulled (open Lab and pull it first)."
+            ));
+        }
+    };
+    match deps::plan(root, runtime, &base)? {
+        None => Ok(format!("No locked dependencies to prepare for {runtime}.")),
+        Some(plan) => {
+            let ticket = plan.tag.clone();
+            match deps::prepare(root, runtime, &ticket).await {
+                Ok(result) => Ok(format!(
+                    "Prepared {runtime} dependencies: {}",
+                    workspace::clip(&result.to_string(), 400)
+                )),
+                Err(e) => Ok(format!(
+                    "Cannot prepare {runtime}: {}",
+                    workspace::clip(&e.to_string(), 300)
+                )),
+            }
+        }
+    }
+}
+
 pub(crate) async fn compare(
     root: &Path,
     name: &str,
