@@ -5,6 +5,7 @@ import { preferences, cloud, provider, applyFont, supportsEffort } from './setti
 let autonomous = false
 let updateProbedAt = 0
 let updateTag = ''
+let updateProbing = false
 let team = 0
 applyFont()
 import { studio } from './studio.js'
@@ -290,21 +291,32 @@ function renderControls() {
 }
 let statusSequence = 0
 async function probeUpdate() {
+  if (updateProbing) return true
+  updateProbing = true
   try {
     const r = await api('update_check')
     const pill = $('#updatePill')
     if (r?.update && r.latest) {
       updateTag = r.latest
       if (pill) {
-        pill.hidden = false
+        pill.classList.add('hasUpdate')
         const span = pill.querySelector('span')
         if (span) span.textContent = 'Обновление ' + r.latest
       }
-    } else if (pill) {
-      pill.hidden = true
+    } else {
       updateTag = ''
+      if (pill) {
+        pill.classList.remove('hasUpdate')
+        const span = pill.querySelector('span')
+        if (span) span.textContent = 'Обновления'
+      }
     }
-  } catch {}
+    return true
+  } catch {
+    return false
+  } finally {
+    updateProbing = false
+  }
 }
 async function check() {
   const seq = ++statusSequence
@@ -1919,7 +1931,13 @@ async function act(el) {
         'status',
       )
     case 'installUpdate': {
-      if (!updateTag) return
+      if (!updateTag) {
+        const ok = await probeUpdate()
+        if (!updateTag) {
+          toast(ok ? 'Установлена актуальная версия' : 'Не удалось проверить обновления')
+          return
+        }
+      }
       return confirmAction(
         'Установить обновление?',
         `Доступна версия ${updateTag}. Файлы и черновики сохраняются; приложение перезапустится при следующем запуске.`,
@@ -1927,7 +1945,12 @@ async function act(el) {
         async () => {
           const r = await api('update_install', { latest: updateTag })
           const pill = $('#updatePill')
-          if (pill) pill.hidden = true
+          updateTag = ''
+          if (pill) {
+            pill.classList.remove('hasUpdate')
+            const span = pill.querySelector('span')
+            if (span) span.textContent = 'Обновления'
+          }
           toast(r.message || 'Обновлено')
         },
       )
