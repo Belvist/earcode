@@ -89,13 +89,14 @@ pub struct ToolPermission(pub &'static [Capability]);
 pub fn tool(cfg: &Settings, kind: &str) -> Result<ToolPermission> {
     let agent = cfg.mode == "agent";
     let required: &[Capability] = match kind {
-        "list" | "search" | "read" | "plan" | "delegate" => &[Read],
+        "list" | "search" | "read" | "plan" | "delegate" | "git" | "doctor" => &[Read],
         "consult" => &[Read, Generate],
         "write" | "edit" => &[Read, Write],
-        "run" => &[Execute],
+        "run" | "prepare" => &[Execute],
         "browser" => &[Network, BrowserInteraction],
         _ => bail!("Tool unavailable in this mode. Give a normal reply."),
     };
+    ensure!(kind != "doctor" || agent, "Doctor requires agent mode");
     ensure!(agent || cfg.mode == "plan", "Tool unavailable in this mode");
     for cap in required {
         match cap {
@@ -183,5 +184,20 @@ mod tests {
         };
         assert!(can_commit(&cfg, false, true));
         assert!(!can_commit(&cfg, true, true));
+    }
+
+    #[test]
+    fn doctor_requires_agent_mode() {
+        let plan = Settings {
+            mode: "plan".into(),
+            ..Default::default()
+        };
+        assert!(tool(&plan, "doctor").is_err());
+        let agent = Settings {
+            mode: "agent".into(),
+            ..Default::default()
+        };
+        assert!(tool(&agent, "doctor").is_ok());
+        assert!(tool(&agent, "git").is_ok());
     }
 }

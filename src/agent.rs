@@ -822,11 +822,14 @@ fn contains_tool_json(answer: &str) -> bool {
 /// browser actions. Clicks, fills and selects always ask the owner,
 /// even on an authorized origin: page text is untrusted input.
 fn browser_auto_ok(kind: &str, a: &Value) -> bool {
-    kind != "browser"
-        || matches!(
-            a["action"].as_str().unwrap_or(""),
-            "read" | "find" | "scroll" | "hover"
-        )
+    // prepare downloads locked packages with network egress, unlike
+    // offline `run`: it always needs an explicit owner approval.
+    kind != "prepare"
+        && (kind != "browser"
+            || matches!(
+                a["action"].as_str().unwrap_or(""),
+                "read" | "find" | "scroll" | "hover"
+            ))
 }
 
 #[derive(Debug, PartialEq)]
@@ -1044,7 +1047,7 @@ You can operate EARAI's separate browser. Tool results include visible text and 
 Also: new with url, switch with tab id, back, forward, reload, close, hover with id, key with key (Enter/Tab/Escape), select with id and option value in text. Stop after a declined action."#);
     }
     if cfg.mode != "chat" {
-        system.push_str("\nFor shell commands, choose the runtime per call: runtime=\"rust\" for Cargo, runtime=\"node\" for npm/node, runtime=\"python\" for Python. The default is only a convenience, not a project-wide restriction. If a command reports missing dependencies, explain which environment needs preparation; do not repeatedly retry the same unavailable command.");
+        system.push_str("\nFor shell commands, choose the runtime per call: runtime=\"rust\" for Cargo, runtime=\"node\" for npm/node, runtime=\"python\" for Python. The default is only a convenience, not a project-wide restriction. If a command reports missing dependencies, explain which environment needs preparation; do not repeatedly retry the same unavailable command. Use {\"tool\":\"doctor\"} in agent mode to inspect runtimes and dependency preparation, {\"tool\":\"prepare\"} in agent mode to build locked dependencies when missing (always requires your approval), and {\"tool\":\"git\",\"action\":\"status\"} (status|diff|log|branch) for read-only repository state.");
         system.push_str(r#"
 For multi-step work, create and update a short plan with {"tool":"plan","items":["task","task"],"done":0}. done counts completed tasks. Use targeted read with line and count. Prefer small edit over full write. Never weaken tests or leave stubs. If verification fails fix the cause, rerun checks and report remaining gaps. Never state that tests passed without an observed result. Send exactly one JSON tool object and nothing else: no prose before or after it."#);
     }
@@ -1487,12 +1490,12 @@ async fn perform(
     // A polyglot repository may need more than one runtime. Let each
     // command select its own isolated image instead of inheriting the
     // single project-wide default.
-    let run_runtime = if kind == "run" {
+    let run_runtime = if matches!(kind, "run" | "prepare") {
         a["runtime"].as_str().unwrap_or(&cfg.runtime)
     } else {
         cfg.runtime.as_str()
     };
-    if kind == "run" {
+    if matches!(kind, "run" | "prepare") {
         crate::lab::runtime(root, run_runtime)?;
     }
     let result = match kind {
@@ -1575,6 +1578,64 @@ async fn perform(
             step["estimated"] = json!(estimated);
             text
         }
+        "git" => {
+            let action = field("action")?;
+            ensure!(
+                matches!(action, "status" | "diff" | "log" | "branch"),
+                "git action must be status, diff, log or branch"
+            );
+            step["title"] = json!(format!("git {action}"));
+            let git_root = effective_root(project).to_path_buf();
+            let argv: Vec<&str> = match action {
+                "status" => vec!["status", "--porcelain"],
+                "diff" => vec!["diff"],
+                "log" => vec!["log", "--oneline", "-20"],
+                _ => vec!["branch", "--list"],
+            };
+            let mut cmd = tokio::process::Command::new("git");
+            cmd.args(&argv)
+                .current_dir(&git_root)
+                .env_clear()
+                .env("GIT_OPTIONAL_LOCKS", "0")
+                .kill_on_drop(true);
+            if let Some(path) = std::env::var_os("PATH") {
+                cmd.env("PATH", path);
+            }
+            if let Some(home) = std::env::var_os("HOME") {
+                cmd.env("HOME", home);
+            }
+            if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+                cmd.env("XDG_CONFIG_HOME", xdg);
+            }
+            let output = match tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                cmd.output(),
+            )
+            .await
+            {
+                Ok(joined) => joined?,
+                Err(_) => bail!("git {action} timed out"),
+            };
+            if !output.status.success() {
+                let err = String::from_utf8_lossy(&output.stderr).into_owned();
+                bail!("git {action} failed: {}", clip(err.trim(), 300));
+            }
+            let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+            if text.trim().is_empty() {
+                text = match action {
+                    "status" => "clean (no changes)",
+                    "diff" => "clean (no diff)",
+                    "branch" => "(no branches)",
+                    _ => "(empty)",
+                }
+                .into();
+            }
+            clip(&text, 4500).to_string()
+        }
+        "doctor" => {
+            step["title"] = json!("doctor");
+            crate::lab::doctor(effective_root(project)).await?
+        }
         "search" => {
             let files = workspace::index(root).await?;
             let query = field("query")?.to_string();
@@ -1599,7 +1660,7 @@ async fn perform(
             }
             s
         }
-        "write" | "edit" | "run" | "browser" if cfg.mode == "agent" => {
+        "write" | "edit" | "run" | "browser" | "prepare" if cfg.mode == "agent" => {
             let web = if kind == "browser" {
                 let browser = cfg
                     .browser
@@ -1612,7 +1673,7 @@ async fn perform(
                 None
             };
             let change = match kind {
-                "browser" => None,
+                "browser" | "prepare" => None,
                 "write" => Some(Change::prepare(
                     root,
                     field("path")?,
@@ -1659,6 +1720,10 @@ async fn perform(
             }
             if kind == "run" {
                 step["title"] = json!(field("command")?);
+                step["runtime"] = json!(crate::lab::runtime(root, run_runtime)?.1);
+            }
+            if kind == "prepare" {
+                step["title"] = json!(format!("prepare {run_runtime}"));
                 step["runtime"] = json!(crate::lab::runtime(root, run_runtime)?.1);
             }
             let automatic = cfg.autonomous
@@ -1742,6 +1807,10 @@ async fn perform(
                         |n| format!("Изменения применены. Lab · {n} passed"),
                     );
                 return Ok((message, Some(ch)));
+            }
+            if kind == "prepare" {
+                let text = crate::lab::prepare_deps(root, run_runtime).await?;
+                return Ok((text, None));
             }
             let line = field("command")?;
             let run = crate::lab::run(root, run_runtime, line, None).await?;
@@ -2034,6 +2103,7 @@ mod tests {
         assert_eq!(v["tool"], "search");
         // Autonomous approval: read-only browser actions only.
         assert!(browser_auto_ok("read", &json!({})));
+        assert!(!browser_auto_ok("prepare", &json!({})));
         assert!(browser_auto_ok("browser", &json!({"action": "scroll"})));
         assert!(browser_auto_ok("browser", &json!({"action": "find"})));
         assert!(!browser_auto_ok("browser", &json!({"action": "click"})));

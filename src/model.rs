@@ -467,6 +467,24 @@ fn tool_schema(consult: bool) -> Value {
             &["command"]
         ),
         f(
+            "git",
+            "Read-only git inspection of the original repository (shadow edits excluded until applied): status, diff, log or branch.",
+            json!({"action": {"type": "string", "enum": ["status", "diff", "log", "branch"]}}),
+            &["action"]
+        ),
+        f(
+            "doctor",
+            "Report available Lab runtimes, container images and whether locked dependencies are prepared.",
+            json!({}),
+            &[]
+        ),
+        f(
+            "prepare",
+            "Build the locked dependency image for a runtime (downloads packages; always requires owner approval).",
+            json!({"runtime": {"type": "string", "enum": ["auto", "python", "node", "rust"]}}),
+            &[]
+        ),
+        f(
             "consult",
             "Ask a specialist consultant (architecture, security or tests) one focused question. Advisory only.",
             json!({"role": {"type": "string", "enum": ["architecture", "security", "tests"]}, "question": {"type": "string"}}),
@@ -1222,6 +1240,27 @@ pub async fn driver(action: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn agent_env_tools_exposed() -> Result<()> {
+        let schema = tool_schema(true);
+        let names: Vec<&str> = schema
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["function"]["name"].as_str().unwrap())
+            .collect();
+        for tool in ["git", "doctor", "prepare"] {
+            assert!(names.contains(&tool), "missing tool {tool}");
+        }
+        let git = schema
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["function"]["name"] == "git")
+            .unwrap();
+        assert_eq!(git["function"]["parameters"]["required"], json!(["action"]));
+        Ok(())
+    }
     #[test]
     fn run_tool_exposes_per_command_runtime() -> Result<()> {
         let schema = tool_schema(true);
