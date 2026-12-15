@@ -1770,6 +1770,7 @@ header #find {
   pointer-events: none;
   background-image: radial-gradient(circle, var(--muted) 1px, transparent 1.3px);
   background-size: 22px 22px;
+  z-index: -1;
 }
 #shell > header::before {
   opacity: 0.16;
@@ -1794,13 +1795,6 @@ header #find {
     animation: none;
   }
 }
-#shell > header > *:not(#surfaceMode) {
-  position: relative;
-  z-index: 1;
-}
-#surfaceMode {
-  z-index: 1;
-}
 #updatePill {
   background: var(--dark);
   color: var(--onDark);
@@ -1819,9 +1813,4 @@ header #find {
     opacity: 1;
   }
 }
-@media (max-width: 960px) {
-  #surfaceMode {
-    position: relative;
-    z-index: 1;
-  }
-}
+
