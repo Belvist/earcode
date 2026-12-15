@@ -46,3 +46,7 @@ and [threat model](THREAT_MODEL.md) for coverage and residual risks.
 - Settings model list auto-loads on open and on address change, so model search works without pressing Test.
 - delegate subagent tool: independent read/search-only subagent in its own context, bounded steps; snapshot also sends cloudConfirmed.
 - Verified locally: cargo test 78/78, clippy -D warnings, fmt, npm build, python suites (fault_injection/autonomy incl. delegate scenario/lab/preview/ui/beta/access/devices/security/commits) and network.cjs.
+
+## 2026-12-15 rc.13: unbounded agent budget
+
+- Agent mode no longer honors a user step limit: work continues until the plan/task completes, bounded by a 1000-pass safety ceiling plus action-window and error-streak guards against loops. Settings no longer exposes a step limit (persisted value kept for compatibility; plan/chat unchanged). Verified locally: cargo test, clippy/fmt, npm build, long_tasks/autonomy/ui/beta suites.
