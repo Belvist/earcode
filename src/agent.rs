@@ -1670,7 +1670,7 @@ async fn perform(
                 step["automatic"] = json!(true);
                 if step["required"] == true {
                     emit(tx, json!({"event":"checking","step":step}));
-                    let (_, _, cmd) = crate::lab::runtime(root, &cfg.runtime)?;
+                    let (_, _, cmd) = crate::lab::runtime(root, run_runtime)?;
                     let history = applied.lock().unwrap().clone();
                     let report =
                         crate::lab::compare(root, run_runtime, cmd, change.clone(), &history)
