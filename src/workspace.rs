@@ -34,7 +34,12 @@ fn allowed(name: &str) -> bool {
         && (!n.starts_with('.')
             || matches!(
                 n.as_str(),
-                ".gitignore" | ".editorconfig" | ".env.example" | ".prettierrc" | ".github" | "workflows"
+                ".gitignore"
+                    | ".editorconfig"
+                    | ".env.example"
+                    | ".prettierrc"
+                    | ".github"
+                    | "workflows"
             ))
         && !matches!(
             n.as_str(),
@@ -789,7 +794,14 @@ mod tests {
         ] {
             assert!(!allowed(bad), "{bad}");
         }
-        for good in ["notes.md", ".env.example", "env.example", "myenv.txt", ".github", "workflows"] {
+        for good in [
+            "notes.md",
+            ".env.example",
+            "env.example",
+            "myenv.txt",
+            ".github",
+            "workflows",
+        ] {
             assert!(allowed(good), "{good}");
         }
         assert!(!allowed("EARAI.app.old-75005"));
