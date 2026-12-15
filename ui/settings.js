@@ -49,6 +49,7 @@ export function preferences({
       <section>
         <h3>Подключение</h3>
         <div class="providers">${presets.map(([name], i) => `<button type="button" data-provider="${i}">${name}</button>`).join('')}</div>
+        ${state.providers?.length ? `<div class="providers" id="savedProviders"><small>Сохранённые:</small>${state.providers.map((p, i) => `<button type="button" data-saved-provider="${i}" title="${esc(p.endpoint)}">${esc(p.endpoint.replace(/^https?:\/\//, ''))} · ${esc(p.model)}</button>`).join('')}</div>` : ''}
         <label for="address">API URL</label><input id="address" spellcheck="false" value="${esc(s.endpoint)}" required>
         <label for="modelId">Модель</label>
         <div class="line"><input id="modelId" autocomplete="off" spellcheck="false" value="${esc(s.model)}" required>
@@ -95,7 +96,17 @@ export function preferences({
         <div><label for="budget">Мысли Qwen4</label><select id="budget">${options(
           [0, 32, 128, 256, 512, 1024, 2048].map((k) => [k, k]),
           s.reasoning,
-        )}</select></div></div>
+        )}</select></div><div><label for="effort">Режим размышления</label><select id="effort">${options(
+          [
+            ['off', 'Выкл'],
+            ['low', 'Низкий'],
+            ['medium', 'Средний'],
+            ['high', 'Высокий'],
+            ['xhigh', 'XHigh'],
+            ['max', 'Макс'],
+          ],
+          s.effort || 'off',
+        )}</select><small>Облако: OpenRouter/OpenAI reasoning. Локально: бюджет Qwen4 выше.</small></div></div>
         <label for="teamSize">Дополнительные рецензенты</label>
         <select id="teamSize">${options(
           [
@@ -155,6 +166,7 @@ export function preferences({
         context_limit: +$('ctx').value,
         step_limit: +$('steps').value,
         reasoning: +$('budget').value,
+        effort: $('effort').value,
         temperature: +$('temp').value,
         theme: $('themeChoice').value,
         compact: $('compactMode').checked,
@@ -244,8 +256,10 @@ export function preferences({
   const styleSample = () => ($('sample').style.fontSize = $('fontSize').value + 'px')
   $('fontSize').onchange = styleSample
   styleSample()
+  let modelsAttempt = 0
   function update() {
     ++attempt
+    ++modelsAttempt
     const url = $('address').value
     const saved = url === s.endpoint && state.has_key && !forget
     const external = url.startsWith('https:')
@@ -275,7 +289,12 @@ export function preferences({
     forget = true
     update()
   }
-  $('address').oninput = update
+  let loadTimer
+  $('address').oninput = () => {
+    update()
+    clearTimeout(loadTimer)
+    loadTimer = setTimeout(() => safe(() => loadModels(false))(), 800)
+  }
   $('keyField').oninput = () => {
     ++attempt
     $('testResult').textContent = ''
@@ -340,21 +359,31 @@ export function preferences({
     if (e.key === 'Escape') $('modelList').hidden = true
   })
   const test = modal.querySelector('[data-do="test"]')
-  test.onclick = safe(async (e) => {
-    e.stopPropagation()
-    const n = ++attempt,
+  async function loadModels(announce = true) {
+    if (!modal.open) return
+    const n = ++modelsAttempt,
       ep = $('address').value
-    $('testResult').textContent = 'Проверяю…'
-    const result = await api('status', { endpoint: ep, ...credentials() })
-    if (n !== attempt || !modal.open) return
+    if (announce) $('testResult').textContent = 'Проверяю…'
+    let result
+    try {
+      result = await api('status', { endpoint: ep, ...credentials() })
+    } catch (e) {
+      if (announce) {
+        $('testResult').textContent = ''
+        throw e
+      }
+      return
+    }
+    if (n !== modelsAttempt || !modal.open || $('address').value !== ep) return
     discovered = (result.model_info || result.models.map((id) => ({ id }))).map((m) => ({
       id: m.id,
       context: m.context || null,
     }))
     renderModels()
-    $('testResult').textContent = result.online
-      ? `Сервер подключён · Моделей: ${discovered.length}`
-      : result.message
+    if (announce)
+      $('testResult').textContent = result.online
+        ? `Сервер подключён · Моделей: ${discovered.length}`
+        : result.message
     if (!result.online) return
     applyModelContext($('modelId').value, 'Авто по провайдеру')
     if (!ctxDirty && result.context >= 1024) {
@@ -373,7 +402,23 @@ export function preferences({
       $('modelNote').textContent =
         'Текущая модель не найдена у провайдера — выберите из списка или укажите вручную'
     }
+  }
+  test.onclick = safe((e) => {
+    e.stopPropagation()
+    return loadModels(true)
   })
+  modal.querySelectorAll('[data-saved-provider]').forEach((b) => {
+    b.onclick = () => {
+      const p = (state.providers || [])[+b.dataset.savedProvider]
+      if (!p) return
+      $('address').value = p.endpoint
+      update()
+      $('modelId').value = p.model
+      modelDirty = true
+      safe(() => loadModels(false))()
+    }
+  })
+  if ($('address').value.trim()) safe(() => loadModels(false))()
   $('updateCheck').onclick = safe(async () => {
     $('updateResult').textContent = 'Проверяю обновления…'
     const r = await api('update_check')

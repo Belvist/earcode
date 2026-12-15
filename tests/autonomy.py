@@ -20,7 +20,13 @@ class FakeProvider(BaseHTTPRequestHandler):
         messages=json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"]
         calls.append(messages[-1]["content"])
         step=len(calls)
-        reply={
+        joined=" ".join(str(m.get("content","")) for m in messages)
+        if "autonomous subagent" in joined:
+            reply="Subagent report: total.py defines total(a, b)." if str(messages[-1]["content"]).startswith("Tool result") else '{"tool":"read","path":"total.py"}'
+        elif "Delegate please" in str(messages[-1]["content"]):
+            reply='{"tool":"delegate","role":"explore","task":"Find the total function"}'
+        else:
+            reply={
             1:{"tool":"edit","path":"total.py","old":"a - b","new":"a * b"},
             2:{"tool":"edit","path":"total.py","old":"a - b","new":"a + b"},
             3:{"tool":"run","command":"python3 -m unittest"},
@@ -31,8 +37,8 @@ class FakeProvider(BaseHTTPRequestHandler):
             8:{"tool":"edit","path":"test_total.py","old":"6,3","new":"5,4"},
             9:"Protected.",
             10:{"tool":"run","command":"python3 -m unittest"},
-        }.get(step,"Done.")
-        if not isinstance(reply,str):reply=json.dumps(reply)
+            }.get(step,"Done.")
+            if not isinstance(reply,str):reply=json.dumps(reply)
         self.send_response(200)
         self.send_header('Content-Type','text/event-stream')
         self.end_headers()
@@ -138,6 +144,20 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),F
                 p.press('#prompt','Enter')
                 p.wait_for_selector('.review')
                 p.click('[data-do=deny]')
+                t=None
+                for _ in range(40):
+                    try:
+                        t=api('send',prompt='Delegate please',**args)
+                        break
+                    except AssertionError as e:
+                        if 'Дождитесь конца ответа' not in str(e):
+                            raise
+                        p.wait_for_timeout(500)
+                assert t is not None
+                assert any(s.get('title')=='subagent: explore' for s in t['steps']),t['steps']
+                assert all(s['state']!='error' for s in t['steps']),t['steps']
+                assert any('def total' in c for c in calls),calls[-3:]
+                assert any('Subagent report' in c for c in calls),calls[-3:]
                 assert not errors,errors
                 print('AUTONOMY PASS: deliberate failure, automatic correction, local browser, protected tests, command, undo, reset')
             except Exception:

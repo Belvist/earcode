@@ -13,7 +13,7 @@ and [threat model](THREAT_MODEL.md) for coverage and residual risks.
 
 ## Evidence and limits
 
-- `cargo test --locked` on branch `m21/trust-controls`: 76 passed, 0 failed (observed for SECURITY_MATRIX.md; clippy/fmt/Python/Node gates were not run there — see its test-matrix summary).
+- `cargo test --locked` on branch `m21/trust-controls`: 78 passed, 0 failed (observed for SECURITY_MATRIX.md; clippy/fmt/Python/Node gates were not run there — see its test-matrix summary).
 - Run `./scripts/self-check.sh` on an installed local toolchain. Run `./scripts/package.sh` and `./scripts/verify.sh` for the bundled macOS application. Run `node tests/network.cjs` with Playwright Chromium installed. Tests use disposable directories and loopback fixtures.
 - `tests/security.py` verifies persisted outcomes through the owner API. It checks unchanged contents after denied actions and after an unrelated passing suite. `tests/network.cjs` counts requests to its local fixture, including after access revocation. A self-signed TLS fixture checks that Chromium sends the original server name and rejects the certificate before any HTTP request.
 - `src/model/secret_cases.json` is synthetic. The positive label means outbound transmission must be denied, including ambiguous credentials. No real keys or user files are required. Run `cargo test --locked secret_corpus -- --nocapture`. Of 37 cases, 21 were denied and 16 were allowed, with zero misclassifications. Precision and recall were both 100% on these examples only.
@@ -37,3 +37,12 @@ and [threat model](THREAT_MODEL.md) for coverage and residual risks.
 | A10 | `main` unprotected | FIXED via GitHub branch protection (required rust/web/suites checks, strict, no force-push/deletions; admins not enforced, so the owner's own direct pushes still work). |
 | A11 | Verifier false lessons / recall skew | FIXED: lessons pair only same kind+title error→ok; ranking bonus is a tiebreak, not added score. |
 | A12 | Floating CI/toolchain versions | PARTIAL: Docker base images are the lab runtimes by design (pulled by tag); GitHub actions float within majors. Reproducibility for the *product* images is via `scripts/chromium.sha256` + checksum-enforced downloads in `runtime.sh`. |
+
+## 2026-12-15 stabilization (rc.5)
+
+- LAN/private provider endpoints survive Settings validation; preferences load salvages the profile instead of a full reset. Saved providers (endpoint+model) persist in the profile preferences (0600), outside the app bundle.
+- Reasoning effort select (off/low/medium/high/xhigh/max): OpenRouter reasoning object, OpenAI reasoning_effort for reasoning models, local Qwen budget unchanged.
+- Autonomous mode works with a confirmed cloud endpoint (shadow workspace, verifier gate and undo unchanged; browser click/fill/select still ask).
+- Settings model list auto-loads on open and on address change, so model search works without pressing Test.
+- delegate subagent tool: independent read/search-only subagent in its own context, bounded steps; snapshot also sends cloudConfirmed.
+- Verified locally: cargo test 78/78, clippy -D warnings, fmt, npm build, python suites (fault_injection/autonomy incl. delegate scenario/lab/preview/ui/beta/access/devices/security/commits) and network.cjs.

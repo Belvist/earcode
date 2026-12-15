@@ -493,5 +493,14 @@
   "Шаги агента": "Agent steps",
   "Для этой правки нет независимой проверки. Запись заблокирована": "No independent check is available for this change. Write blocked",
   "Независимая проверка не пройдена": "Independent check failed",
-  "Больше не спрашивать для этого провайдера": "Do not ask again for this provider"
+  "Больше не спрашивать для этого провайдера": "Do not ask again for this provider",
+  "Режим размышления": "Reasoning mode",
+  "Выкл": "Off",
+  "Низкий": "Low",
+  "Средний": "Medium",
+  "Высокий": "High",
+  "Макс": "Max",
+  "Облако: OpenRouter/OpenAI reasoning. Локально: бюджет Qwen4 выше": "Cloud: OpenRouter/OpenAI reasoning. Locally: the Qwen4 budget above.",
+  "Сохранённые": "Saved:",
+  "Агент сможет изменять файлы проекта и выполнять разрешённые команды в изолированной среде без отдельных запросов. Проверки проекта сохраняются. Если вы подключите веб, автоматические действия доступны на открытой локальной странице. Только для доверенных проектов. С облачной моделью запросы, контекст и результаты инструментов отправляются провайдеру — как при обычном облачном чате. До смены проекта, модели или перезапуска": "The agent can change project files and run permitted commands in an isolated environment without separate prompts. Project checks are kept. If you connect the web, automatic actions are available on the authorized local page. Trusted projects only. With a cloud model, requests, context and tool results are sent to the provider, as in a regular cloud chat. Until the project, model or app changes."
 }
