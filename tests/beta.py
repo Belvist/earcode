@@ -83,7 +83,17 @@ with tempfile.TemporaryDirectory() as tmp,ThreadingHTTPServer(('127.0.0.1',0),Mo
                 assert keys[-1]==None
                 p.fill('#keyField','SESSION_TEST_KEY')
                 p.click('[data-do=test]')
-                p.wait_for_selector('#testResult:has-text("Сервер подключён")')
+                try:
+                    p.wait_for_selector('#testResult:has-text("Сервер подключён")')
+                except Exception:
+                    print('DEBUG testResult:', p.inner_text('#testResult'))
+                    print('DEBUG autosaveState:', p.inner_text('#autosaveState'))
+                    print('DEBUG modalError:', p.inner_text('#modalError'))
+                    print('DEBUG toast:', p.inner_text('#toast'))
+                    print('DEBUG errors:', errors)
+                    _dbg = api('status', {'endpoint': p.input_value('#address'), 'model': p.input_value('#modelId')})
+                    print('DEBUG statusNow:', _dbg.status, _dbg.text()[:300])
+                    raise
                 assert keys[-1]=='Bearer SESSION_TEST_KEY'
                 tab(2)
                 p.select_option('#teamSize','3')

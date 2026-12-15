@@ -63,3 +63,7 @@ and [threat model](THREAT_MODEL.md) for coverage and residual risks.
 - A new instruction can supersede an unexecuted proposal. Stop never auto-sends a draft. Interrupted inferences are retried before a tool is dispatched.
 - Tests exercise real file changes in disposable projects with a scripted model, including overlapping helpers, independent edit validation, approval withdrawal and undo.
 - Browser rendering uses the active stream and cropped frames on narrow displays. Host file presentation is restricted to approved editor and Finder requests.
+
+## 2026-12-15 rc.16: settings autosave
+
+- Settings persist automatically (600ms debounce) on any change; the modal button now reads Done and only flushes + closes. API key commits only on field blur/change to avoid saving partial keys, language switches still reload, and a small status line reports Saving/Saved/errors. Verified locally: cargo test, clippy/fmt, npm build, ui (incl. autosave persistence)/autonomy/beta suites.
