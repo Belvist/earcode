@@ -4,6 +4,18 @@
 
 EARAI is a coding workspace with a Rust engine, a macOS window, an embedded Chromium view, and paired web clients. This build is for local evaluation. It does not include model weights.
 
+## Download
+
+**[Download v0.3.0-rc.12](https://github.com/Belvist/earcode/releases/tag/v0.3.0-rc.12)**
+| Platform | Start here |
+|---|---|
+| macOS 13.5+, Apple Silicon | [DMG](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.12/EARAI-0.3.0-rc.12-macOS-arm64-local.dmg) · [ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.12/EARAI-macOS-arm64-local.zip) |
+| GNU/Linux ARM64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.12/EARAI-0.3.0-rc.12-linux-arm64.tar.gz) · Extract and run `./earai --web /path/to/project` |
+| GNU/Linux x86-64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.12/EARAI-0.3.0-rc.12-linux-x86_64.tar.gz) · Extract and run `./earai --web /path/to/project` |
+| Phones, tablets and other computers | Pair a web browser with a running host over HTTPS on a trusted network. No standalone mobile client. |
+
+**Which file?** macOS: DMG for a fresh install, ZIP when updating through the in-app updater. Linux: pick your CPU architecture. Every build with SHA-256 checksums: [all releases](https://github.com/Belvist/earcode/releases). The in-app update pill appears only when a newer release exists in your channel.
+
 ## [Long tasks and updates](docs/RC12.md)
 
 Choose **Agent → Long task** for the next request. The composer shows progress. Choose **Continue** to prepare a follow-up if a plan stalls. **Settings → Generation** controls the normal budget. **Settings → Updates** lets you include beta releases or use stable releases only.
