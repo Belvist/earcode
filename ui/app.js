@@ -251,6 +251,22 @@ function renderControls() {
     icon('ChevronDown', 14)
   $('#model').innerHTML =
     modelIcon(model) + `<span class="truncate">${esc(modelName(model))}</span>` + icon('ChevronDown', 14)
+  const effortQuick = $('#effortQuick')
+  if (effortQuick) {
+    effortQuick.hidden = remote || !cloud(state.settings)
+    effortQuick.value = ['off', 'low', 'medium', 'high', 'xhigh', 'max'].includes(state.settings.effort)
+      ? state.settings.effort
+      : 'off'
+    if (!effortQuick.dataset.bound) {
+      effortQuick.dataset.bound = '1'
+      effortQuick.onchange = safe(async () => {
+        const picked = effortQuick.value
+        const label = effortQuick.options[effortQuick.selectedIndex].text
+        await saveSettings({ effort: picked })
+        toast('Режим размышления: ' + label)
+      })
+    }
+  }
   $('#model').title = model
   web.syncMode(mode)
   const button = $('#send')
@@ -261,7 +277,7 @@ function renderControls() {
   status.className = driverBusy ? 'busy' : connection.online ? 'online' : ''
   status.innerHTML = `${driverBusy || connection.online || !isQwen() ? '<span class="point"></span>' : icon('Play', 12)}${driverBusy ? 'Загрузка…' : connection.online ? (remote ? 'На связи' : cloud(state.settings) ? provider(state.settings) : 'Локально') : isQwen() ? 'Запустить Qwen' : 'Нет связи'}`
   status.title = connection.online ? state.settings.endpoint : connection.message || 'Настройки подключения'
-  for (const id of ['#mode', '#model', '#new', '#project', '#plus']) $(id).disabled = busy || driverBusy
+  for (const id of ['#mode', '#model', '#new', '#project', '#plus', '#effortQuick']) $(id).disabled = busy || driverBusy
   $('#send').disabled = driverBusy
   if (remote) $('#model').disabled = $('#project').disabled = true
 }
@@ -1798,10 +1814,10 @@ async function act(el) {
       await saveSettings({ mode: v })
       input.focus()
       return
-    case 'model':
-      return menu(
+    case 'model': {
+      menu(
         el,
-        `<div class="menuhead">Локальные модели</div>` +
+        `<div class="menuhead">${cloud(state.settings) ? esc(state.settings.endpoint.replace(/^https?:\/\//, '')) : 'Локальные модели'}</div><input id="modelSearch" type="search" placeholder="Поиск модели" autocomplete="off" aria-label="Поиск модели">` +
           [...new Set([state.settings.model, ...connection.models])]
             .map((m) => item('chooseModel', modelName(m), 'Cpu', m, '', m === state.settings.model))
             .join('') +
@@ -1809,6 +1825,27 @@ async function act(el) {
           item('settings', 'Настроить подключение', 'SlidersHorizontal'),
         'model',
       )
+      if (popup.hidden) return
+      const search = $('#modelSearch')
+      if (search) {
+        search.focus({ preventScroll: true })
+        search.oninput = () => {
+          const q = search.value.trim().toLowerCase()
+          popup
+            .querySelectorAll('[data-do="chooseModel"]')
+            .forEach((b) => {
+              b.hidden =
+                !!q && !(b.dataset.value + ' ' + b.textContent).toLowerCase().includes(q)
+            })
+        }
+        search.onkeydown = (e) => {
+          if (e.key !== 'Enter') return
+          e.preventDefault()
+          popup.querySelector('[data-do="chooseModel"]:not([hidden])')?.click()
+        }
+      }
+      return
+    }
     case 'chooseModel':
       await saveSettings({ model: v })
       return check()

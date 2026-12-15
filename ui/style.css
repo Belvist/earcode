@@ -2784,3 +2784,28 @@ dialog .bottom:has(#discardTab) {
     animation: none !important;
   }
 }
+
+#modelSearch {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 2px 0 6px;
+  background: rgba(127, 127, 127, 0.12);
+  color: inherit;
+  border: 1px solid rgba(127, 127, 127, 0.35);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font: inherit;
+}
+#effortQuick {
+  background: transparent;
+  color: inherit;
+  border: 0;
+  font: inherit;
+  font-size: 12px;
+  max-width: 118px;
+  cursor: pointer;
+}
+#effortQuick option {
+  color: #111;
+}
+
