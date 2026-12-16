@@ -218,9 +218,10 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             # Restore the last persisted version before testing drafts.
             # Wait for the actual request, not an element on the previous page.
             page.click("[data-section='6']")
-            with page.expect_response("**/api/restore_settings") as restored:
+            with page.expect_response("**/api/init") as reloaded, page.expect_response("**/api/restore_settings") as restored:
                 page.click("#restoreSettings")
-            assert restored.value.ok
+            assert restored.value.ok and reloaded.value.ok
+            page.wait_for_selector("#model span")
             page.wait_for_selector("#restoreSettings", state="detached")
             assert api("init")["settings"]["model"] == "A"
             page.locator("[data-do=settings]").first.evaluate("(b) => b.click()")
