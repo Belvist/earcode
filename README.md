@@ -2,13 +2,13 @@
 
 A local-first coding workspace built in Rust. Connect a local model, review its edits, test them in offline containers and let the agent retry a failed patch before it reaches your files.
 
-**[Download v0.3.0-rc.12](https://github.com/Belvist/earcode/releases/tag/v0.3.0-rc.12)** · [English quick start](README.en.md) · [Русское руководство](#первый-запуск) · [Watch the film](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.12/EARAI-12A.mp4)
+**[Download v0.3.0-rc.12](https://github.com/Belvist/earcode/releases/tag/v0.3.0-rc.18)** · [English quick start](README.en.md) · [Русское руководство](#первый-запуск) · [Watch the film](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.18/EARAI-12A.mp4)
 
 | Platform | Start here |
 |---|---|
-| macOS 13.5+, Apple Silicon | [DMG](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.12/EARAI-0.3.0-rc.12-macOS-arm64-local.dmg) · [ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.12/EARAI-macOS-arm64-local.zip) |
-| GNU/Linux ARM64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.12/EARAI-0.3.0-rc.12-linux-arm64.tar.gz) · Extract and run `./earai --web /path/to/project` |
-| GNU/Linux x86-64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.12/EARAI-0.3.0-rc.12-linux-x86_64.tar.gz) · Extract and run `./earai --web /path/to/project` |
+| macOS 13.5+, Apple Silicon | [DMG](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.18/EARAI-0.3.0-rc.12-macOS-arm64-local.dmg) · [ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.18/EARAI-macOS-arm64-local.zip) |
+| GNU/Linux ARM64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.18/EARAI-0.3.0-rc.12-linux-arm64.tar.gz) · Extract and run `./earai --web /path/to/project` |
+| GNU/Linux x86-64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.18/EARAI-0.3.0-rc.12-linux-x86_64.tar.gz) · Extract and run `./earai --web /path/to/project` |
 | Phones, tablets and other computers | Pair a web browser with a running host over HTTPS on a trusted network. No standalone mobile client. |
 
 **Which file?** macOS: DMG for a fresh install, ZIP when updating through the in-app updater. Linux: pick your CPU architecture. Every build with SHA-256 checksums: [all releases](https://github.com/Belvist/earcode/releases). The in-app update pill appears only when a newer release exists in your channel.
