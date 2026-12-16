@@ -358,13 +358,16 @@ fn api_result(result: Result<Response>) -> Response {
 }
 
 async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) -> Result<Response> {
-    let app =
-        if peer.is_none() && matches!(op, "review" | "lab_run" | "lab_stop" | "steer" | "stop") {
-            let target = app.runs.lock().unwrap().control(op, &v)?;
-            target.unwrap_or(app)
-        } else {
-            app
-        };
+    let app = if peer.is_none()
+        && matches!(
+            op,
+            "review" | "lab_run" | "lab_stop" | "steer" | "compact" | "stop"
+        ) {
+        let target = app.runs.lock().unwrap().control(op, &v)?;
+        target.unwrap_or(app)
+    } else {
+        app
+    };
     let mut cfg = app.prefs.lock().unwrap().settings.clone();
     cfg.allow_shell = cfg.permit_commands;
     let idle = || {
@@ -816,6 +819,13 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             }
             json!({"has_key":prefs.settings.key.is_some(),"providers":prefs.public_providers()})
         }
+        "compact" if peer.is_none() => app
+            .inbox
+            .lock()
+            .unwrap()
+            .as_mut()
+            .context("This task is no longer accepting updates")?
+            .request_compaction(&v)?,
         "steer" if peer.is_none() => {
             let mut inbox = app.inbox.lock().unwrap();
             let inbox = inbox
@@ -940,15 +950,22 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                 Ok(models) if models.is_empty() => {
                     json!({"online":false,"manual":true,"models":[]})
                 }
-                Ok(models) => {
-                    let provider_ctx = models
-                        .iter()
-                        .find(|m| m.id == s.model)
-                        .and_then(|m| m.context);
-                    let ctx = s.active_context(&app.client).await.or(provider_ctx);
+                Ok(mut models) => {
+                    let selected = models.iter_mut().find(|m| m.id == s.model);
+                    if let Some(m) = selected.as_deref()
+                        && m.source != "runtime"
+                        && let Some(limit) = s.active_context(&app.client).await
+                        && let Some(m) = selected
+                    {
+                        m.context = Some(limit);
+                        m.source = "runtime";
+                    }
+                    let matched = models.iter().find(|m| m.id == s.model);
+                    let ctx = matched.and_then(|m| m.context);
+                    let mut effective = None;
                     if let (Some(c), Some(epoch)) = (ctx, epoch) {
                         let target = c.clamp(1024, 2_097_152);
-                        let _ = app.update_if(|p| {
+                        let synced = app.update_if(|p| {
                             let active = &mut p.settings;
                             // A Settings preview must not change another provider's budgets,
                             // including when Settings changed while discovery was in flight.
@@ -967,9 +984,25 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                             }
                             true
                         });
+                        if synced.is_ok() {
+                            let prefs = app.prefs.lock().unwrap();
+                            let active = &prefs.settings;
+                            if prefs.connection_epoch == epoch
+                                && active.context_auto
+                                && active.context_limit == target
+                                && active.model == s.model
+                                && active.endpoint == s.endpoint
+                                && active.key == s.key
+                            {
+                                effective = Some(
+                                    json!({"context_limit":target,"max_tokens":active.max_tokens}),
+                                );
+                            }
+                        }
                     }
                     let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
-                    json!({"online":true,"models":ids,"model_info":models,"context":ctx})
+                    json!({"online":true,"models":ids,"model_info":models,"context":ctx,
+                      "source":matched.map(|m|m.source),"trained":matched.and_then(|m|m.trained),"effective":effective})
                 }
                 Err(e) => json!({"online":false,"models":[],"message":e.to_string()}),
             }

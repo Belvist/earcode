@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="https://raw.githubusercontent.com/Belvist/earcode/v0.3.1/ui/icon-192.png" width="52" height="52" align="center" alt=""> EarCode
+  <img src="https://raw.githubusercontent.com/Belvist/earcode/v0.3.2/ui/icon-192.png" width="52" height="52" align="center" alt=""> EarCode
 </h1>
 
 <p align="center">
@@ -15,17 +15,17 @@
 
 [English](README.en.md) · [Первый запуск](#первый-запуск) · [Лаборатория](LAB.md) · [Все версии](https://github.com/Belvist/earcode/releases)
 
-## Скачать [EarCode 0.3.1](https://github.com/Belvist/earcode/releases/tag/v0.3.1)
+## Скачать [EarCode 0.3.2](https://github.com/Belvist/earcode/releases/tag/v0.3.2)
 
 | ОС | Скачать | Запуск |
 |---|---|---|
-| macOS 13.5+ · Apple Silicon | **[DMG](https://github.com/Belvist/earcode/releases/download/v0.3.1/EARAI-0.3.1-macOS-arm64-local.dmg)** | [Установка](#первый-запуск) |
-| Linux · x86-64 | **[tar.gz · x86-64](https://github.com/Belvist/earcode/releases/download/v0.3.1/EARAI-0.3.1-linux-x86_64.tar.gz)** | [В браузере](#linux-arm64-и-x86-64) |
-| Linux · ARM64 | **[tar.gz · ARM64](https://github.com/Belvist/earcode/releases/download/v0.3.1/EARAI-0.3.1-linux-arm64.tar.gz)** | [В браузере](#linux-arm64-и-x86-64) |
+| macOS 13.5+ · Apple Silicon | **[DMG](https://github.com/Belvist/earcode/releases/download/v0.3.2/EARAI-0.3.2-macOS-arm64-local.dmg)** | [Установка](#первый-запуск) |
+| Linux · x86-64 | **[tar.gz · x86-64](https://github.com/Belvist/earcode/releases/download/v0.3.2/EARAI-0.3.2-linux-x86_64.tar.gz)** | [В браузере](#linux-arm64-и-x86-64) |
+| Linux · ARM64 | **[tar.gz · ARM64](https://github.com/Belvist/earcode/releases/download/v0.3.2/EARAI-0.3.2-linux-arm64.tar.gz)** | [В браузере](#linux-arm64-и-x86-64) |
 
-[SHA256SUMS](https://github.com/Belvist/earcode/releases/download/v0.3.1/SHA256SUMS) · [Исходники ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.1/EARAI-source.zip) · [ZIP для обновления macOS](https://github.com/Belvist/earcode/releases/download/v0.3.1/EARAI-macOS-arm64-local.zip) · [Проверки сборки 0.3.1](https://github.com/Belvist/earcode/actions/runs/49886740430)
+[SHA256SUMS](https://github.com/Belvist/earcode/releases/download/v0.3.2/SHA256SUMS) · [Исходники ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.2/EARAI-source.zip) · [ZIP для обновления macOS](https://github.com/Belvist/earcode/releases/download/v0.3.2/EARAI-macOS-arm64-local.zip) · [Проверки сборки 0.3.2](https://github.com/Belvist/earcode/actions/runs/49886740430)
 
-**Уже пользуетесь EarCode?** Откройте **Настройки → Обновления**. Для совместимости в 0.3.1 оставили прежние имена файлов, команду `earai` и папку профиля.
+**Уже пользуетесь EarCode?** Откройте **Настройки → Обновления**. Для совместимости в 0.3.2 оставили прежние имена файлов, команду `earai` и папку профиля.
 
 **На Mac** у сборки локальная подпись, без нотариализации Apple. Gatekeeper может заблокировать запуск. В этом случае [соберите приложение из исходников](#разработка).
 
@@ -36,11 +36,11 @@
 
 ```sh
 # macOS
-shasum -a 256 EARAI-0.3.1-macOS-arm64-local.dmg
+shasum -a 256 EARAI-0.3.2-macOS-arm64-local.dmg
 # Linux x86-64
-sha256sum EARAI-0.3.1-linux-x86_64.tar.gz
+sha256sum EARAI-0.3.2-linux-x86_64.tar.gz
 # Linux ARM64
-sha256sum EARAI-0.3.1-linux-arm64.tar.gz
+sha256sum EARAI-0.3.2-linux-arm64.tar.gz
 ```
 
 Сравните результат со строкой для этого имени в `SHA256SUMS`. Если значения отличаются, не открывайте файл. Контрольная сумма из того же выпуска помогает обнаружить повреждение, но не подтверждает личность издателя.
@@ -49,15 +49,15 @@ sha256sum EARAI-0.3.1-linux-arm64.tar.gz
 
 ## Пример: что вернуть, если все места заняты?
 
-В архивном демо 12A агент меняет функцию в `seats.py`: если свободных мест нет, она возвращает `None`. [Смотреть MP4](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.12/EARAI-12A.mp4) · [Как снято](https://github.com/Belvist/earcode/blob/v0.3.1/promo/flight/README.md)
+В архивном демо 12A агент меняет функцию в `seats.py`: если свободных мест нет, она возвращает `None`. [Смотреть MP4](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.12/EARAI-12A.mp4) · [Как снято](https://github.com/Belvist/earcode/blob/v0.3.2/promo/flight/README.md)
 
-![Код и результаты пяти тестов в ранней версии EarCode под именем EARAI](https://raw.githubusercontent.com/Belvist/earcode/v0.3.1/promo/flight/assets/fixed.png)
+![Код и результаты пяти тестов в ранней версии EarCode под именем EARAI](https://raw.githubusercontent.com/Belvist/earcode/v0.3.2/promo/flight/assets/fixed.png)
 
 ## Работа в приложении
 
 В режиме **Агент** можно вести до трёх чатов в одном проекте. Запустите задачи параллельно или поставьте одну после другой. Чтобы уточнить текущую задачу, напишите сообщение и нажмите **Enter**. Кнопка с квадратом останавливает выбранную задачу.
 
-[Параллельные чаты](docs/RC19.md) · [Очередь задач и проверки](https://github.com/Belvist/earcode/blob/v0.3.1/docs/RC23.md) · [История проверок и ограничения](RELEASE.md)
+[Контекст и сжатие истории](docs/CONTEXT.md) · [Параллельные чаты](docs/RC19.md) · [Очередь задач и проверки](https://github.com/Belvist/earcode/blob/v0.3.2/docs/RC23.md) · [История проверок и ограничения](RELEASE.md)
 
 Движок написан на Rust. Окно macOS использует системный WebKit. С телефона, планшета и второго компьютера можно [подключиться через браузер](#телефон-планшет-и-второй-компьютер) по HTTPS в доверенной сети. Модели и Docker устанавливаются отдельно. Закройте предыдущую версию перед запуском с тем же профилем.
 
@@ -71,7 +71,7 @@ sha256sum EARAI-0.3.1-linux-arm64.tar.gz
 
 ## Первый запуск
 
-1. На Mac откройте DMG версии 0.3.1, перенесите `EARAI.app` в «Программы» и запустите оттуда. Для нового профиля EarCode создаст папку Playground с ошибкой в расчёте скидки и двумя тестами. Можно сразу выбрать English, подключить модель или открыть свою папку. Далее при запуске открывается последний доступный проект.
+1. На Mac откройте DMG версии 0.3.2, перенесите `EARAI.app` в «Программы» и запустите оттуда. Для нового профиля EarCode создаст папку Playground с ошибкой в расчёте скидки и двумя тестами. Можно сразу выбрать English, подключить модель или открыть свою папку. Далее при запуске открывается последний доступный проект.
 2. Нажмите на название папки сверху или **⌘O** и выберите проект.
 3. Если установлен драйвер Qwen4, нажмите **Запустить Qwen** или сразу отправьте сообщение. Для других моделей откройте **⌘, → Модели**. Для профиля Qwen4 приложение само вызовет установленный драйвер. Для проверки подойдёт запрос «Объясни, с чего начинается выполнение программы».
 4. Используйте **@**, скрепку или **+** рядом с файлом, чтобы приложить конкретный файл. В режиме «Агент» можно попросить добавить тест и запустить его. Проверяйте предлагаемую правку и каждую команду перед подтверждением.

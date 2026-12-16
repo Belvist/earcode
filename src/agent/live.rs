@@ -12,6 +12,7 @@ pub(crate) struct Inbox {
     accepted: Vec<Value>,
     journal: Option<std::path::PathBuf>,
     sync_uncertain: bool,
+    compact: bool,
 }
 
 impl Inbox {
@@ -39,7 +40,23 @@ impl Inbox {
             accepted,
             journal,
             sync_uncertain: false,
+            compact: false,
         })
+    }
+
+    // This is a scheduling hint only. It must not invalidate an approval,
+    // enter the user brief, trigger an inference or survive the task.
+    pub(crate) fn request_compaction(&mut self, request: &Value) -> Result<Value> {
+        ensure!(
+            request["id"] == self.chat && request["turn_id"] == self.turn,
+            "This task has changed"
+        );
+        self.compact = true;
+        Ok(json!({"queued":true}))
+    }
+
+    pub(super) fn take_compaction(&mut self) -> bool {
+        std::mem::take(&mut self.compact)
     }
 
     pub(crate) fn pending(&self) -> bool {

@@ -77,7 +77,7 @@ impl Registry {
             );
         }
         let id = v["run_chat"].as_str().or_else(|| {
-            if op == "steer" {
+            if matches!(op, "steer" | "compact") {
                 v["id"].as_str()
             } else {
                 None

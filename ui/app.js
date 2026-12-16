@@ -81,7 +81,7 @@ const safe =
       .then(() => fn(...args))
       .catch((e) => error(e.message))
 async function api(op, args = {}, stream = false, signal) {
-  const target = liveView?.background && ['review','stop','steer'].includes(op) ? liveView : null
+  const target = liveView?.background && ['review','stop','steer','compact'].includes(op) ? liveView : null
   // Never send an unscoped Stop while another chat is starting.
   if (op === 'stop' && target && !target.turn) {
     target.stopRequested = true
@@ -205,12 +205,13 @@ async function saveSettings(change, credentials = {}) {
     $('#updatePill').hidden = true
     updateProbedAt = 0
   }
+  ++statusSequence
   state.settings = settings
   const { vault_warning: vaultWarning, ...profileState } = profile ?? {}
   Object.assign(state, profileState)
   if (old !== state.settings.endpoint || oldModel !== state.settings.model || state.settings.mode !== 'agent')
     autonomous = false
-  if (old !== state.settings.endpoint || credentials.api_key || credentials.forget_key)
+  if (old !== state.settings.endpoint || oldModel !== state.settings.model || credentials.api_key || credentials.forget_key)
     connection = { online: false, models: [] }
 
   applyTheme()
@@ -221,7 +222,7 @@ function usageInfo() {
   const cfg = state.settings,
     lastTurn = chat?.turns.at(-1)
   const usage = lastTurn?.model === cfg.model ? lastTurn.usage : null
-  const total = cfg.context_limit || 16384
+  const total = (busy && lastTurn?.context_window) || cfg.context_limit || 16384
   const prompt = usage?.prompt || 0,
     output = usage?.output || 0
   const count = prompt + output
@@ -257,8 +258,9 @@ function usageDetails() {
     <small>Свободно ${pretty(Math.max(0, total - count))} токенов</small>
     <div class="line"><b>Ответ</b>${amount(output, cfg.max_tokens)}</div>${bar(outPct)}
     <small>Вход · ${pretty(prompt)} токенов</small>
-    <p>${usage ? (usage.estimated ? 'Приблизительная оценка текущего шага.' : 'Данные сервера за последний шаг.') : 'Счётчик обновится при запросе к модели.'} ${connection.context === total ? 'Размер окна получен от сервера.' : 'Размер окна указан в настройках.'}</p>
-    </div>${remote ? '' : item('settings', 'Изменить лимиты', 'SlidersHorizontal')}`
+    <p>${usage ? (usage.estimated ? 'Приблизительная оценка текущего шага.' : 'Данные сервера за последний шаг.') : 'Счётчик обновится при запросе к модели.'} ${cfg.context_auto !== false && connection.context === total ? (connection.source === 'estimate' ? 'Оценка по модели' : 'Размер окна получен от сервера.') : 'Размер окна указан в настройках.'}${connection.trained ? ` Обучение · ${pretty(connection.trained)}` : ''}</p>
+    </div>${!remote && activeTurn?.accepting ? item('compactTask', 'Сжать на следующем шаге', 'History') : ''}
+    ${remote || busy ? '' : item('settings', 'Изменить лимиты', 'SlidersHorizontal')}`
 }
 function renderControls() {
   const automation = $('#autonomy')
@@ -357,10 +359,14 @@ async function probeUpdate() {
 }
 async function check() {
   const seq = ++statusSequence
-  const endpoint = state.settings.endpoint
+  const {endpoint, model} = state.settings
   const result = await api('status')
-  if (seq === statusSequence && endpoint === state.settings.endpoint) {
+  if (seq === statusSequence && endpoint === state.settings.endpoint && model === state.settings.model) {
     connection = result
+    if (result.effective && state.settings.context_auto !== false) {
+      state.settings.context_limit = result.effective.context_limit
+      state.settings.max_tokens = result.effective.max_tokens
+    }
     renderControls()
   }
   if (!remote && Date.now() - updateProbedAt > 30 * 60 * 1000) {
@@ -1418,24 +1424,40 @@ function proof(t) {
     )
   return rows.length ? `<div class="proof">${icon('ListChecks', 15)}${esc(rows.join(' · '))}</div>` : ''
 }
-function renderMessages() {
-  meter()
-  const empty = !chat?.turns.length
-  $('#conversation').classList.toggle('empty', empty)
-  messages.innerHTML = ''
-  updateReviewEntry()
-  if (empty) {
-    fit()
-    return
+function compactInfo(t) {
+  if (!t.saved_tokens) return ''
+  return `<details><summary>${icon('History',13)}Контекст сжат <span>≈ ${pretty(t.saved_tokens)} токенов</span>${icon('ChevronDown',12)}</summary><div>Сокращены данные для модели. Полная переписка остаётся в чате.${t.compactions ? ` · ${t.compactions}×` : ''}</div></details>`
+}
+
+const pageSize = 16
+let historyStart = 0
+function olderPage() {
+  const end = historyStart
+  historyStart = Math.max(0, end - pageSize)
+  const fragment = document.createDocumentFragment()
+  if (historyStart) {
+    const button = document.createElement('button')
+    button.className = 'olderTurns'
+    button.textContent = 'Показать предыдущие сообщения' + ' · ' + historyStart
+    button.onclick = () => {
+      const anchor = button.nextElementSibling
+      const before = anchor.getBoundingClientRect().top
+      button.remove()
+      olderPage()
+      messages.scrollTop += anchor.getBoundingClientRect().top - before
+    }
+    fragment.append(button)
   }
-  chat.turns.forEach((t, i) => {
+  for (let i = historyStart; i < end; i++) {
+    const t = chat.turns[i]
+    const groups = []
     const node = document.createElement('article')
     const interrupted = !busy && t.turn_id && t.mode === 'agent' && !t.outcome && i === chat.turns.length - 1
     const resume = t.mode === 'agent' && i === chat.turns.length - 1 && (interrupted || ['incomplete', 'failed', 'rolled_back'].includes(t.outcome))
     node.className = 'turn'
     node.innerHTML = `<div class="user"><div>${esc(t.prompt)}</div>${t.files.length ? `<div class="tags">${t.files.map((f) => `<button class="tag" data-do="file" data-value="${esc(f)}">${fileIcon(f)}<span class="truncate">${esc(nameOf(f))}</span></button>`).join('')}</div>` : ''}</div>
       <div class="byline line"><span class="mark"></span>EarCode<button data-do="responseInfo" data-value="${i}" title="Сведения о модели"><span class="truncate">${esc(modelName(t.reported_model || t.model))}</span>${icon('ChevronDown', 12)}</button></div>
-      <div class="steps">${stepHistory(t.steps)}</div>${editLink(t)}${proof(t)}
+      <div class="compactInfo">${compactInfo(t)}</div><div class="steps">${stepHistory(t.steps, groups)}</div>${editLink(t)}${proof(t)}
       <div class="prose"></div><div class="progress"></div>
       ${!busy && t.disconnected ? `<div class="notice" role="status">Связь потеряна. Задача может продолжаться.${btn('reconnectRun', 'RotateCcw', 'Переподключиться к задаче', i, 'Переподключиться')}</div>` : t.error || interrupted ? `<div class="notice">${interrupted ? 'Задача прервана. Проверьте состояние файлов перед продолжением.' : esc(message(t.error))}${resume ? btn('resume', 'RotateCcw', 'Подготовить продолжение', i, 'Продолжить') : btn('retry', 'RotateCcw', 'Вернуть запрос в поле ввода', i, 'Повторить')}</div>` : ''}
       ${t.elapsed ? `<div class="turnActions line">${t.answer ? btn('copy', 'Copy', 'Скопировать ответ', i) : ''}${t.error ? '' : btn('retry', 'RotateCcw', 'Вернуть запрос в поле ввода', i)}<small>${(t.elapsed / 1000).toFixed(1)} с</small></div>` : ''}`
@@ -1443,11 +1465,38 @@ function renderMessages() {
       node.querySelector('.prose'),
       t.steps.some((s) => s.state === 'declined') ? message(t.answer) : t.answer,
     )
-    messages.appendChild(node)
-  })
-  fit()
-  scrollEnd()
+    node.querySelectorAll('.analysisGroup').forEach((el, n) => bindAnalysis(el, groups[n]))
+    fragment.append(node)
+  }
+  messages.prepend(fragment)
 }
+function renderMessages(keepPosition = false) {
+  meter()
+  const top = messages.scrollTop
+  const previous = historyStart
+  $('#conversation').classList.toggle('empty', !chat?.turns.length)
+  messages.replaceChildren()
+  updateReviewEntry()
+  historyStart = chat?.turns.length || 0
+  if (historyStart) {
+    olderPage()
+    while (keepPosition && historyStart > previous) {
+      messages.querySelector('.olderTurns')?.remove()
+      olderPage()
+    }
+  }
+  fit()
+  if (keepPosition) messages.scrollTop = top
+  else scrollEnd()
+  updateJump()
+}
+function updateJump() {
+  const atEnd = isAtEnd()
+  if (liveView) liveView.reading = !atEnd
+  $('#jumpLatest').hidden = !messages.childElementCount || atEnd
+}
+messages.addEventListener('scroll', updateJump, { passive: true })
+$('#jumpLatest').onclick = scrollEnd
 const last = (sel) => messages.lastElementChild.querySelector(sel)
 // Join the lifecycle events in the projection only. Keep each raw event
 // in the turn so retries, accounting and history still have the full log.
@@ -1473,25 +1522,41 @@ function timeline(steps) {
   return rows
 }
 function observation(s) {
-  return s.state === 'ok' && !s.blocked && ['read','search','list','consult','specialist','git','doctor'].includes(s.kind)
+  return s.state === 'ok' && !s.blocked && ['read','search','list','consult','git','doctor'].includes(s.kind)
 }
+const observationsByGroup = new WeakMap()
 function analysisGroup(group) {
-  return `<details class="analysisGroup"><summary>${icon('ListTree',15)}Анализ<small>${group.length}</small><span class="truncate">${esc(group.at(-1).title || '')}</span>${icon('ChevronDown',14)}</summary><div class="observations scroll">${group.map(stepCard).join('')}</div></details>`
+  return `<details class="analysisGroup"><summary>${icon('ListTree',15)}Анализ<small>${group.length}</small><span class="truncate">${esc(group.at(-1).title || '')}</span>${icon('ChevronDown',14)}</summary><div class="observations scroll"></div></details>`
+}
+function bindAnalysis(el, rows) {
+  observationsByGroup.set(el, rows)
+  el.ontoggle = () => {
+    if (!el.open) return
+    const body = el.lastElementChild
+    const unseen = rows.slice(body.childElementCount)
+    if (unseen.length) body.insertAdjacentHTML('beforeend', unseen.map(stepCard).join(''))
+  }
 }
 function appendObservation(parent, step) {
   const group = parent.lastElementChild
   if (!group?.classList.contains('analysisGroup')) {
     parent.insertAdjacentHTML('beforeend',analysisGroup([step]))
+    bindAnalysis(parent.lastElementChild, [step])
     return
   }
-  const body = group.lastElementChild
-  body.insertAdjacentHTML('beforeend',stepCard(step))
-  group.querySelector('small').textContent = body.childElementCount
+  const rows = observationsByGroup.get(group)
+  rows.push(step)
+  if (group.open) group.ontoggle()
+  group.querySelector('small').textContent = rows.length
   group.querySelector('.truncate').textContent = step.title || ''
 }
-function stepHistory(events) {
+function stepHistory(events, groups) {
   const parts = [], group = []
-  const flush = () => { if (group.length) parts.push(analysisGroup(group.splice(0))) }
+  const flush = () => {
+    if (!group.length) return
+    groups.push(group.splice(0))
+    parts.push(analysisGroup(groups.at(-1)))
+  }
   for (const s of timeline(events)) {
     if (s.kind === 'plan' && s.items) continue
     if (observation(s)) group.push(s)
@@ -1539,6 +1604,8 @@ function taskStatus(turn, pass) {
   const latest = recent.findLast(s => !['plan','progress','peer'].includes(s.kind))
   const title = !turn ? 'План работы' : plan?.items[plan.done] || latest?.title || 'План и действия'
   row.firstElementChild.innerHTML = `${icon(working.size && turn ? 'UsersRound' : 'ListChecks',15)}<span class="truncate" title="${esc(title)}">${esc(title)}</span><small>${counter}</small>${icon('ChevronDown',14)}`
+  row.classList.toggle('hasPlan', !!plan)
+  row.style.setProperty('--done', plan?.items.length ? (100 * plan.done / plan.items.length) + '%' : '0%')
   const items = plan?.items.map((item,i) => `<div class="planItem ${i < plan.done ? 'done' : i === plan.done ? 'next' : ''}">${i < plan.done ? icon('Check',14) : i+1}<span>${esc(item)}</span></div>`).join('')
   const body = row.lastElementChild
   const observations = recent.filter(observation)
@@ -1564,6 +1631,10 @@ function showAnalysis(text) {
     box = last('.thinking')
     box.open = !!liveView?.expanded
   }
+  box.ontoggle = () => {
+    if (box.open) box.lastElementChild.textContent = text
+  }
+  if (!box.open) return
   const pre = box.lastElementChild
   const follow = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 24
   pre.textContent = text
@@ -1779,8 +1850,9 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
       for (const line of lines) {
         if (liveView !== view) return
         if (!line.trim()) continue
-        const e = JSON.parse(line),
-          stick = isAtEnd()
+        const e = JSON.parse(line)
+        // Do not force a layout per network token. The frame callback
+        // checks the current view and respects scrolling during streaming.
         if (typeof e.seq === 'number') {
           // Gaps mean dropped telemetry; the end event resyncs chat.
           lastSeq.v = Math.max(lastSeq.v, e.seq)
@@ -1809,6 +1881,16 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
             break
           }
           case 'usage':
+            if (e.context_window) {
+              t.context_window = e.context_window
+              if (e.manual_compaction && e.saved_tokens === (t.saved_tokens || 0))
+                toast('Нет старых сообщений для сжатия')
+              if (t.saved_tokens !== e.saved_tokens) {
+                t.saved_tokens = e.saved_tokens
+                t.compactions = e.compactions
+                last('.compactInfo').innerHTML = compactInfo(t)
+              }
+            }
             t.usage = e.usage
             if (e.calls) {
               t.calls = e.calls
@@ -1823,6 +1905,7 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
               connect: `Повтор подключения · ${e.attempt}/${e.budget} · ${e.delay} с`,
               http: `Сервер модели: HTTP ${e.status} · повтор ${e.attempt}/${e.budget} · ${e.delay} с`,
               'inspect-more': 'Сверяю задачу с результатами анализа…',
+              context: 'Окно переполнено. Сокращаю историю…',
               stream: 'Связь прервалась. Повторяю запрос…',
               delegate: 'Собираю результаты помощников…',
               repeat: 'Пробую другой подход…',
@@ -1857,7 +1940,7 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
             t.answer += e.delta
             if (performance.now() > nextPaint) {
               prose(last('.prose'), t.answer)
-              nextPaint = performance.now() + 55
+              nextPaint = performance.now() + Math.min(320, 65 + t.answer.length / 120)
             }
             break
           case 'show_file':
@@ -1945,7 +2028,12 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
             finished = true
             break
         }
-        if (stick) scrollEnd()
+        if (!view.frame && !view.reading) {
+          view.frame = requestAnimationFrame(() => {
+            view.frame = 0
+            if (liveView === view && !view.reading) scrollEnd()
+          })
+        }
       }
     }
     if (!finished && chat?.id) {
@@ -1981,9 +2069,10 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
       $('#taskStatus').open = false
       web.clearReview()
       activeTurn = null
+      const preserve = !isAtEnd()
       busy = false
       renderControls()
-      renderMessages()
+      renderMessages(preserve)
       renderChats()
       safe(check)()
       if (view.background) safe(refreshJobs)()
@@ -2374,7 +2463,7 @@ async function act(el) {
       return
     }
     case 'chooseModel':
-      await saveSettings({ model: v })
+      await saveSettings({ model: v, context_auto: true })
       return check()
     case 'responseInfo': {
       const turn = chat.turns[v]
@@ -2385,6 +2474,14 @@ async function act(el) {
         <p>Сервер может использовать псевдоним модели. Проверить загруженные веса по этому имени нельзя.</p>
       </div>`
       return menu(el, info, 'responseInfo')
+    }
+    case 'compactTask': {
+      const run = activeTurn
+      if (!run?.accepting || remote) return
+      closeMenu()
+      const ack = await api('compact', {id:run.chat, turn_id:run.turn.turn_id})
+      if (ack.queued && activeTurn === run) toast('Сжатие запланировано перед следующим запросом')
+      return
     }
     case 'context':
       return menu(el, usageDetails(), 'context')

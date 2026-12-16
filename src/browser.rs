@@ -308,13 +308,9 @@ impl Browser {
         valid()?;
         // Taking the worker makes cancellation safe. An interrupted read can
         // never become the following request's reply.
-        // Allow for the initial Linux Chrome launch plus the first navigation.
+        // Allow for the initial Chromium launch plus the first navigation.
         // Do not lengthen the deadline for interaction with an existing worker.
-        let deadline = if cfg!(target_os = "linux") && guard.is_none() {
-            34
-        } else {
-            24
-        };
+        let deadline = if guard.is_none() { 38 } else { 24 };
         let mut worker = match guard.take() {
             Some(w) => w,
             None if kind == "execute" => {

@@ -395,9 +395,9 @@ async function start(density = 1) {
     proxy: await browserEgress(),
     executablePath,
     chromiumSandbox: true,
-    // The system Chrome installation on a cold Linux host can spend
-    // several seconds loading libraries before the DevTools pipe opens.
-    timeout: process.platform === 'linux' ? 18000 : 9500,
+    // A cold process can take longer to open its control pipe when the
+    // local model is using unified memory. This only affects launch.
+    timeout: 24000,
     args: [
       '--disable-background-networking',
       '--disable-sync',
@@ -996,7 +996,9 @@ async function rpc({ kind, args }) {
       process.stdout.write(JSON.stringify({ value }) + '\n')
     } catch (e) {
       const message = e.message.includes('browserType.launch')
-        ? 'Не удалось запустить Chromium. Проверьте установку Chrome.'
+        ? e.name === 'TimeoutError' || /timeout/i.test(e.message.split('\n')[0])
+          ? 'Chromium startup timed out. Check available memory and try again.'
+          : 'Не удалось запустить Chromium. Проверьте установку Chrome.'
         : clean(e.message.split('\n')[0], 320)
       process.stdout.write(JSON.stringify({ error: message }) + '\n')
     }
