@@ -2145,7 +2145,8 @@ header #find {
 #shell > header #panelButton { background: var(--hover); border: 1px solid var(--line); }
 #changeButton .reviewDot { width: 6px; height: 6px; border-radius: 50%; background: var(--text); }
 #filecount { white-space: nowrap; }
-#runTabs small { white-space: nowrap; color: var(--muted); font-size: 10px; }
+#runTabs :is(small, b) { white-space: nowrap; font-size: 10px; }
+#runTabs small { color: var(--muted); }
 #reviewNotice:not([hidden]) {
   display: flex;
   align-items: center;

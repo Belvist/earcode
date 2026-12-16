@@ -433,7 +433,7 @@ function renderChats() {
   tabs.hidden = !activeJobs.some(r => r.id !== chat?.id) || remote || !!state.private
   tabs.innerHTML = tabs.hidden ? '' : activeJobs.map(r => {
     const status = r.waiting ? 'В очереди' : r.review ? 'Нужно решение' : 'В работе'
-    return `<button data-do="chat" data-value="${esc(r.id)}" aria-current="${chat?.id === r.id}" title="${status} · ${esc(r.title)} ${esc((r.claims || []).join(", "))}">${icon(r.review ? 'MessageSquare' : 'LoaderCircle',13,r.review ? '' : 'spin')}<span class="truncate">${esc(r.title)}</span><small>${status}</small></button>`
+    return `<button data-do="chat" data-value="${esc(r.id)}" aria-current="${chat?.id === r.id}" title="${status} · ${esc(r.title)} ${esc((r.claims || []).join(", "))}">${icon(r.review ? 'MessageSquare' : 'LoaderCircle',13,r.review ? '' : 'spin')}<span class="truncate">${esc(r.title)}</span>${r.review && !r.waiting ? `<b>${status}</b>` : `<small>${status}</small>`}</button>`
   }).join('')
   $('#history').hidden = !state.chats.length
   $('#chats').innerHTML = state.chats
