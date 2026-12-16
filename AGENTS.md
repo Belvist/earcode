@@ -18,6 +18,10 @@ macOS app (`native/`, `scripts/package.sh`); Linux via `--web` binary.
   `codesign`, `cargo-audit`, network for `npm audit`).
 - Package macOS app: `./scripts/package.sh` (runs `npm ci`, builds,
   stages Node/Chromium with checksum verification, ad-hoc signs).
+- Publish a release: bump Cargo version + plist build, merge to main, then
+  `git tag vX.Y.Z-rc.N && git push origin <tag>` — `.github/workflows/release.yml`
+  builds every platform and publishes the GitHub release with SHA256SUMS.
+  Manual dry run (draft) via Actions → release → Run workflow.
 
 ## Security model (enforced in engine, not UI)
 

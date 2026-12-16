@@ -1,0 +1,143 @@
+name: release
+
+# Publishing: bump Cargo version (+ plist build), merge to main, then
+#   git tag v0.3.0-rc.N && git push origin v0.3.0-rc.N
+# This workflow builds every platform and publishes the GitHub release
+# with regenerated SHA256SUMS. Manual dispatch builds a DRAFT release.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version without v (must match Cargo.toml); creates a draft release'
+        required: true
+        type: string
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - name: Checkout (SHA-256 repository)
+        env:
+          REF_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          git fetch --depth=1 origin "$REF_SHA"
+          git checkout FETCH_HEAD
+      - name: Resolve and check version
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then V="${{ inputs.version }}"; else V="${GITHUB_REF_NAME#v}"; fi
+          CARGO_V=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
+          if [ "$V" != "$CARGO_V" ]; then echo "Version $V != Cargo.toml $CARGO_V" >&2; exit 1; fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Package app
+        run: ./scripts/package.sh
+      - name: Build release artifacts
+        run: ./scripts/release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            dist/EARAI-${{ steps.ver.outputs.version }}-macOS-arm64-local.dmg
+            dist/EARAI-macOS-arm64-local.zip
+            dist/EARAI-source.zip
+
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout (SHA-256 repository)
+        env:
+          REF_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          git fetch --depth=1 origin "$REF_SHA"
+          git checkout FETCH_HEAD
+      - name: Resolve and check version
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then V="${{ inputs.version }}"; else V="${GITHUB_REF_NAME#v}"; fi
+          CARGO_V=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
+          if [ "$V" != "$CARGO_V" ]; then echo "Version $V != Cargo.toml $CARGO_V" >&2; exit 1; fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - name: Build server binary (Docker)
+        run: ./scripts/linux.sh
+      - name: Bundle Linux archive
+        run: ./scripts/package-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/EARAI-*-linux-${{ matrix.arch }}.tar.gz
+
+  release:
+    needs: [macos, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: '*'
+          merge-multiple: true
+          path: dist
+      - name: Release notes and checksums
+        env:
+          VERSION: ${{ needs.macos.outputs.version }}
+        run: |
+          cat > notes.md <<EOF
+          ## Download EARAI ${VERSION}
+
+          | Platform | Download |
+          |---|---|
+          | macOS (Apple Silicon) — install | [DMG installer](https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/EARAI-${VERSION}-macOS-arm64-local.dmg) |
+          | macOS (Apple Silicon) — updater ZIP | [App ZIP](https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/EARAI-macOS-arm64-local.zip) |
+          | Linux x86-64 | [Server archive](https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/EARAI-${VERSION}-linux-x86_64.tar.gz) |
+          | Linux ARM64 | [Server archive](https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/EARAI-${VERSION}-linux-arm64.tar.gz) |
+          | Source code | [Source ZIP](https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/EARAI-source.zip) |
+
+          **Install:** macOS — open the DMG and move EARAI to Applications (ad-hoc signed build: if Gatekeeper blocks launch, right-click → Open). Linux — extract the archive for your architecture and run \`./earai --web /path/to/project\`. **Already installed EARAI?** The header pill appears when a newer release exists in your channel, or use Settings → Updates. Verify downloads with SHA256SUMS below.
+
+          See the repository commits and docs/ for what changed in this release.
+          EOF
+          cd dist && ls | grep -v '^SHA256SUMS$' | sort | xargs shasum -a 256 > SHA256SUMS && cat SHA256SUMS
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.macos.outputs.version }}
+          name: EARAI ${{ needs.macos.outputs.version }}
+          body_path: notes.md
+          draft: ${{ github.event_name == 'workflow_dispatch' }}
+          prerelease: ${{ contains(needs.macos.outputs.version, '-') }}
+          files: dist/*

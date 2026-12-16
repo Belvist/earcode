@@ -104,3 +104,10 @@ EARAI has two distribution channels, selected by the version suffix:
 
 The header update pill appears only when a newer release exists in your channel; an update installs only after an explicit click (the pill, or Settings → Updates) — checks never download or replace anything by themselves, and local development packaging never touches an installed stable app. Developers can force a channel with `EARAI_UPDATE_CHANNEL=beta|stable` or suppress update checks with `EARAI_DISABLE_UPDATE_CHECK=1` (explicit installs from Settings remain possible).
 
+
+## Publishing a release
+
+1. Bump `version` in Cargo.toml (and CFBundleVersion in native/Info.plist), update doc test counts, merge to main with green CI.
+2. Tag and push: `git tag v0.3.0-rc.N && git push origin v0.3.0-rc.N`.
+3. `.github/workflows/release.yml` builds macOS (DMG/ZIP/source) and both Linux archives, regenerates SHA256SUMS, and publishes a GitHub prerelease (tags without `-` publish as full releases). A manual workflow_dispatch run with a version input builds everything and creates a DRAFT release for inspection.
+4. Update README download URLs to the new tag in a follow-up docs commit.
