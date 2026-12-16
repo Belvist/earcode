@@ -1522,7 +1522,7 @@ function timeline(steps) {
   return rows
 }
 function observation(s) {
-  return s.state === 'ok' && !s.blocked && ['read','search','list','consult','specialist','git','doctor'].includes(s.kind)
+  return s.state === 'ok' && !s.blocked && ['read','search','list','consult','git','doctor'].includes(s.kind)
 }
 const observationsByGroup = new WeakMap()
 function analysisGroup(group) {
