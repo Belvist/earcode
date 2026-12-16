@@ -68,6 +68,30 @@ with tempfile.TemporaryDirectory() as d,ThreadingHTTPServer(('127.0.0.1',0),Test
                     if value==width or (width==0 and 0<value<800):return
                     p.wait_for_timeout(100)
                 raise AssertionError((width,value))
+            compare_button = p.locator('[data-web="compare"]')
+            active_tab = p.locator('.webTab.showing [data-web="switch"]')
+
+            def use_comparison_viewport():
+                expect(p.locator('[data-web="size"]')).to_have_attribute('data-size', 'fit')
+                web('size')
+                wait_size(390)
+                web('size')
+                wait_size(1440)
+
+            def image_pixels(selector, different_from=None):
+                # Object URLs change on every frame. Compare decoded pixels instead.
+                return p.wait_for_function("""([selector, previous]) => {
+                    const image = document.querySelector(selector);
+                    if (!image?.complete || image.naturalWidth !== 1440 || image.naturalHeight !== 900)
+                        return false;
+                    const canvas = document.createElement('canvas');
+                    canvas.width = 64;
+                    canvas.height = 48;
+                    canvas.getContext('2d').drawImage(image, 0, 0, 64, 48);
+                    const pixels = canvas.toDataURL();
+                    return pixels !== previous && pixels;
+                }""", arg=[selector, different_from]).json_value()
+
             def nav(value):
                 p.fill('#launchUrl',value)
                 p.press('#launchUrl','Enter')
@@ -139,12 +163,25 @@ with tempfile.TemporaryDirectory() as d,ThreadingHTTPServer(('127.0.0.1',0),Test
                 web('attach')
                 assert 'STUDIO' in p.input_value('#prompt')
                 p.fill('#prompt','')
+                # Fit follows the outer Canvas geometry. A saved comparison, unlike
+                # our layout checks, requires an exact matching browser viewport.
+                use_comparison_viewport()
+                image_pixels('#livePage')
+                saved_tab = active_tab.get_attribute('data-tab')
+                saved_url = active_tab.get_attribute('title')
+                assert saved_tab and saved_url
                 web('capture')
+                expect(compare_button).to_be_enabled()
                 web('compare')
                 p.wait_for_selector('#beforeAfter')
+                saved_pixels = image_pixels('#comparison img')
+                saved_src = p.locator('#comparison img').get_attribute('src')
+                assert saved_src
                 p.press('#beforeAfter','ArrowRight')
                 assert p.input_value('#beforeAfter')=='51'
                 web('compare')
+                web('size')
+                wait_size(0)
                 web('new')
                 nav(target+'/second')
                 assert p.locator('.webTab').count()==2
@@ -152,6 +189,7 @@ with tempfile.TemporaryDirectory() as d,ThreadingHTTPServer(('127.0.0.1',0),Test
                 expect(p.locator('.webTab')).to_have_count(1)
                 web('size')
                 wait_size(390)
+                expect(compare_button).to_be_disabled()
                 snap('responsive')
                 web('size')
                 wait_size(1440)
@@ -187,10 +225,16 @@ with tempfile.TemporaryDirectory() as d,ThreadingHTTPServer(('127.0.0.1',0),Test
                 p.wait_for_selector('#send[title^="Отправить"]')
                 p.click('#panelButton')
                 p.click('[data-surface=canvas]')
-                p.wait_for_timeout(620)
+                expect(active_tab).to_have_attribute('data-tab', saved_tab)
+                expect(active_tab).to_have_attribute('title', saved_url)
+                use_comparison_viewport()
+                image_pixels('#livePage', different_from=saved_pixels)
+                expect(compare_button).to_be_enabled()
                 web('compare')
                 snap('compare')
                 assert p.is_visible('#comparison')
+                expect(p.locator('#comparison img')).to_have_attribute('src', saved_src)
+                assert image_pixels('#comparison img') == saved_pixels
                 web('compare')
                 # Declining stops the loop, even when the model would otherwise continue.
                 web('permit')
