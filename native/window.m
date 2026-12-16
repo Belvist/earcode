@@ -64,8 +64,8 @@
     if (!self.hasDrafts) return YES;
     NSAlert *alert=[NSAlert new];
     alert.messageText=self.english?@"Close EarCode without saving?":@"Закрыть EarCode без сохранения?";
-    alert.informativeText=self.english?@"You will lose the unsaved changes in your tabs.":@"Во вкладках есть несохранённые изменения. При выходе они будут потеряны.";
-    [alert addButtonWithTitle:self.english?@"Back to code":@"Вернуться к коду"];
+    alert.informativeText=self.english?@"Unsaved edits and chat drafts will be lost.":@"Несохранённые правки и черновики чатов будут потеряны.";
+    [alert addButtonWithTitle:self.english?@"Keep editing":@"Продолжить работу"];
     [[alert addButtonWithTitle:self.english?@"Discard changes":@"Закрыть без сохранения"] setHasDestructiveAction:YES];
     if ([alert runModal] != NSAlertSecondButtonReturn) return NO;
     self.hasDrafts=NO;

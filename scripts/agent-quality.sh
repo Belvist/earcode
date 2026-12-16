@@ -74,7 +74,7 @@ api_suites=(
 if [[ $(uname -s) == Darwin ]]; then
   api_suites+=(service_restart)
 fi
-browser_suites=(parallel_chats steering steering_switch review_switch show_file_switch lab_modal_scope settings_model_race settings_layout inbox_two_views manual_resume_draft)
+browser_suites=(parallel_chats steering steering_switch review_switch show_file_switch lab_modal_scope settings_model_race settings_layout inbox_two_views manual_resume_draft prompt_draft_guard)
 docker_suites=(lab review_lab_stop)
 if (( embedded_browser )); then
   api_suites+=(browser_scope)

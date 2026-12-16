@@ -397,8 +397,7 @@ async function driver(op, then) {
   if (then) await then()
 }
 function canReload() {
-  return !busy && !driverBusy && !dirtyFiles.size && !input.value.trim() && !attachments.length &&
-    ![...pendingPrompts.values()].some((x) => x?.text || x?.prompt || x?.files?.length)
+  return !busy && !driverBusy && !dirtyFiles.size && !hasPromptDrafts()
 }
 function settings(initial = 0) {
   if (remote) return
@@ -755,6 +754,7 @@ function fit() {
   $('#shortcuts').hidden = !!input.value || !!attachments.length
   input.style.height = '0px'
   input.style.height = input.scrollHeight + 'px'
+  reportNativeDrafts()
 }
 let draftSequence = 0, draftVersion = 0
 function setPrompt(text, version = ++draftSequence) {
@@ -764,7 +764,12 @@ function setPrompt(text, version = ++draftSequence) {
   if (text || (!narrow() && !remote)) input.focus()
   input.setSelectionRange(text.length, text.length)
 }
+// Drafts stay in memory, including in temporary sessions. The map only holds
+// inactive composers; the current draft is the textarea and attachment list.
 const pendingPrompts = new Map()
+function hasPromptDrafts() {
+  return !!(input.value || attachments.length || pendingPrompts.size)
+}
 // Keep the same follow-up identity when a chat is detached and watched again.
 const steerSessions = new Map()
 let chatRequest = 0
@@ -782,7 +787,9 @@ function switchChat(next) {
   chat = next
   $('#taskStatus').open = false
   renderControls()
-  const draft = pendingPrompts.get(chat?.id || '')
+  const draftKey = chat?.id || ''
+  const draft = pendingPrompts.get(draftKey)
+  pendingPrompts.delete(draftKey)
   attachments = draft?.files || []
   showChat()
   tags()
@@ -885,7 +892,6 @@ function init(data) {
   ++readID
   unmount()
   tabs = []
-  resetBuffers()
   drawer.replaceChildren()
   folders.clear()
   currentFile = null
@@ -899,6 +905,7 @@ function init(data) {
   chat = null
   input.value = ''
   attachments = []
+  resetBuffers()
   applyTheme()
   renderFiles()
   renderControls()
@@ -912,7 +919,7 @@ function init(data) {
   safe(refresh)(true)
   safe(check)()
 }
-async function openFolder(path) {
+async function openFolder(path, discardPrompts = false) {
   idle()
   if (state.private) throw Error('Сначала завершите временный сеанс через значок замка в чате.')
   if (saving || switchingProject) return
@@ -922,11 +929,24 @@ async function openFolder(path) {
     toast('Сохраните или отмените правки перед сменой проекта')
     return
   }
-  switchingProject = true
+  if (!discardPrompts && hasPromptDrafts()) {
+    return confirmAction(
+      'Сменить проект?',
+      'Черновики сообщений, включая списки вложений, будут сброшены.',
+      'Сменить без сохранения',
+      () => openFolder(path, true),
+      true,
+    )
+  }
+  switchingProject = side.inert = true
   try {
-    init(await api('open', { path, deferFiles: true }))
+    const next = await api('open', { path, deferFiles: true })
+    // Discard only after the server has committed the new project.
+    if (modal.open) modal.close()
+    side.inert = false
+    init(next)
   } finally {
-    switchingProject = false
+    switchingProject = side.inert = false
   }
 }
 window.earaiFolder = safe(openFolder)
@@ -937,10 +957,7 @@ function pick() {
   dialog(
     'Открыть проект',
     `<label for="path">Полный путь к папке</label><input id="path" autofocus value="${esc(state.root)}" required>${bottom('Открыть')}`,
-    async () => {
-      await openFolder($('#path').value)
-      modal.close()
-    },
+    () => openFolder($('#path').value),
   )
   $('#path').select()
 }
@@ -956,8 +973,17 @@ const positions = new Map()
 const drafts = new Map()
 const dirtyFiles = new Set()
 let settingsDraft = false
+let lastDraftSignal
+function hasUnsavedDrafts() {
+  return !!(dirtyFiles.size || settingsDraft || hasPromptDrafts())
+}
 function reportNativeDrafts() {
-  native?.postMessage(dirtyFiles.size || settingsDraft ? 'dirty' : 'clean')
+  if (!native) return
+  const signal = hasUnsavedDrafts() ? 'dirty' : 'clean'
+  if (signal !== lastDraftSignal) {
+    native.postMessage(signal)
+    lastDraftSignal = signal
+  }
 }
 function markDirty(path, changed) {
   if (dirtyFiles.has(path) === changed) return
@@ -981,7 +1007,7 @@ function resetBuffers() {
   reportNativeDrafts()
 }
 window.addEventListener('beforeunload', (event) => {
-  if ((dirtyFiles.size || settingsDraft) && !native) {
+  if (!native && hasUnsavedDrafts()) {
     event.preventDefault()
     event.returnValue = true
   }
@@ -2047,6 +2073,7 @@ async function chatAction(op, id) {
         if (chat?.id === id) newChat()
         else renderChats()
         pendingPrompts.delete(id)
+        reportNativeDrafts()
       },
       true,
     )
@@ -2101,7 +2128,7 @@ async function act(el) {
     case 'private': {
       if (remote) return
       idle()
-      if (input.value.trim() || attachments.length || pendingPrompts.size)
+      if (hasPromptDrafts())
         throw Error('Сначала отправьте или очистите черновики сообщений.')
       const current = !!state.private
       return confirmAction(
@@ -2564,7 +2591,7 @@ document.addEventListener('click', (e) => {
   }
 })
 document.addEventListener('keydown', (e) => {
-  if (e.isComposing || e.defaultPrevented || side.hidden) return
+  if (e.isComposing || e.defaultPrevented || side.hidden || switchingProject) return
   const key =
     (e.ctrlKey || e.metaKey) && /^Key[A-Z]$/.test(e.code)
       ? e.code.slice(3).toLowerCase()
@@ -2740,11 +2767,11 @@ document.addEventListener('earai:locked', () => {
   unmount()
   currentFile = chat = null
   tabs = []
-  resetBuffers()
   state.files = []
   state.chats = []
   attachments = []
   input.value = ''
+  resetBuffers()
   $('#sources').replaceChildren()
   $('#attachments').replaceChildren()
 })
