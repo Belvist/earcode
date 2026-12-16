@@ -31,6 +31,8 @@ pub struct Settings {
     pub effort: String,
     #[serde(default = "default_auto_resume")]
     pub auto_resume: bool,
+    #[serde(default = "default_auto_resume")]
+    pub context_auto: bool,
     #[serde(default = "default_background_work")]
     pub background_work: bool,
     pub temperature: f32,
@@ -72,6 +74,7 @@ impl Default for Settings {
             reasoning: 32,
             effort: "off".into(),
             auto_resume: true,
+            context_auto: true,
             background_work: false,
             temperature: 0.2,
             theme: "dark".into(),

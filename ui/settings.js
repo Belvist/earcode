@@ -66,6 +66,7 @@ export function preferences({
       model: $('modelId').value.trim(),
       max_tokens: +$('limit').value,
       context_limit: +$('ctx').value,
+      context_auto: !ctxDirty,
       step_limit: s.step_limit || 32,
       reasoning: +$('budget').value,
       effort: ['off', 'low', 'medium', 'high', 'xhigh', 'max'].includes(s.effort) ? s.effort : 'off',
@@ -117,7 +118,7 @@ export function preferences({
           : {},
       )
       lastSavedJson = snap
-      setTeam(cloud(next) ? 0 : +$('teamSize').value)
+      setTeam(+$('teamSize').value)
       try {
         localStorage.setItem('earai.font', $('fontSize').value)
       } catch {}
@@ -139,8 +140,7 @@ export function preferences({
   dialog(
     'Настройки',
     `<div id="preferences">
-    <div id="autosaveState" class="hint" role="status"></div>
-    <nav><strong class="prefBrand">EARAI <small>${esc(state.version)}</small></strong>${tabs.map(([ic, title], i) => `<button type="button" data-section="${i}">${icon(ic, 16)}${title}</button>`).join('')}</nav>
+    <nav><strong class="prefBrand">EARAI <small>${esc(state.version)}</small></strong>${tabs.map(([ic, title], i) => `<button type="button" data-section="${i}">${icon(ic, 16)}${title}</button>`).join('')}<div id="autosaveState" class="hint" role="status"></div></nav>
     <div class="prefPages">
       <section>
         <div class="prefTitle"><h3>Подключение</h3><span id="endpointKind"></span></div>
@@ -357,14 +357,14 @@ export function preferences({
     const saved = (row?.remember || row?.has_key || (url === s.endpoint && state.has_key)) && !forget
     const external = cloud({ endpoint: url })
     $('endpointKind').textContent = external ? 'Облако' : 'Локально / LAN'
-    $('rememberKey').checked = !!row?.remember && !forget
+    $('rememberKey').checked = (!row || !!row.remember) && !forget
     $('rememberKey').disabled = !saved || !!row?.remember
     $('keyField').value = ''
     const locked = row?.remember && !row.has_key && !forget && !(url === s.endpoint && state.has_key)
     $('lockedKey').hidden = !locked
     $('keyField').placeholder = locked ? 'Ключ на один сеанс' : saved ? '••••••••' : external ? 'API key' : 'Необязательно'
     $('forgetKey').hidden = !saved
-    $('teamSize').disabled = external
+    $('teamSize').disabled = false
     $('temp').disabled = url === presets[3][1]
     $('budget').disabled = url !== presets[0][1]
     $('testResult').textContent = ''

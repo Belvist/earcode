@@ -9,6 +9,7 @@ mod product;
 mod protocol;
 mod quality;
 mod runs;
+mod service;
 mod transaction;
 mod update;
 mod vault;
@@ -731,6 +732,20 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                         .find(|m| m.id == s.model)
                         .and_then(|m| m.context);
                     let ctx = s.active_context(&app.client).await.or(provider_ctx);
+                    if peer.is_none()
+                        && app.prefs.lock().unwrap().settings.context_auto
+                        && let Some(c) = ctx
+                    {
+                        let target = c.clamp(1024, 2_097_152);
+                        if target != app.prefs.lock().unwrap().settings.context_limit {
+                            let _ = app.update(|p| {
+                                p.settings.context_limit = target;
+                                if p.settings.max_tokens >= target {
+                                    p.settings.max_tokens = (target / 2).clamp(256, 16384);
+                                }
+                            });
+                        }
+                    }
                     let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
                     json!({"online":true,"models":ids,"model_info":models,"context":ctx})
                 }
@@ -985,28 +1000,8 @@ fn surface() -> Router<App> {
         .route("/manifest.webmanifest",get(||async{([("content-type","application/manifest+json")],include_str!("../ui/manifest.webmanifest"))}))
 }
 
-async fn start() -> Result<(String, bool)> {
-    let mut web = false;
-    let mut show_lab = false;
-    let mut path = None;
-    let mut port = 0;
-    let mut args = env::args().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--web" => web = true,
-            "--lab" => show_lab = true,
-            "--port" => port = args.next().context("Укажите порт")?.parse::<u16>()?,
-            "-h" | "--help" => {
-                println!(
-                    "earai [--web] [--lab] [--port PORT] [ПАПКА]\nearai --check-change < change.json"
-                );
-                std::process::exit(0)
-            }
-            other if other.starts_with("-psn_") => (),
-            other => path = Some(PathBuf::from(other)),
-        }
-    }
-    let home = env::var_os("EARAI_HOME")
+fn profile_home() -> PathBuf {
+    env::var_os("EARAI_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             PathBuf::from(
@@ -1019,7 +1014,31 @@ async fn start() -> Result<(String, bool)> {
             } else {
                 ".local/share/earai"
             })
-        });
+        })
+}
+
+async fn start() -> Result<(String, bool)> {
+    let mut web = false;
+    let mut show_lab = false;
+    let mut path = None;
+    let mut port = 0;
+    let mut args = env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--web" | "--worker" => web = true,
+            "--lab" => show_lab = true,
+            "--port" => port = args.next().context("Укажите порт")?.parse::<u16>()?,
+            "-h" | "--help" => {
+                println!(
+                    "earai [--web | --background | --stop-service] [--lab] [--port PORT] [ПАПКА]\nearai --check-change < change.json"
+                );
+                std::process::exit(0)
+            }
+            other if other.starts_with("-psn_") => (),
+            other => path = Some(PathBuf::from(other)),
+        }
+    }
+    let home = profile_home();
     fs::create_dir_all(&home)?;
     #[cfg(unix)]
     {
@@ -1114,6 +1133,9 @@ async fn start() -> Result<(String, bool)> {
         if let Err(error) = resume_turn(app.clone(), job) {
             log_line(&app.home, &format!("Resume skipped: {error}"));
         }
+    }
+    if env::args().nth(1).as_deref() == Some("--worker") {
+        service::listen(app.clone(), url.clone())?;
     }
     let router = surface()
         .route("/api/{op}", post(api))
@@ -1455,26 +1477,51 @@ fn main() -> Result<()> {
         }
         unsafe { env::set_var("PATH", segments.join(":")) };
     }
+    if env::args().any(|s| s == "--stop-service") {
+        println!("{}", service::connect(b'S')?.0);
+        return Ok(());
+    }
+    let background = env::args().any(|s| s == "--background");
+    #[cfg(target_os = "macos")]
+    if !background
+        && !env::args().any(|s| matches!(s.as_str(), "--web" | "--worker" | "--help" | "-h"))
+    {
+        unsafe extern "C" {
+            fn earai_window(url: *const std::ffi::c_char);
+        }
+        let (mut url, mut link) = service::connect(b'W')?;
+        if env::args().any(|s| s == "--lab") {
+            url = url.replace("/#", "/?lab#");
+        }
+        let target = std::ffi::CString::new(url)?;
+        std::thread::spawn(move || {
+            // On update the service exits and launches the new app bundle.
+            let _ = std::io::Read::read(&mut link, &mut [0]);
+            std::process::exit(0);
+        });
+        unsafe {
+            earai_window(target.as_ptr());
+        }
+        return Ok(());
+    }
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(3)
         .enable_all()
         .build()?;
-    let (url, _web) = rt.block_on(start())?;
-    #[cfg(target_os = "macos")]
-    if !_web {
-        unsafe extern "C" {
-            fn earai_window(url: *const std::ffi::c_char);
-        }
-        let target = std::ffi::CString::new(url)?;
-        unsafe {
-            earai_window(target.as_ptr());
-        }
-        rt.shutdown_timeout(Duration::from_secs(1));
-        return Ok(());
+    let url = if background {
+        service::connect(b'B')?.0
+    } else {
+        rt.block_on(start())?.0
+    };
+    if env::args().nth(1).as_deref() == Some("--worker") {
+        return rt.block_on(std::future::pending());
     }
     println!("{url}");
     eprintln!(
         "Warning: the URL above contains a secret token. Anyone with this link can open EARAI \u{2014} do not share it."
     );
+    if background {
+        return Ok(());
+    }
     rt.block_on(std::future::pending())
 }

@@ -129,7 +129,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
         requests.clear()
         api("settings", settings=a, api_key="FIXTURE_A")
         assert api("status")["online"] and calls[-1] == ("/a/models", "Bearer FIXTURE_A")
-        assert api("init")["settings"]["context_limit"] == 16384
+        assert api("init")["settings"]["context_limit"] == 65536
         assert api("status", endpoint=b["endpoint"])["manual"]
         assert calls[-1] == ("/b/models", None)
         api("settings", settings=b, api_key="FIXTURE_B")
@@ -218,7 +218,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             page.fill("#address", "https://192.168.1.10:8000/v1")
             assert page.is_enabled("#teamSize") and "LAN" in page.inner_text("#endpointKind")
             page.click("[data-provider='3']")
-            assert page.is_disabled("#teamSize")
+            assert page.is_enabled("#teamSize")
             for index in range(7):
                 page.click(f"[data-section='{index}']")
                 assert page.locator(".prefPages").evaluate("e=>e.scrollWidth<=e.clientWidth+1"), index

@@ -92,3 +92,17 @@ and [threat model](THREAT_MODEL.md) for coverage and residual risks.
 - Loopback model servers get a long connect-retry budget (8 attempts, backed-off delays up to 257 seconds of backoff in total) instead of dying on first connection refusal while the local server restarts.
 - After 12 successful inspection steps, explicit requests to modify files get a scope reminder. A follow-up resets the counter. Read-only investigations receive no prompt to edit.
 - Incomplete turns are written to logs/app.log. Verified locally: cargo test, clippy/fmt, autonomy (incl. error-streak scenario)/beta/long_tasks/steering/reliability suites.
+
+## 2026-12-16 rc.21: engine service, cloud verifiers, visual UI check
+
+- Engine can run as a separate --worker process rendezvousing over a profile-local Unix socket (0600, 0700 profile enforced); the GUI connects to it so closing the window no longer kills running tasks. --background launches the worker detached, --stop-service shuts it down.
+- Independent verifiers (team reviewers) now also run for cloud providers when the owner enables them; consultations remain local-only.
+- Agent instructions require visual verification for UI changes (open result in browser, check target sizes, fix what is seen).
+- Tag-triggered release workflow publishes multi-platform builds (see .github/workflows/release.yml).
+- Verified locally: cargo test 100/100, clippy/fmt clean, autocomplete/autonomy/background/beta/reliability suites pass.
+
+## 2026-12-16 rc.21 follow-up: context follows provider, salvage sanitation, autosave layout
+
+- context_limit now follows the provider-reported window automatically (status op, clamp + max_tokens guard) unless the user edited it manually (context_auto).
+- Preferences salvage sanitizes individual out-of-range fields instead of resetting the whole profile; remember-key defaults on for new providers.
+- Autosave status line moved out of the settings flex row (it broke the layout).
