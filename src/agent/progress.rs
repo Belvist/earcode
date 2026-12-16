@@ -67,6 +67,33 @@ pub(super) fn checkpoint(steps: &[Value]) -> String {
             step["state"]
         ));
     }
+    // Carry unique paths across eviction of the original observations.
+    // Ignore obsolete work after a change of task. Never pin file bodies.
+    let mut paths = Vec::new();
+    for s in steps
+        .iter()
+        .rev()
+        .take_while(|s| s["kind"] != "instruction")
+    {
+        if s["state"] != "ok" || !matches!(s["kind"].as_str(), Some("read" | "write" | "edit")) {
+            continue;
+        }
+        if let Some(title) = s["title"].as_str()
+            && !paths.contains(&title)
+        {
+            paths.push(title);
+            if paths.len() == 8 {
+                break;
+            }
+        }
+    }
+    if !paths.is_empty() {
+        let names: Vec<_> = paths.iter().map(|name| clip(name, 80)).collect();
+        note.push_str(&format!(
+            "Recent paths: {}. Re-read for current contents.",
+            json!(names)
+        ));
+    }
     note
 }
 

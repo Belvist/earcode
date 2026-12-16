@@ -71,7 +71,7 @@ fn endpoint(op: &str, cloud: bool) -> Option<&'static [Capability]> {
         "browser" | "frames" => &[BrowserInteraction, Network],
         "save" | "undo" => &[Write],
         "review" => &[ApproveChanges],
-        "runs" | "watch" | "steer" => &[Configure, Generate],
+        "runs" | "watch" | "steer" | "compact" => &[Configure, Generate],
         "unlock_provider" => &[Configure, AccessSecrets],
         "settings" | "restore_settings" | "bridge" => &[Configure, Network, AccessSecrets],
         "devices" => &[Configure, Network, ApproveChanges],

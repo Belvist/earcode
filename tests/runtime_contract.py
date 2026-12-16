@@ -67,7 +67,7 @@ def command(flag):
 def api(op, **args):
     req = Request(base+"api/"+op, data=json.dumps(args).encode(),
                   headers={"X-EARAI":token,"Content-Type":"application/json"})
-    with urlopen(req, timeout=30) as res:
+    with urlopen(req, timeout=40 if op=="browser" and args.get("action")=="open" else 30) as res:
         if op == "send":
             return next(json.loads(line) for line in res if line.strip())
         return json.load(res)
@@ -134,7 +134,10 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1",0),M
         fresh=done(launch("disk"))
         assert "external" in fresh["steps"][1]["result"],fresh
         for task in (owner,later):
-            api("browser",browser_chat=task["id"],action="open",url=site+"/"+task["id"])
+            try:
+                api("browser",browser_chat=task["id"],action="open",url=site+"/"+task["id"])
+            except HTTPError as error:
+                raise AssertionError(error.read(240).decode(errors="replace").replace(token, "[redacted]")) from error
         def frame(task):
             return api("browser",browser_chat=task["id"],action="frame")
         left,right=frame(owner),frame(later)

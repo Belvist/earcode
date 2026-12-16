@@ -135,6 +135,7 @@ fn private_host(host: &str) -> bool {
 #[derive(Default)]
 pub struct TurnProtocol {
     reduced: bool,
+    pub(crate) omit_schema: bool,
     strict_text: bool,
     pub linked: bool,
     pub commentary: Option<String>,
@@ -335,12 +336,15 @@ impl Settings {
             }
             buffer.extend_from_slice(&chunk);
         }
+        if !response.status().is_success() {
+            return None;
+        }
         let props: Value = serde_json::from_slice(&buffer).ok()?;
         let limit = props
             .pointer("/default_generation_settings/n_ctx")
             .or_else(|| props.get("n_ctx"))?
             .as_u64()?;
-        u32::try_from(limit).ok().filter(|v| *v > 0)
+        u32::try_from(limit).ok().filter(|v| *v >= 1024)
     }
 
     pub fn input_budget(&self) -> u64 {
@@ -443,7 +447,7 @@ impl Settings {
         // Native function calling everywhere except the bundled
         // text-protocol driver endpoint. A server that rejects `tools`
         // gets one retry with the compact JSON protocol, not a failure.
-        let schema = (!protocol.reduced && allow_tools && self.endpoint != LOCAL)
+        let schema = (!protocol.reduced && !protocol.omit_schema && allow_tools && self.endpoint != LOCAL)
             .then(|| {
                 let mut schema=tool_schema(!self.cloud(), self.show_project_file);
                 if self.suggest_theme {
@@ -542,22 +546,39 @@ impl Settings {
                 protocol.reduced = stripped;
                 break response;
             }
-            if !stripped
-                && matches!(response.status().as_u16(), 400 | 422)
-                && (native_tools
-                    || payload.get("reasoning").is_some()
-                    || payload.get("reasoning_effort").is_some()
-                    || payload.get("stream_options").is_some()
-                    || self.qwen())
-            {
-                stripped = true;
-                reduce_payload(&mut payload);
-                payload = if self.cloud() {
-                    cloud_body(&payload)?
-                } else {
-                    payload
-                };
-                continue;
+            if matches!(response.status().as_u16(), 400 | 413 | 422) {
+                // Inspect only bounded provider error JSON. Never log or
+                // forward a server echo of the prompt or credentials.
+                let mut body = Vec::new();
+                let mut response = response;
+                let status = response.status();
+                while let Ok(Some(chunk)) = response.chunk().await {
+                    if body.len() + chunk.len() > 16384 {
+                        break;
+                    }
+                    body.extend_from_slice(&chunk);
+                }
+                if context_error(&body) {
+                    return Err(WindowExceeded.into());
+                }
+                if !stripped
+                    && matches!(status.as_u16(), 400 | 422)
+                    && (native_tools
+                        || payload.get("reasoning").is_some()
+                        || payload.get("reasoning_effort").is_some()
+                        || payload.get("stream_options").is_some()
+                        || self.qwen())
+                {
+                    stripped = true;
+                    reduce_payload(&mut payload);
+                    payload = if self.cloud() {
+                        cloud_body(&payload)?
+                    } else {
+                        payload
+                    };
+                    continue;
+                }
+                bail!("HTTP {status}");
             }
             let status = response.status().as_u16();
             const HTTP_RETRY_BUDGET: u32 = 2;
@@ -1265,6 +1286,54 @@ pub struct ModelInfo {
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trained: Option<u32>,
+    pub source: &'static str,
+}
+
+fn context_value(v: &Value) -> Option<u32> {
+    let n = v.as_u64().or_else(|| v.as_str()?.trim().parse().ok())?;
+    u32::try_from(n).ok().filter(|n| *n >= 1024)
+}
+
+#[derive(Debug)]
+pub struct WindowExceeded;
+impl std::fmt::Display for WindowExceeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Model context window exceeded. Reduce the prompt or attached files.")
+    }
+}
+impl std::error::Error for WindowExceeded {}
+
+fn context_error(body: &[u8]) -> bool {
+    let Ok(data) = serde_json::from_slice::<Value>(body) else {
+        return false;
+    };
+    let err = data.get("error").unwrap_or(&data);
+    let reason = [
+        err.as_str(),
+        err["message"].as_str(),
+        err["code"].as_str(),
+        err["type"].as_str(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" ")
+    .to_lowercase();
+    [
+        "context_length_exceeded",
+        "exceed_context_size_error",
+        "maximum context length",
+        "context window exceeded",
+        "exceeds the available context",
+        "prompt is too long",
+        "input is too long",
+        "exceeds the context window",
+        "too many tokens for the context",
+    ]
+    .iter()
+    .any(|pattern| reason.contains(pattern))
 }
 
 /// Parse an OpenAI-compatible /models payload, keeping per-model
@@ -1301,22 +1370,49 @@ fn parse_models(data: &Value) -> Vec<ModelInfo> {
             if id.len() > 300 {
                 return None;
             }
-            let context = [
-                "context_length",
-                "context_window",
-                "max_model_len",
-                "max_context_length",
+            // A loaded slot may be much smaller than the training window.
+            // Never use a training limit as an active allocation.
+            let runtime = [
+                "/meta/n_ctx",
+                "/n_ctx",
+                "/loaded_context_length",
+                "/max_model_len",
+                "/config/n_ctx",
+                "/context_size",
             ]
-            .iter()
-            .find_map(|k| {
-                let raw = m[k]
-                    .as_u64()
-                    .or_else(|| m[k].as_str().and_then(|s| s.trim().parse().ok()))?;
-                let v = u32::try_from(raw).ok()?;
-                (v >= 1024).then_some(v)
+            .into_iter()
+            .filter_map(|key| m.pointer(key).and_then(context_value))
+            .min();
+            let reported = [
+                "/context_length",
+                "/context_window",
+                "/max_context_length",
+                "/max_input_tokens",
+                "/max_position_embeddings",
+                "/config/max_position_embeddings",
+                "/top_provider/context_length",
+                "/limits/context_window",
+                "/capabilities/limits/max_context_window_tokens",
+            ]
+            .into_iter()
+            .find_map(|key| m.pointer(key).and_then(context_value));
+            let trained = context_value(&m["meta"]["n_ctx_train"])
+                .or_else(|| context_value(&m["n_ctx_train"]));
+            let (context, source) = if runtime.is_some() {
+                (runtime, "runtime")
+            } else if reported.is_some() {
+                (reported, "provider")
+            } else if let Some(n) = known_context(&id) {
+                (Some(n), "estimate")
+            } else {
+                (None, "unknown")
+            };
+            Some(ModelInfo {
+                id,
+                context,
+                trained,
+                source,
             })
-            .or_else(|| known_context(&id));
-            Some(ModelInfo { id, context })
         })
         .take(2000)
         .collect()
@@ -1900,6 +1996,22 @@ mod tests {
         assert_eq!(v["path"], "a.rs");
         Ok(())
     }
+    #[test]
+    fn context_failures_are_distinct_from_tool_and_quota_failures() {
+        for reason in [
+            "context_length_exceeded",
+            "exceed_context_size_error",
+            "Maximum context length is 4096 tokens",
+        ] {
+            assert!(context_error(
+                json!({"error":{"message":reason}}).to_string().as_bytes()
+            ));
+        }
+        assert!(!context_error(br#"{"error":{"code":"invalid_tools"}}"#));
+        assert!(!context_error(br#"{"error":{"message":"quota exceeded"}}"#));
+        assert!(!context_error(b"plain text echoed by a proxy"));
+    }
+
     #[test]
     fn parse_models_reads_provider_contexts() {
         let v: Value = serde_json::json!({"data":[

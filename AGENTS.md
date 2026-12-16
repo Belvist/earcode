@@ -8,12 +8,12 @@ macOS app (`native/`, `scripts/package.sh`); Linux via `--web` binary.
 
 ## Commands
 
-- Rust tests: `cargo test --locked` (118 on macOS plus an opt-in live feed test). Clippy gate:
+- Rust tests: `cargo test --locked` (124 on macOS plus an opt-in live feed test). Clippy gate:
   `cargo clippy --locked --all-targets -- -D warnings`. `cargo fmt --check`.
 - Release binary: `cargo build --release --locked -j 3`.
 - Python suites (need a built binary, `EARAI_EXE` env, default
   `target/release/earai`): access, devices, autonomy, commits, lab,
-  preview, ui, layout, beta, browser, performance, scroll, clarity, security, fault_injection reliability long_tasks, steering, parallel_chats, background and runtime_contract. Also run `node tests/network.cjs`.
+  preview, ui, layout, beta, browser, performance, scroll, clarity, security, fault_injection reliability long_tasks, steering, parallel_chats, background runtime_contract and context_window. Also run `node tests/network.cjs`.
   Full gate: `scripts/verify.sh` (needs packaged `EARAI.app`,
   `codesign`, `cargo-audit`, network for `npm audit`).
 - Package macOS app: `./scripts/package.sh` (runs `npm ci`, builds,
@@ -87,7 +87,7 @@ easier over time; still verify every change with the gates above.
 
 ## State
 
-- 0.3.1 (Cargo.toml; docs aligned). Ad-hoc signing
+- 0.3.2 (Cargo.toml; docs aligned). Ad-hoc signing
   only — no Developer ID/notarization unless `scripts/notarize.sh`.
 - Uncommitted WIP at audit time (browser DPR frames/zoom, scroll and
   clarity tests) was completed and verified together with the audit

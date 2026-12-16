@@ -160,7 +160,7 @@ jobs:
 
           **Install:** macOS — open the DMG and move \`EARAI.app\` to Applications (ad-hoc signed build: if Gatekeeper blocks launch, right-click → Open). Linux — extract the archive for your architecture and run \`./earai --web /path/to/project\`. **Already installed EarCode?** The header pill appears when a newer release exists in your channel, or use Settings → Updates. Verify downloads with SHA256SUMS below.
 
-          [Agent runtime, verification policy and upgrade notes](https://github.com/${GITHUB_REPOSITORY}/blob/v${VERSION}/docs/RC23.md)
+          [Context windows and long conversations](https://github.com/${GITHUB_REPOSITORY}/blob/v${VERSION}/docs/CONTEXT.md) · [Agent runtime, verification policy and upgrade notes](https://github.com/${GITHUB_REPOSITORY}/blob/v${VERSION}/docs/RC23.md)
           EOF
           cd dist && ls | grep -v '^SHA256SUMS$' | sort | xargs shasum -a 256 > SHA256SUMS && cat SHA256SUMS
       - name: Publish release
