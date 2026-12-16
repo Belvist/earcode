@@ -1,30 +1,67 @@
-# EarCode
+<h1 align="center">
+  <img src="https://raw.githubusercontent.com/Belvist/earcode/v0.3.1/ui/icon-192.png" width="52" height="52" align="center" alt=""> EarCode
+</h1>
 
-EarCode was previously called EARAI. Existing download filenames, the `EARAI.app` bundle, the `earai` command, and profile settings keep their original names for compatibility.
+<p align="center">
+  <strong>A local-first coding agent for macOS and Linux.</strong><br>
+  Pick a local or cloud model. Compare test results before and after the patch.
+</p>
 
-[Русское руководство](README.md) · [Release notes and limitations (RU)](RELEASE.md)
+<p align="center">
+  <a href="https://github.com/Belvist/earcode/releases/latest"><img alt="Latest stable release" src="https://img.shields.io/github/v/release/Belvist/earcode?label=stable&amp;color=11775a"></a>
+  <a href="https://github.com/Belvist/earcode/actions/workflows/verify.yml"><img alt="Checks on main" src="https://github.com/Belvist/earcode/actions/workflows/verify.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/Belvist/earcode/releases" title="File downloads across all releases, including checksums and pre-releases. Not a count of installations."><img alt="File downloads across all releases, including checksums and pre-releases. Not a count of installations." src="https://img.shields.io/github/downloads/Belvist/earcode/total?label=release%20file%20downloads&amp;color=2369b3"></a>
+</p>
 
-EarCode is a coding workspace with a Rust engine, a macOS window, an embedded Chromium view, and paired web clients. This build is for local evaluation. It does not include model weights.
+[Русский](README.md) · [First task](#first-task) · [Lab](#earcode-lab) · [All releases](https://github.com/Belvist/earcode/releases)
 
 ## Download
 
-**[Download v0.3.1](https://github.com/Belvist/earcode/releases/tag/v0.3.1)**
-| Platform | Start here |
-|---|---|
-| macOS 13.5+, Apple Silicon | [DMG](https://github.com/Belvist/earcode/releases/download/v0.3.1/EARAI-0.3.1-macOS-arm64-local.dmg) · [ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.1/EARAI-macOS-arm64-local.zip) |
-| GNU/Linux ARM64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.1/EARAI-0.3.1-linux-arm64.tar.gz) · Extract and run `./earai --web /path/to/project` |
-| GNU/Linux x86-64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.1/EARAI-0.3.1-linux-x86_64.tar.gz) · Extract and run `./earai --web /path/to/project` |
-| Phones, tablets and other computers | Pair a web browser with a running host over HTTPS on a trusted network. No standalone mobile client. |
+**[EarCode 0.3.1](https://github.com/Belvist/earcode/releases/tag/v0.3.1)**
 
-**[What changed in RC.23](docs/RC23.md)** · Queue work behind an active chat, inspect three browser sizes and require test evidence before autonomous changes reach your files.
+| System | Download | Start here |
+|---|---|---|
+| macOS 13.5+ · Apple Silicon | **[DMG](https://github.com/Belvist/earcode/releases/download/v0.3.1/EARAI-0.3.1-macOS-arm64-local.dmg)** | [Install on Mac](#installation-on-apple-silicon) |
+| Linux · x86-64 | **[tar.gz · x86-64](https://github.com/Belvist/earcode/releases/download/v0.3.1/EARAI-0.3.1-linux-x86_64.tar.gz)** | [Web server](#linux-arm64-and-x86-64) |
+| Linux · ARM64 | **[tar.gz · ARM64](https://github.com/Belvist/earcode/releases/download/v0.3.1/EARAI-0.3.1-linux-arm64.tar.gz)** | [Web server](#linux-arm64-and-x86-64) |
 
-**Which file?** macOS: DMG for a fresh install, ZIP when updating through the in-app updater. Linux: pick your CPU architecture. Every build with SHA-256 checksums: [all releases](https://github.com/Belvist/earcode/releases). The in-app update pill appears only when a newer release exists in your channel.
+[SHA256SUMS](https://github.com/Belvist/earcode/releases/download/v0.3.1/SHA256SUMS) · [Source ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.1/EARAI-source.zip) · [macOS updater ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.1/EARAI-macOS-arm64-local.zip) · [0.3.1 build checks](https://github.com/Belvist/earcode/actions/runs/49886740430)
+
+**Already installed?** Open **Settings → Updates**. Version 0.3.1 keeps the old EARAI filenames, `earai` command and profile directory for compatibility.
+
+**On Mac**, the app is ad hoc signed and not notarized by Apple. Gatekeeper may block it. If so, [build from source](#build-and-verify).
+
+<details>
+<summary>How to verify your download</summary>
+
+Download `SHA256SUMS` for the same release. In your download folder, run the command for your file:
+
+```sh
+# macOS
+shasum -a 256 EARAI-0.3.1-macOS-arm64-local.dmg
+# Linux x86-64
+sha256sum EARAI-0.3.1-linux-x86_64.tar.gz
+# Linux ARM64
+sha256sum EARAI-0.3.1-linux-arm64.tar.gz
+```
+
+Compare the output with the line for that filename in `SHA256SUMS`. If the hashes differ, do not open the file. A checksum from the same release detects corruption but does not authenticate the publisher.
+
+</details>
+
+## Example: fixing a seat assignment bug
+
+In this earlier 12A demo, the agent edits `seats.py` to return `None` when a flight is full. [Watch MP4](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.12/EARAI-12A.mp4) · [How we recorded it](https://github.com/Belvist/earcode/blob/v0.3.1/promo/flight/README.md)
+
+![Seat selection code and five passing tests in an earlier EarCode build named EARAI](https://raw.githubusercontent.com/Belvist/earcode/v0.3.1/promo/flight/assets/fixed.png)
+
+EarCode runs a Rust engine with a native macOS window and an embedded Chromium view. Phones, tablets and other computers connect to a running host through a paired browser over HTTPS. Model weights and Docker are separate.
 
 ## [Agent controls in the desktop app](docs/RC19.md)
 
 Choose **Agent** for short or long tasks. Type an update while it works and press **Enter** to change the current task. The square button stops work. **Continue** prepares an editable draft after an interruption. The agent can ask up to three helpers to work in parallel. Each proposed edit goes through the main agent.
 
-Switch between up to three active chats above the conversation. **Settings → Updates** lets you include beta releases or use stable releases only.
+Switch between up to three active chats above the conversation. Run tasks in parallel or [queue one after another](https://github.com/Belvist/earcode/blob/v0.3.1/docs/RC23.md). **Settings → Updates** lets you include beta releases or use stable releases only.
 
 ## Installation on Apple Silicon
 
@@ -47,13 +84,13 @@ Use macOS 13.5 or later. Close older versions before sharing the same profile. T
 
 ## Autonomous mode
 
-On the host, select a trusted project. An explicitly confirmed cloud provider also supports autonomy. Cloud turns can make multiple paid requests and do not run the local independent verifier. Use **Agent → Autonomous mode** below the prompt or the lightning icon in the chat header. Confirm the folder once. The agent can now write files without further approval. Use a disposable checkout. If you need tests before every write, enable the passing-test requirement in Lab first. Otherwise the agent can save without running tests. With that requirement enabled, the engine sends failed comparisons back for revision and checks the snapshot before applying a passing patch. Recognized existing test paths and hidden files stay protected. Commands, if enabled, only run in offline Docker copies.
+On the host, select a trusted project. An explicitly confirmed cloud provider also supports autonomy. Cloud turns can make multiple paid requests and do not run the local independent verifier. Use **Agent → Autonomous mode** below the prompt or the lightning icon in the chat header. Confirm the folder once. The agent can now write files without further approval. Use a disposable checkout. If you need tests before every write, enable the passing-test requirement in Lab first. Autonomous changes require fresh test results by default. **Allow untested edits for this task only** cannot override a failed test or mandatory Lab checks. With mandatory Lab checks enabled, the engine sends failed comparisons back for revision and checks the snapshot before applying a passing patch. Recognized existing test paths and hidden files stay protected. Commands, if enabled, only run in offline Docker copies.
 
 Browser access remains opt-in per request. Opening a local site yourself and granting browser access auto-approves only reads, scrolling, find and hover on the original tab and local origin; clicks, fills and selections always require approval. These can have real side effects. Other sites and actions still require review. Escape stops the task. Click the lightning icon again to end the grant. Changing the project, model or mode, or reloading the app clears the grant. Undo only restores eligible file changes.
 
 ## EarCode Lab
 
-With protected writes enabled, only `Verified` authorizes a patch. Independent checking currently supports simple Python unittest examples with integer inputs and expected integer results. Node, Rust and other Python reports can still be inspected, but a passing project log alone cannot authorize protected writes. [Coverage and limitations](docs/SECURITY_MATRIX.md).
+With protected writes enabled, only `Verified` authorizes a patch. Independent checking currently supports simple Python unittest examples with integer inputs and expected integer results. Node, Rust and other Python reports can still be inspected, but a passing project log alone cannot authorize protected writes. [Coverage and limitations](https://github.com/Belvist/earcode/blob/v0.3.1/docs/SECURITY_MATRIX.md).
 
 Press **⌘4 → Try the discount example** for two real Python test runs on temporary code. This works without a model. In a patch card, use **Test before applying → Compare**. The same test runs in separate containers on the original and proposed contents. Reject a failed patch or send its report back for revision. Inspect the output first, especially with cloud providers.
 
@@ -76,13 +113,15 @@ Select the version number at the bottom and open **Diagnostics** to check the em
 
 In **Integrations**, enable the local service, then copy its Base URL, Model ID and dedicated bearer key into a native client. It supports `GET /v1/models` and text-only `POST /v1/chat/completions` with optional streaming. It does not grant access to files, the browser or shell. The service is loopback-only, rejects browser origins and shares the generation slot. Revoke access when done. Changing the project or model or restarting invalidates the session.
 
-OpenAI, Gemini and OpenRouter profiles use their compatible Chat Completions endpoints. Enter a key only for the selected service. Checking a connection sends the key. By default a key stays in memory for the current session, scoped to the exact endpoint. Enable **Remember key on this device** to use macOS Keychain or Linux Secret Service (requires `/usr/bin/secret-tool`). In the RC.15 source build, choose **Unlock key** once per session or enter a temporary key. **Forget** followed by **Save** removes the stored key. A confirmed cloud turn may send conversation history, attachments, source files and tool results across several billable calls. Use a new chat with a small selection to limit disclosure. Cloud generation is disabled for paired devices. Live provider credentials have not been tested in this build.
+OpenAI, Gemini and OpenRouter profiles use their compatible Chat Completions endpoints. Enter a key only for the selected service. Checking a connection sends the key. By default a key stays in memory for the current session, scoped to the exact endpoint. Enable **Remember key on this device** to use macOS Keychain or Linux Secret Service (requires `/usr/bin/secret-tool`). Choose **Unlock key** once per session or enter a temporary key. **Forget** followed by **Save** removes the stored key. A confirmed cloud turn may send conversation history, attachments, source files and tool results across several billable calls. Use a new chat with a small selection to limit disclosure. Cloud generation is disabled for paired devices. Live provider credentials have not been tested in this build.
 
-Preferences, chats, command outputs and undo data are stored unencrypted under `~/Library/Application Support/EARAI` by default. Protect that directory. Paired clients require an active host, a trusted local network and HTTPS. Check the certificate fingerprint, compare both pairing numbers and grant only the access required. Keep access off outside your own network.
+Preferences, chats, command outputs and undo data are stored unencrypted under `~/Library/Application Support/EARAI` on macOS and `~/.local/share/earai` on Linux by default. Protect that directory. Paired clients require an active host, a trusted local network and HTTPS. Check the certificate fingerprint, compare both pairing numbers and grant only the access required. Keep access off outside your own network.
 
-## Linux ARM64 and x86-64 preview
+## Linux ARM64 and x86-64
 
 Extract the archive on a compatible GNU/Linux system with glibc. Keep `node_modules` next to the binary. Run `./earai --web /path/to/project` and open the private URL locally. For embedded browsing, install Node.js and Chrome or Chromium with sandbox support. Lab requires access to a local Docker engine. The Firefox test covers the web client and the no-Docker error path.
+
+[Earlier release notes and limits (RU)](RELEASE.md)
 
 ## Build and verify
 
