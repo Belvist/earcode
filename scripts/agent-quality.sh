@@ -25,9 +25,10 @@ it does not use a production profile, real credentials, or Keychain.
            node:22-alpine and rust:1-slim images present. No images are pulled.
 
 Optional local load, after building the same candidate:
-  EARAI_EXE="$PWD/target/release/earai" python3 tests/agent_load.py --waves 100
+  EARAI_EXE="$PWD/target/release/earai" python3 tests/agent_load.py --waves 8 --hold-seconds 10 --outage
   EARAI_EXE="$PWD/target/release/earai" python3 tests/browser_navigation_load.py --waves 8
 The browser load also needs the embedded browser prerequisites.
+For a pre-release wall-clock soak, see docs/agent-soak.md.
 HELP
 }
 
