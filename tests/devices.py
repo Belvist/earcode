@@ -97,6 +97,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert request('devices').status==403
                     assert request('open',{'path':tmp}).status==403
                     assert request('settings').status==403
+                    assert request('appearance', {'theme':'light'}).status==403
                     assert request('init').json()['recent']==[]
                     assert request('read',{'path':'demo.py'}).json()['content']==('print(2)' if web else 'print(1)')
                     if not write:

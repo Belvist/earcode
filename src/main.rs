@@ -830,6 +830,23 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             }
             receipt?
         }
+        "appearance" => {
+            ensure!(peer.is_none(), "Only available on the host");
+            let theme = param(&v, "theme")?;
+            ensure!(
+                matches!(theme, "light" | "dark" | "system"),
+                "Invalid theme"
+            );
+            // A visual preference does not change an active task or its connection grant.
+            app.update_if(|p| {
+                if p.settings.theme == theme {
+                    return false;
+                }
+                p.settings.theme = theme.to_owned();
+                true
+            })?;
+            json!({"theme": theme})
+        }
         "settings" | "restore_settings" => {
             ensure!(peer.is_none(), "Only available on the host");
             let _lock = idle()?;

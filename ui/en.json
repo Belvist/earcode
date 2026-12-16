@@ -721,5 +721,8 @@
   "Сначала переподключитесь к задаче": "Reconnect to this task first",
   "Черновик для задачи": "Draft for this task",
   "Жду результат предыдущей задачи": "Waiting for the previous task to finish",
-  "Жду следующего шага": "Waiting for the next step"
+  "Жду следующего шага": "Waiting for the next step",
+  "Оформление ещё сохраняется": "Appearance is still saving",
+  "Оформление можно менять во время работы. Чтобы изменить модель, контекст или разрешения, дождитесь завершения задачи": "You can change appearance while work is running. Wait for the task to finish before changing the model, context, or permissions",
+  "Оформление сохранено": "Appearance saved"
 }

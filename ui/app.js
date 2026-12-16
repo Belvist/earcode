@@ -181,6 +181,49 @@ function applyTheme() {
   native?.postMessage(dark ? 'dark' : 'light')
   $('#theme').innerHTML = icon(dark ? 'Sun' : 'Moon', 18)
 }
+let appearanceSaving = false
+async function saveAppearance(theme) {
+  if (remote) return saveSettings({ theme })
+  if (appearanceSaving) throw Error('Оформление ещё сохраняется')
+  appearanceSaving = true
+  $('#theme').disabled = true
+  try {
+    const saved = await api('appearance', { theme })
+    state.settings.theme = saved.theme
+    applyTheme()
+  } finally {
+    appearanceSaving = false
+    $('#theme').disabled = false
+  }
+}
+function runningAppearance() {
+  const themes = [['system', 'Как в системе'], ['light', 'Светлое'], ['dark', 'Тёмное']]
+  dialog('Настройки', `<section id="runAppearance">
+    <p>Оформление можно менять во время работы. Чтобы изменить модель, контекст или разрешения, дождитесь завершения задачи.</p>
+    <label for="runTheme">Оформление</label>
+    <select id="runTheme">${themes.map(([value, label]) => `<option value="${value}" ${value === state.settings.theme ? 'selected' : ''}>${label}</option>`).join('')}</select>
+    <p id="runAppearanceState" role="status" aria-atomic="true"></p>
+    <div class="line bottom"><button type="button" class="solid" data-do="close">Готово</button></div>
+  </section>`)
+  const form = $('#runAppearance'), choose = $('#runTheme'), status = $('#runAppearanceState')
+  choose.onchange = safe(async () => {
+    choose.disabled = true
+    status.textContent = 'Сохранение…'
+    try {
+      await saveAppearance(choose.value)
+      if (form.isConnected && modal.open) status.textContent = 'Оформление сохранено'
+    } catch (error) {
+      if (!form.isConnected || !modal.open) throw error
+      choose.value = state.settings.theme
+      status.textContent = error.message
+    } finally {
+      if (form.isConnected && modal.open) {
+        choose.disabled = false
+        if (document.activeElement === document.body) choose.focus({ preventScroll: true })
+      }
+    }
+  })
+}
 async function saveSettings(change, credentials = {}) {
   idle()
   if (remote) {
@@ -401,7 +444,7 @@ function canReload() {
 }
 function settings(initial = 0) {
   if (remote) return
-  idle()
+  if (busy || driverBusy || chat?.turns.at(-1)?.disconnected) return runningAppearance()
   preferences({
     state,
     api,
@@ -2377,9 +2420,7 @@ async function act(el) {
     case 'settings':
       return settings()
     case 'theme':
-      return saveSettings({
-        theme: document.documentElement.classList.contains('dark') ? 'light' : 'dark',
-      })
+      return saveAppearance(document.documentElement.classList.contains('dark') ? 'light' : 'dark')
     case 'mode':
       return menu(
         el,

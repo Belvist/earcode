@@ -75,7 +75,7 @@ fn endpoint(op: &str, cloud: bool) -> Option<&'static [Capability]> {
         "unlock_provider" => &[Configure, AccessSecrets],
         "settings" | "restore_settings" | "bridge" => &[Configure, Network, AccessSecrets],
         "devices" => &[Configure, Network, ApproveChanges],
-        "open" | "private" | "welcome" | "lab_require" | "lab_stop" => &[Configure],
+        "open" | "private" | "welcome" | "appearance" | "lab_require" | "lab_stop" => &[Configure],
         "memory" | "lab_info" => &[Read, Configure],
         "doctor" | "up" | "down" => &[Configure, Execute, Network],
         "rename" | "delete" => &[Configure, Write],
