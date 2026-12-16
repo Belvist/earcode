@@ -11,6 +11,10 @@ pub const CLOUD: [&str; 3] = [
     "https://generativelanguage.googleapis.com/v1beta/openai",
     "https://openrouter.ai/api/v1",
 ];
+fn default_background_work() -> bool {
+    true
+}
+
 fn default_auto_resume() -> bool {
     true
 }
@@ -27,6 +31,8 @@ pub struct Settings {
     pub effort: String,
     #[serde(default = "default_auto_resume")]
     pub auto_resume: bool,
+    #[serde(default = "default_background_work")]
+    pub background_work: bool,
     pub temperature: f32,
     pub theme: String,
     pub language: String,
@@ -66,6 +72,7 @@ impl Default for Settings {
             reasoning: 32,
             effort: "off".into(),
             auto_resume: true,
+            background_work: true,
             temperature: 0.2,
             theme: "dark".into(),
             language: "ru".into(),

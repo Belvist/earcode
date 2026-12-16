@@ -510,6 +510,8 @@
   "В очереди": "Queued",
   "Скачать отчёт": "Download report",
   "Продолжать прерванные задачи после перезапуска": "Resume interrupted tasks after restart",
+  "Фоновая работа агента": "Background agent work",
+  "Когда приложение простаивает, агент сам проверяет проект и вносит небольшие проверенные правки с откатом при ошибке": "When the app is idle, the agent checks the project itself and makes small verified edits with rollback on error",
   "Незавершённые задачи агента автоматически продолжаются после перезапуска приложения": "Unfinished agent tasks resume automatically after the app restarts",
   "Сохранение": "Saving",
   "Сохранено": "Saved",

@@ -25,7 +25,7 @@ python3 tests/commits.py
 python3 tests/lab.py
 python3 tests/preview.py
 TEST_LANG=ru CHROMIUM=1 python3 tests/preview.py
-for t in release ui layout beta reliability long_tasks steering browser; do
+for t in release ui layout beta reliability long_tasks steering background browser; do
   python3 "tests/$t.py"
   CHROMIUM=1 python3 "tests/$t.py"
 done

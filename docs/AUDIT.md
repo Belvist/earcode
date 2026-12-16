@@ -81,3 +81,7 @@ and [threat model](THREAT_MODEL.md) for coverage and residual risks.
 - Interrupted agent turns (outcomeless at shutdown) resume automatically after relaunch when auto_resume is on (default on, Settings toggle): original prompt, owner follow-ups and last steps are carried into the resumed turn; autonomous mode is restored only with a confirmed endpoint.
 - Agent-mode turns now always carry the shared browser driver, so the model can open the browser itself; without a UI-authorized web scope its actions still require owner approval.
 - Verified locally: cargo test, clippy/fmt, npm build, autonomy (incl. lazy-browser approval scenario)/beta/reliability/steering suites.
+
+## 2026-12-15 rc.19: background continuity
+
+- A background cycle (Settings → Security, default on) wakes when the owner has been idle and no turn is running: interrupted turns resume first, otherwise one bounded self-check/improvement turn runs in its own chat. Three consecutive failures disable it automatically. Env overrides: EARAI_BG_IDLE_SECS / EARAI_BG_INTERVAL_SECS. Verified locally: cargo test, clippy/fmt, npm build, background/autonomy/reliability/steering/long_tasks/ui/beta suites.

@@ -83,6 +83,9 @@ struct Shared {
     cancel: Mutex<Option<(String, oneshot::Sender<()>)>>,
     network: Mutex<Option<devices::Network>>,
     busy: Arc<AsyncMutex<()>>,
+    user_active: Mutex<std::time::Instant>,
+    bg_last: Mutex<Option<std::time::Instant>>,
+    bg_failures: Mutex<u32>,
     driver: AsyncMutex<()>,
     bridge: Mutex<Option<bridge::Grant>>,
     browser: Arc<browser::Browser>,
@@ -835,6 +838,7 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             json!(true)
         }
         "send" => {
+            *app.user_active.lock().unwrap() = std::time::Instant::now();
             let lock = idle()?;
             ensure!(
                 cfg.endpoint == app.prefs.lock().unwrap().settings.endpoint,
@@ -1057,6 +1061,9 @@ async fn start() -> Result<(String, bool)> {
         cancel: Mutex::default(),
         network: Mutex::default(),
         busy: Arc::default(),
+        user_active: Mutex::new(std::time::Instant::now()),
+        bg_last: Mutex::new(None),
+        bg_failures: Mutex::new(0),
         driver: AsyncMutex::default(),
         bridge: Mutex::default(),
         browser: Arc::default(),
@@ -1072,6 +1079,7 @@ async fn start() -> Result<(String, bool)> {
             devices::maintain(&app);
         }
     });
+    let bg_app_pre = app.clone();
     let resume_app = app.clone();
     let router = surface()
         .route("/api/{op}", post(api))
@@ -1084,6 +1092,15 @@ async fn start() -> Result<(String, bool)> {
             eprintln!("{e}")
         }
     });
+    {
+        let bg_app = bg_app_pre;
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                let _ = background_cycle(bg_app.clone()).await;
+            }
+        });
+    }
     if let Some(job) = resume_job {
         let resumed_app = resume_app;
         tokio::spawn(async move {
@@ -1206,6 +1223,15 @@ async fn resume_turn(app: App, job: ResumeJob) -> Result<()> {
     result.map(|_| ())
 }
 
+impl Shared {
+    fn idle(&self) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+        self.busy
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| anyhow::anyhow!("Дождитесь завершения текущей операции"))
+    }
+}
+
 fn log_path(home: &std::path::Path) -> PathBuf {
     home.join("logs").join("app.log")
 }
@@ -1255,6 +1281,107 @@ fn install_log(home: &std::path::Path) {
         }
     }));
     log_line(home, "startup");
+}
+
+async fn background_cycle(app: App) -> Result<()> {
+    let (enabled, confirmed) = {
+        let prefs = app.prefs.lock().unwrap();
+        (
+            prefs.settings.background_work && prefs.settings.mode == "agent",
+            !prefs.settings.cloud()
+                || prefs.cloud_confirmed.as_deref() == Some(prefs.settings.endpoint.as_str()),
+        )
+    };
+    if !enabled || !confirmed {
+        return Ok(());
+    }
+    let idle_secs: u64 = env::var("EARAI_BG_IDLE_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(300);
+    let interval_secs: u64 = env::var("EARAI_BG_INTERVAL_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(900);
+    {
+        let mut last = app.bg_last.lock().unwrap();
+        if last.is_some_and(|t| t.elapsed().as_secs() < interval_secs) {
+            return Ok(());
+        }
+        if app.user_active.lock().unwrap().elapsed().as_secs() < idle_secs {
+            return Ok(());
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    let _guard = match app.idle() {
+        Ok(g) => g,
+        Err(_) => return Ok(()),
+    };
+    // Interrupted user work outranks self-improvement: resume it first.
+    if let Some(job) = scan_resumable(&app) {
+        let result = resume_turn(app.clone(), job).await;
+        log_line(&app.home, &format!("background resume: {result:?}"));
+        if result.is_err() {
+            let failures = {
+                let mut f = app.bg_failures.lock().unwrap();
+                *f += 1;
+                *f
+            };
+            if failures >= 3 {
+                let _ = app.update(|p| p.settings.background_work = false);
+                *app.bg_failures.lock().unwrap() = 0;
+            }
+        } else {
+            *app.bg_failures.lock().unwrap() = 0;
+        }
+        return result;
+    }
+    let project = app.project();
+    let chats = project.list().unwrap_or_default();
+    let chat_id = chats
+        .iter()
+        .find(|c| {
+            c["title"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("Фоновая проверка"))
+        })
+        .and_then(|c| c["id"].as_str())
+        .unwrap_or("")
+        .to_string();
+    let mut cfg = app.prefs.lock().unwrap().settings.clone();
+    cfg.mode = "agent".into();
+    cfg.autonomous = true;
+    cfg.protect_tests = true;
+    let request: agent::Request = serde_json::from_value(json!({
+        "id": chat_id,
+        "prompt": "Фоновая проверка проекта. Проверь состояние: git status, при необходимости doctor, прочитай ключевые файлы и последние изменения. Найди одно конкретное улучшение или баг с доказательствами, исправь минимально и проверь тестами. Если всё в порядке — коротко напиши, что именно проверено, и заверши. Не меняй архитектуру, публичные интерфейсы и настройки без необходимости. Не трогай секреты, ключи и файлы вне проекта.",
+        "files": [],
+    }))?;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(512);
+    tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    let (stop, signal) = oneshot::channel();
+    *app.cancel.lock().unwrap() = Some((String::new(), stop));
+    let stop_signal = async move {
+        let _ = signal.await;
+    };
+    let result = agent::run(app.clone(), project, cfg, request, tx, stop_signal).await;
+    app.cancel.lock().unwrap().take();
+    log_line(&app.home, &format!("background cycle: {result:?}"));
+    if result.is_err() {
+        let failures = {
+            let mut f = app.bg_failures.lock().unwrap();
+            *f += 1;
+            *f
+        };
+        if failures >= 3 {
+            let _ = app.update(|p| p.settings.background_work = false);
+            *app.bg_failures.lock().unwrap() = 0;
+        }
+    } else {
+        *app.bg_failures.lock().unwrap() = 0;
+    }
+    drop(_guard);
+    result.map(|_| ())
 }
 
 fn main() -> Result<()> {
