@@ -55,7 +55,11 @@
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
 }
-- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {return YES;}
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {return NO;}
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)visible {
+    if (!visible) [self.window makeKeyAndOrderFront:nil];
+    return YES;
+}
 - (BOOL)confirmDiscard {
     if (!self.hasDrafts) return YES;
     NSAlert *alert=[NSAlert new];
@@ -67,7 +71,10 @@
     self.hasDrafts=NO;
     return YES;
 }
-- (BOOL)windowShouldClose:(NSWindow *)sender {return [self confirmDiscard];}
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    [sender orderOut:nil];
+    return NO;
+}
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
     return [self confirmDiscard] ? NSTerminateNow : NSTerminateCancel;
 }

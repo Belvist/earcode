@@ -363,6 +363,7 @@ pub(crate) async fn apply_changeset(
     expected: &str,
     strict: bool,
 ) -> std::result::Result<(), ApplyError> {
+    no_pending_journals(project)?;
     let now_files = workspace::index(shadow).await?;
     let mut entries: Vec<AppliedChange> = Vec::new();
     for f in now_files {
@@ -568,6 +569,12 @@ fn bind_turn(project: &Project, id: &str, idx: usize, journal: &mut Value) {
 /// Unresolved evidence is retained. Only reads and configuration may
 /// continue until the project can be recovered.
 pub(crate) fn ready(project: &Project) -> Result<()> {
+    check_pending(project, true)
+}
+pub(crate) fn no_pending_journals(project: &Project) -> Result<()> {
+    check_pending(project, false)
+}
+fn check_pending(project: &Project, check_shadows: bool) -> Result<()> {
     if !project.data.try_exists()? {
         return Ok(());
     }
@@ -575,7 +582,7 @@ pub(crate) fn ready(project: &Project) -> Result<()> {
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name == "worktrees" {
+        if check_shadows && name == "worktrees" {
             ensure!(
                 fs::read_dir(entry.path())?.next().is_none(),
                 "Unresolved task workspace. Reopen this project to retry recovery."

@@ -1,10 +1,26 @@
 //! Per-turn state derived from actual observations. Never grants permissions.
 use super::*;
 
+pub(super) fn report(turn: &mut Turn, tx: &Events, text: &str) {
+    let text = clip(text, 1600);
+    if turn
+        .steps
+        .last()
+        .is_some_and(|s| s["kind"] == "progress" && s["result"] == text)
+    {
+        return;
+    }
+    let step =
+        json!({"kind":"progress","id":Uuid::new_v4().to_string(),"state":"ok","result":text});
+    turn.steps.push(step.clone());
+    emit(tx, json!({"event":"step","step":step}));
+}
+
 pub(super) fn plan(steps: &[Value]) -> Option<&Value> {
     steps
         .iter()
         .rev()
+        .take_while(|s| s["kind"] != "instruction")
         .find(|s| s["kind"] == "plan" && s["state"] == "ok" && s["items"].is_array())
 }
 
@@ -172,6 +188,15 @@ mod tests {
         assert!(!pending(&steps));
     }
 
+    #[test]
+    fn user_followup_supersedes_pending_plan() {
+        let steps = vec![
+            json!({"kind":"plan","state":"ok","items":["write a file"],"done":0}),
+            json!({"kind":"instruction","result":"Only explain"}),
+        ];
+        assert!(!pending(&steps));
+        assert!(!checkpoint(&steps).contains("write a file"));
+    }
     #[test]
     fn checkpoint_bounds_utf8_and_omits_command_data() {
         let steps = [

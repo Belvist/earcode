@@ -121,6 +121,7 @@
           </div>
           <div class="ownerOnly" id="taskTools">
             <button data-do="reviewers"><i data-icon="UsersRound"></i><span>Агенты</span><b id="teamCount"></b></button>
+            <button id="linkTasks" data-do="linkTasks" title="Обмен заметками между новыми задачами проекта" aria-pressed="false" data-icon="MessageSquare"></button>
             <button data-do="recall"><i data-icon="History"></i>Память</button>
           </div>
           <div id="tree" class="scroll"></div>
@@ -207,12 +208,13 @@
               <button data-do="history" title="История чатов" data-icon="History"></button>
               <button data-do="new" id="new" title="Новый чат (⌘N)" data-icon="SquarePen"></button>
             </div>
+            <nav id="runTabs" hidden aria-label="Активные задачи"></nav>
             <div id="conversation" class="empty">
               <button type="button" id="privateNote" data-do="private" hidden>Временный сеанс · Завершить</button>
               <div id="messages" class="scroll"></div>
               <div id="composeWrap">
                 <div id="pendingInstruction" role="status" hidden></div>
-                <div id="taskStatus" hidden></div>
+                <details id="taskStatus" hidden><summary></summary><div class="taskBody scroll"></div></details>
                 <div id="composer">
                   <button id="showThread" data-do="panel" title="Развернуть чат (⌘I)">
                     <span class="mark"></span>

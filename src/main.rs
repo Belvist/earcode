@@ -8,6 +8,7 @@ mod policy;
 mod product;
 mod protocol;
 mod quality;
+mod runs;
 mod transaction;
 mod update;
 mod vault;
@@ -68,6 +69,23 @@ impl Preferences {
     }
 }
 struct Shared {
+    core: Arc<Core>,
+    runs: Mutex<runs::Registry>,
+    parent: Option<std::sync::Weak<Shared>>,
+    job_id: String,
+    review: Mutex<Option<agent::Review>>,
+    inbox: Mutex<Option<agent::Inbox>>,
+    lab_cancel: Mutex<Option<oneshot::Sender<()>>>,
+    cancel: Mutex<Option<(String, oneshot::Sender<()>)>>,
+}
+impl std::ops::Deref for Shared {
+    type Target = Core;
+    fn deref(&self) -> &Core {
+        &self.core
+    }
+}
+struct Core {
+    changes: AsyncMutex<()>,
     _profile: fs::File,
     welcome: bool,
     recovered: bool,
@@ -77,10 +95,6 @@ struct Shared {
     home: PathBuf,
     prefs: Mutex<Preferences>,
     client: reqwest::Client,
-    review: Mutex<Option<agent::Review>>,
-    inbox: Mutex<Option<agent::Inbox>>,
-    lab_cancel: Mutex<Option<oneshot::Sender<()>>>,
-    cancel: Mutex<Option<(String, oneshot::Sender<()>)>>,
     network: Mutex<Option<devices::Network>>,
     busy: Arc<AsyncMutex<()>>,
     user_active: Mutex<std::time::Instant>,
@@ -234,6 +248,13 @@ fn api_result(result: Result<Response>) -> Response {
 }
 
 async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) -> Result<Response> {
+    let app =
+        if peer.is_none() && matches!(op, "review" | "lab_run" | "lab_stop" | "steer" | "stop") {
+            let target = app.runs.lock().unwrap().control(op, &v)?;
+            target.unwrap_or(app)
+        } else {
+            app
+        };
     let mut cfg = app.prefs.lock().unwrap().settings.clone();
     cfg.allow_shell = cfg.permit_commands;
     let idle = || {
@@ -296,6 +317,8 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
         None => Some(app.browser.clone()),
     };
     let value = match op {
+        "runs" if peer.is_none() => app.runs.lock().unwrap().listing(),
+        "watch" if peer.is_none() => return app.runs.lock().unwrap().watch(param(&v, "id")?),
         "doctor" if peer.is_none() => product::diagnose(&app).await,
         "welcome" if peer.is_none() => {
             app.update(|p| p.onboarded = true)?;
@@ -445,8 +468,11 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                 let prefs = app.prefs.lock().unwrap().clone();
                 data["providers"] = json!(prefs.public_providers());
                 data["previous_settings"] = json!(prefs.previous_settings);
-                data["recovery_error"] =
-                    json!(transaction::ready(&project).err().map(|e| e.to_string()));
+                data["recovery_error"] = json!(if app.busy.try_lock().is_ok() {
+                    transaction::ready(&project).err().map(|e| e.to_string())
+                } else {
+                    None
+                });
                 data["recovered"] = json!(app.recovered);
                 if let Some(session) = app.temporary.lock().unwrap().clone() {
                     project.private = Some(session);
@@ -839,7 +865,12 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
         }
         "send" => {
             *app.user_active.lock().unwrap() = std::time::Instant::now();
-            let lock = idle()?;
+            let background = peer.is_none()
+                && v["background"] == true
+                && project.private.is_none()
+                && cfg.mode == "agent";
+            let sharing = v["sharing"] == true;
+            let lock = if background { None } else { Some(idle()?) };
             ensure!(
                 cfg.endpoint == app.prefs.lock().unwrap().settings.endpoint,
                 "Provider changed. Try again."
@@ -903,6 +934,9 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                 request.team == 0 || peer.is_none(),
                 "Reviewers are local only"
             );
+            if background {
+                return runs::start(&app, project, cfg, request, sharing);
+            }
             let (tx, rx) = tokio::sync::mpsc::channel(512);
             let (stop, signal) = oneshot::channel();
             *app.cancel.lock().unwrap() = Some((actor, stop));
@@ -926,17 +960,7 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                 app.cancel.lock().unwrap().take();
                 drop(lock);
             });
-            let stream = tokio_stream::wrappers::ReceiverStream::new(rx);
-            return Ok((
-                [
-                    ("content-type", "application/x-ndjson; charset=utf-8"),
-                    ("x-content-type-options", "nosniff"),
-                    ("x-accel-buffering", "no"),
-                    ("cache-control", "no-store"),
-                ],
-                Body::from_stream(stream),
-            )
-                .into_response());
+            return Ok(runs::stream(rx));
         }
         _ => bail!("Неизвестная операция"),
     };
@@ -1041,35 +1065,41 @@ async fn start() -> Result<(String, bool)> {
         if show_lab { "?lab" } else { "" }
     );
     let app = Arc::new(Shared {
-        _profile: profile,
-        recovered,
-        welcome,
-        temporary: Mutex::default(),
-        token,
-        host,
-        home,
-        prefs: Mutex::new(prefs),
-        client: reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(4))
-            .timeout(Duration::from_secs(900))
-            .build()?,
+        job_id: String::new(),
+        parent: None,
+        runs: Mutex::default(),
         review: Mutex::default(),
         inbox: Mutex::default(),
         lab_cancel: Mutex::default(),
         cancel: Mutex::default(),
-        network: Mutex::default(),
-        busy: Arc::default(),
-        user_active: Mutex::new(std::time::Instant::now()),
-        bg_last: Mutex::new(None),
-        bg_failures: Mutex::new(0),
-        driver: AsyncMutex::default(),
-        bridge: Mutex::default(),
-        browser: Arc::default(),
+        core: Arc::new(Core {
+            changes: AsyncMutex::default(),
+            _profile: profile,
+            recovered,
+            welcome,
+            temporary: Mutex::default(),
+            token,
+            host,
+            home,
+            prefs: Mutex::new(prefs),
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(4))
+                .timeout(Duration::from_secs(900))
+                .build()?,
+            network: Mutex::default(),
+            busy: Arc::default(),
+            user_active: Mutex::new(std::time::Instant::now()),
+            bg_last: Mutex::new(None),
+            bg_failures: Mutex::new(0),
+            driver: AsyncMutex::default(),
+            bridge: Mutex::default(),
+            browser: Arc::default(),
+        }),
     });
     app.select(root)?;
-    let resume_job = scan_resumable(&app);
+    let resume_jobs = scan_resumable(&app);
     crate::transaction::recover_transactions(&app.project());
     let monitor = Arc::downgrade(&app);
     tokio::spawn(async move {
@@ -1080,7 +1110,11 @@ async fn start() -> Result<(String, bool)> {
         }
     });
     let bg_app_pre = app.clone();
-    let resume_app = app.clone();
+    for job in resume_jobs {
+        if let Err(error) = resume_turn(app.clone(), job) {
+            log_line(&app.home, &format!("Resume skipped: {error}"));
+        }
+    }
     let router = surface()
         .route("/api/{op}", post(api))
         .route("/v1/models", get(bridge::models))
@@ -1101,12 +1135,6 @@ async fn start() -> Result<(String, bool)> {
             }
         });
     }
-    if let Some(job) = resume_job {
-        let resumed_app = resume_app;
-        tokio::spawn(async move {
-            let _ = resume_turn(resumed_app, job).await;
-        });
-    }
     Ok((url, web))
 }
 
@@ -1119,20 +1147,32 @@ struct ResumeJob {
     long_task: bool,
 }
 
-fn scan_resumable(app: &App) -> Option<ResumeJob> {
+fn scan_resumable(app: &App) -> Vec<ResumeJob> {
     let prefs = app.prefs.lock().unwrap().clone();
-    if !prefs.settings.auto_resume {
-        return None;
+    if !prefs.settings.auto_resume || prefs.settings.mode != "agent" {
+        return vec![];
     }
-    let mut best: Option<(u64, ResumeJob)> = None;
-    for root in prefs.recent.iter().take(5) {
+    let mut jobs = Vec::new();
+    for root in prefs.recent.iter().take(1) {
         let project = Project::new(root.clone(), app.home.join("chats"));
         let Ok(chats) = project.list() else { continue };
         for chat in chats {
+            let Some(id) = chat["id"].as_str() else {
+                continue;
+            };
+            let Ok(saved) = project.get(id) else { continue };
+            let chat = saved.public();
             let Some(turn) = chat["turns"].as_array().and_then(|t| t.last()) else {
                 continue;
             };
             if !turn["outcome"].is_null() || turn["mode"].as_str() != Some("agent") {
+                continue;
+            }
+            if turn["detached"] != true
+                || turn["provider"] != prefs.settings.endpoint
+                || turn["model"] != prefs.settings.model
+                || turn["resume_count"].as_u64().unwrap_or(0) >= 3
+            {
                 continue;
             }
             let steps = turn["steps"].as_array().cloned().unwrap_or_default();
@@ -1141,8 +1181,8 @@ fn scan_resumable(app: &App) -> Option<ResumeJob> {
                 .filter(|s| s["kind"] == "instruction")
                 .filter_map(|s| s["result"].as_str().map(str::to_owned))
                 .collect();
-            let autonomous = steps.iter().any(|s| s["automatic"] == true);
-            let steps_summary = steps
+            let autonomous = turn["autonomous"] == true;
+            let steps_summary = steps[steps.len().saturating_sub(12)..]
                 .iter()
                 .map(|s| {
                     format!(
@@ -1181,46 +1221,52 @@ fn scan_resumable(app: &App) -> Option<ResumeJob> {
                     })
                     .unwrap_or_default(),
                 autonomous,
-                long_task: !followups.is_empty(),
+                long_task: false,
             };
-            let when = chat["updated"].as_u64().unwrap_or(0);
-            if best.as_ref().is_none_or(|(at, _)| when >= *at) {
-                best = Some((when, job));
+            jobs.push(job);
+            if jobs.len() == 3 {
+                break;
             }
         }
     }
-    best.map(|(_, job)| job)
+    jobs
 }
 
-async fn resume_turn(app: App, job: ResumeJob) -> Result<()> {
+fn resume_turn(app: App, job: ResumeJob) -> Result<()> {
     let project = Project::new(job.root.clone(), app.home.join("chats"));
-    crate::transaction::recover_transactions(&project);
     let mut cfg = app.prefs.lock().unwrap().settings.clone();
+    ensure!(
+        !cfg.cloud()
+            || (cfg.key.is_some()
+                && app.prefs.lock().unwrap().cloud_confirmed.as_deref()
+                    == Some(cfg.endpoint.as_str())),
+        "Reconnect the provider before resuming"
+    );
     cfg.mode = "agent".into();
+    cfg.allow_shell = cfg.permit_commands;
     cfg.long_task = job.long_task;
-    if job.autonomous {
-        let confirmed = !cfg.cloud()
-            || app.prefs.lock().unwrap().cloud_confirmed.as_deref() == Some(cfg.endpoint.as_str());
-        if confirmed {
-            cfg.autonomous = true;
-            cfg.protect_tests = true;
-        }
+    cfg.memory &= !cfg.cloud();
+    cfg.autonomous = job.autonomous;
+    cfg.protect_tests |= job.autonomous;
+    cfg.browser = Some(app.browser.clone());
+    cfg.show_project_file = true;
+    let previous = project.get(&job.chat_id)?;
+    let last = previous.turns.last().context("Missing interrupted turn")?;
+    if !matches!(last.outcome.as_deref(), None | Some("rolled_back")) {
+        // Recovery may have finalized a committed transaction since the scan.
+        return Ok(());
     }
+    let count = last.resume_count;
     let request: agent::Request = serde_json::from_value(json!({
         "id": job.chat_id,
         "prompt": job.prompt,
+        "team": last.team,
         "files": job.files,
     }))?;
-    let (tx, mut rx) = tokio::sync::mpsc::channel(512);
-    tokio::spawn(async move { while rx.recv().await.is_some() {} });
-    let (stop, signal) = oneshot::channel();
-    *app.cancel.lock().unwrap() = Some((String::new(), stop));
-    let stop_signal = async move {
-        let _ = signal.await;
-    };
-    let result = agent::run(app.clone(), project, cfg, request, tx, stop_signal).await;
-    app.cancel.lock().unwrap().take();
-    result.map(|_| ())
+    let mut request = request;
+    request.resume_count = count + 1;
+    let _response = runs::start(&app, project, cfg, request, false)?;
+    Ok(())
 }
 
 impl Shared {
@@ -1292,7 +1338,7 @@ async fn background_cycle(app: App) -> Result<()> {
                 || prefs.cloud_confirmed.as_deref() == Some(prefs.settings.endpoint.as_str()),
         )
     };
-    if !enabled || !confirmed {
+    if !enabled || !confirmed || app.temporary.lock().unwrap().is_some() {
         return Ok(());
     }
     let idle_secs: u64 = env::var("EARAI_BG_IDLE_SECS")
@@ -1318,8 +1364,9 @@ async fn background_cycle(app: App) -> Result<()> {
         Err(_) => return Ok(()),
     };
     // Interrupted user work outranks self-improvement: resume it first.
-    if let Some(job) = scan_resumable(&app) {
-        let result = resume_turn(app.clone(), job).await;
+    if let Some(job) = scan_resumable(&app).into_iter().next() {
+        drop(_guard);
+        let result = resume_turn(app.clone(), job);
         log_line(&app.home, &format!("background resume: {result:?}"));
         if result.is_err() {
             let failures = {

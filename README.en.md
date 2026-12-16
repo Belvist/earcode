@@ -6,21 +6,21 @@ EARAI is a coding workspace with a Rust engine, a macOS window, an embedded Chro
 
 ## Download
 
-**[Download v0.3.0-rc.12](https://github.com/Belvist/earcode/releases/tag/v0.3.0-rc.18)**
+**[Download v0.3.0-rc.18](https://github.com/Belvist/earcode/releases/tag/v0.3.0-rc.18)**
 | Platform | Start here |
 |---|---|
-| macOS 13.5+, Apple Silicon | [DMG](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.18/EARAI-0.3.0-rc.12-macOS-arm64-local.dmg) · [ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.18/EARAI-macOS-arm64-local.zip) |
-| GNU/Linux ARM64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.18/EARAI-0.3.0-rc.12-linux-arm64.tar.gz) · Extract and run `./earai --web /path/to/project` |
-| GNU/Linux x86-64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.18/EARAI-0.3.0-rc.12-linux-x86_64.tar.gz) · Extract and run `./earai --web /path/to/project` |
+| macOS 13.5+, Apple Silicon | [DMG](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.18/EARAI-0.3.0-rc.18-macOS-arm64-local.dmg) · [ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.18/EARAI-macOS-arm64-local.zip) |
+| GNU/Linux ARM64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.18/EARAI-0.3.0-rc.18-linux-arm64.tar.gz) · Extract and run `./earai --web /path/to/project` |
+| GNU/Linux x86-64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.18/EARAI-0.3.0-rc.18-linux-x86_64.tar.gz) · Extract and run `./earai --web /path/to/project` |
 | Phones, tablets and other computers | Pair a web browser with a running host over HTTPS on a trusted network. No standalone mobile client. |
 
 **Which file?** macOS: DMG for a fresh install, ZIP when updating through the in-app updater. Linux: pick your CPU architecture. Every build with SHA-256 checksums: [all releases](https://github.com/Belvist/earcode/releases). The in-app update pill appears only when a newer release exists in your channel.
 
-## [Agent controls in the RC.15 source build](docs/RC15.md)
+## [Agent controls in the RC.19 source build](docs/RC19.md)
 
 Choose **Agent** for short or long tasks. Type an update while it works and press **Enter** to change the current task. The square button stops work. **Continue** prepares an editable draft after an interruption. The agent can ask up to three helpers to work in parallel. Each proposed edit goes through the main agent.
 
-The [RC.12 download](docs/RC12.md) uses the older long-task menu. **Settings → Updates** lets you include beta releases or use stable releases only.
+In the source build, switch between up to three active chats above the conversation. **Settings → Updates** lets you include beta releases or use stable releases only.
 
 ## 0.3.0-rc.12 on Apple Silicon
 

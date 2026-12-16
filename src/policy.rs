@@ -71,7 +71,7 @@ fn endpoint(op: &str, cloud: bool) -> Option<&'static [Capability]> {
         "browser" | "frames" => &[BrowserInteraction, Network],
         "save" | "undo" => &[Write],
         "review" => &[ApproveChanges],
-        "steer" => &[Configure, Generate],
+        "runs" | "watch" | "steer" => &[Configure, Generate],
         "unlock_provider" => &[Configure, AccessSecrets],
         "settings" | "restore_settings" | "bridge" => &[Configure, Network, AccessSecrets],
         "devices" => &[Configure, Network, ApproveChanges],
@@ -94,6 +94,7 @@ pub fn tool(cfg: &Settings, kind: &str) -> Result<ToolPermission> {
         "list" | "search" | "read" | "plan" | "delegate" | "await_delegate" | "git" | "doctor" => {
             &[Read]
         }
+        "share" if agent => &[Read],
         "show_file" if agent && cfg.show_project_file => &[Read],
         "consult" => &[Read, Generate],
         "write" | "edit" => &[Read, Write],

@@ -104,6 +104,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
         chat, events = api("send", **task, long_task=True)
         assert chat["turns"][-1]["outcome"] == "completed" and not replies
         assert len(calls) == 80 and "tools" not in calls[-1]
+        assert not any(e.get("reason") == "inspect-more" for e in events)
         assert all(e["limit"] == 1000 for e in events if e["event"] == "thinking")
         assert api("init")["settings"]["step_limit"] == 6
         calls.clear()
