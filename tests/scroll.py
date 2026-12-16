@@ -21,8 +21,9 @@ class Page(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
 
 with tempfile.TemporaryDirectory() as tmp,ThreadingHTTPServer(('127.0.0.1',0),Page) as site:
+    (Path(tmp)/'project').mkdir()
     threading.Thread(target=site.serve_forever,daemon=True).start()
-    app=subprocess.Popen([os.getenv('EARAI_EXE','target/release/earai'),'--web',tmp],
+    app=subprocess.Popen([os.getenv('EARAI_EXE','target/release/earai'),'--web',tmp+'/project'],
         env={**os.environ,'EARAI_HOME':tmp+'/.profile'},stdout=subprocess.PIPE,text=True)
     try:
         with sync_playwright() as pw:

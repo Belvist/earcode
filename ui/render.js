@@ -481,6 +481,9 @@ export function stepCard(s) {
   return `<details class="step" ${s.blocked ? 'open' : ''} data-step="${esc(s.id)}"><summary>${icon(ic, 16)}<span class="truncate">${title} · ${esc((s.kind === 'browser' ? message(s.title) : s.title) || 'проект')}</span><small class="${s.state}">${s.automatic ? 'Авто · ' : ''}${state}</small>${icon('ChevronDown', 15)}</summary>${s.kind === 'run' ? `<pre>${esc(s.title)}</pre>` : ''}<pre>${s.diff ? difftxt(s.diff) : esc(s.kind === 'browser' || s.state === 'error' ? message(s.result) : s.result)}</pre>${evidence}${s.diff && s.state === 'ok' ? btn('undo', 'Undo2', 'Отменить изменение', s.id, 'Отменить правку') : ''}</details>`
 }
 export function reviewCard(s, remote = false) {
+  if (s.kind === 'suggest_preference')
+    return `<div class="review"><div class="line">${icon('Sun', 16)}<b>Изменить тему EarCode?</b></div><pre>${esc(s.title)}</pre>
+      <div class="line"><button class="secondary" data-do="deny" data-value="${esc(s.id)}">Отклонить</button><button class="solid" data-do="approve" data-value="${esc(s.id)}">Изменить тему</button></div></div>`
   if (s.kind === 'show_file')
     return `<div class="review"><div class="line">${icon('Monitor', 16)}<b>Показать файл на компьютере?</b></div><pre>${esc(s.title)}</pre>
       <div class="line"><button class="secondary" data-do="deny" data-value="${esc(s.id)}">Отклонить</button><button class="solid" data-do="approve" data-value="${esc(s.id)}">Показать файл</button></div></div>`

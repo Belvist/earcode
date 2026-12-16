@@ -20,10 +20,10 @@ pub fn load(home: &Path) -> Result<(Preferences, bool)> {
     // an error here would abort startup in the caller.
     let mut raw = Vec::new();
     fs::File::open(&path)
-        .context("Cannot read EARAI preferences")?
+        .context("Cannot read EarCode preferences")?
         .take(1_048_577)
         .read_to_end(&mut raw)
-        .context("Cannot read EARAI preferences")?;
+        .context("Cannot read EarCode preferences")?;
     if raw.len() <= 1_048_576
         && let Ok(mut value) = serde_json::from_slice::<Value>(&raw)
         && value.is_object()
@@ -76,7 +76,7 @@ pub fn load(home: &Path) -> Result<(Preferences, bool)> {
     // capped in-memory prefix, so recovery keeps the full preferences
     // (up to the 64MiB bound).
     {
-        let src = fs::File::open(&path).context("Cannot read EARAI preferences")?;
+        let src = fs::File::open(&path).context("Cannot read EarCode preferences")?;
         let mut dst = fs::File::create(&backup)?;
         std::io::copy(&mut src.take(64 * 1024 * 1024 + 1), &mut dst)?;
         dst.sync_all()?;
@@ -121,7 +121,7 @@ pub fn starter(home: &Path) -> Result<PathBuf> {
             ),
             (
                 "README.md",
-                "# EARAI Playground\n\nFind the discount bug in cart.py. Keep both tests intact.\nOpen Lab, choose Python, then run python3 -m unittest.\n\nИсправьте расчёт скидки в cart.py. Сохраните оба теста.\nОткройте Лабораторию, выберите Python и запустите python3 -m unittest.\n",
+                "# EarCode Playground\n\nFind the discount bug in cart.py. Keep both tests intact.\nOpen Lab, choose Python, then run python3 -m unittest.\n\nИсправьте расчёт скидки в cart.py. Сохраните оба теста.\nОткройте Лабораторию, выберите Python и запустите python3 -m unittest.\n",
             ),
         ] {
             workspace::atomic_write(&stage.path().join(name), data.as_bytes())?;

@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                             stdout=subprocess.PIPE, text=True)
     try:
         base, token = proc.stdout.readline().strip().split("#")
-        task = dict(prompt="Survey the fixture and record the finding", autonomous=True, root=str(root))
+        task = dict(prompt="Survey the fixture and record the finding", autonomous=True, allow_untested=True, root=str(root))
         replies.extend([plan, "All done.", read])
         replies.extend({**read, "path": f"n{i}.txt"} for i in range(1, 18))
         replies.extend([read, {**plan, "done": 1}, {**read, "path": "answer.txt"},

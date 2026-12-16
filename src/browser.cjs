@@ -310,6 +310,8 @@ async function browserEgress() {
   return egress
 }
 const localNavigation = new WeakMap()
+const publicGrants = new WeakMap()
+const publicReadActions = new Set(['read', 'find', 'scroll'])
 function valid(raw, manual = false) {
   const u = new URL(raw)
   check(
@@ -318,7 +320,7 @@ function valid(raw, manual = false) {
   )
   check(
     u.host !== host && !(isLocal(u) && u.port === host.split(':').at(-1)),
-    'Управляющее окно EARAI недоступно из браузера.',
+    'Управляющее окно EarCode недоступно из браузера.',
   )
   if (isLocal(u)) {
     check(!paired, 'На подключённых устройствах открываются только публичные сайты.')
@@ -352,7 +354,10 @@ function track(p) {
     epoch++
   })
   p.on('framenavigated', (f) => {
-    if (f === p.mainFrame()) epoch++
+    if (f === p.mainFrame()) {
+      epoch++
+      publicGrants.delete(p)
+    }
   })
   p.on('dialog', (d) => d.dismiss().catch(() => {}))
   p.on('download', (d) => d.cancel().catch(() => {}))
@@ -525,16 +530,16 @@ const selector =
   'a[href],button,input:not([type=hidden]),textarea,select,summary,[contenteditable=true],[role=button],[role=link],[role=tab],[role=checkbox],[role=menuitem],[role=switch]'
 // Element numbers belong to the task that saw them. Another agent's
 // read must neither rebind those numbers nor dispose an approved target.
-async function inspect(task) {
+async function inspect(task, scopedPage) {
   const expired = observations.get(task) || (observations.size >= 4 && observations.values().next().value)
   if (expired) {
     observations.delete(expired.task)
     await Promise.all(expired.refs.map((r) => r.handle.dispose().catch(() => {})))
   }
-  const p = focused()
-  const list = (await tabs()).map((t) => `${t.id === active ? '*' : ''}Tab ${t.id} ${t.title}`).join('\n')
+  const p = scopedPage ?? focused()
+  const list = scopedPage ? clean(await scopedPage.title()) : (await tabs()).map((t) => `${t.id === active ? '*' : ''}Tab ${t.id} ${t.title}`).join('\n')
   if (!p) return 'No tabs. Use open.'
-  const matched = await p.locator(selector).evaluateAll((nodes) =>
+  const matched = scopedPage ? [] : await p.locator(selector).evaluateAll((nodes) =>
     nodes
       .filter((el) => {
         const r = el.getBoundingClientRect()
@@ -602,10 +607,10 @@ async function inspect(task) {
     return text
   })
   const u = where(p) ? new URL(where(p)) : null
-  return [
+  const text = [
     list,
     u ? u.origin + u.pathname : 'blank',
-    'Visible controls (use numeric id):',
+    scopedPage ? '' : 'Visible controls (use numeric id):',
     ...refs.map(
       ({ meta: m }, i) =>
         `[${i + 1}] ${clean(m.role)} ${clean(m.type)} ${clean(m.text)}` +
@@ -616,11 +621,13 @@ async function inspect(task) {
   ]
     .join('\n')
     .slice(0, 7500)
+  return scopedPage ? { text, body: clean(body, 3500) } : text
 }
 const previews = new Map()
 function describe(a) {
   const names = {
     read: 'Прочитать страницу',
+    audit: 'Проверить интерфейс на трёх экранах',
     find: 'Найти на странице',
     open: 'Перейти по адресу',
     new: 'Открыть вкладку',
@@ -692,9 +699,50 @@ function describe(a) {
     a,
   }
 }
+// Return only bounded structural findings. Do not return form values, page
+// text or page-supplied selectors. Resizing invalidates prior handles.
+async function auditLayout(p) {
+  check(p && p.viewportSize(), 'Open a page before checking layout')
+  await detach()
+  const initial = p.viewportSize(), audit = [], start = epoch
+  try {
+    for (const [width, height] of [[390,844],[768,1024],[1440,900]]) {
+      await p.setViewportSize({width,height})
+      await p.waitForTimeout(120)
+      check(p === focused() && start === epoch, 'Page changed during layout check')
+      const findings = await p.evaluate(() => {
+        const list = [], root = document.documentElement
+        const overflow = root.scrollWidth - innerWidth
+        if (overflow > 2) list.push('Horizontal overflow +' + overflow + 'px')
+        const nodes = document.querySelectorAll('button,input,textarea,select,a[href],img,p,h1,h2,h3,[role=button]')
+        for (let i=0; i<Math.min(nodes.length,2000) && list.length<12; i++) {
+          const node=nodes[i], rect=node.getBoundingClientRect(), style=getComputedStyle(node)
+          if (!rect.width || !rect.height || style.visibility === 'hidden' || style.display === 'none') continue
+          const label = node.localName + ' #' + (i+1) + ' y=' + Math.round(rect.top + scrollY) + ' '
+          if (overflow>2 && rect.right>innerWidth+2) list.push(label + 'outside viewport')
+          if (node.matches('p,h1,h2,h3,button,a') && style.overflowX==='hidden' &&
+              style.textOverflow!=='ellipsis' && node.scrollWidth>node.clientWidth+2) list.push(label + 'clipped text')
+          if (node.matches('img:not([alt])')) list.push(label + 'missing alt')
+          if (node.matches('button,[role=button],input:not([type=submit],[type=reset],[type=button]),textarea,select') &&
+              !node.textContent.trim() && !node.labels?.length && !node.title && !node.getAttribute('aria-label') &&
+              !node.getAttribute('aria-labelledby') && !node.querySelector('img[alt],svg title')) list.push(label + 'check accessible name')
+        }
+        return list.slice(0,12)
+      })
+      check(p === focused() && start === epoch, 'Page changed during layout check')
+      audit.push({width,height,findings})
+    }
+    return {audit,text:audit.map(v => v.width+'×'+v.height+' · '+(v.findings.join('; ') || 'No issues detected by layout checks')).join('\n')}
+  } finally {
+    epoch++
+    if (!p.isClosed()) await p.setViewportSize(initial)
+  }
+}
+
 async function run(a, agent, ref) {
   let p = focused()
   const action = a.action
+  if (action === 'audit') return auditLayout(p)
   let found, selectionText, typing
   if (action === 'open' || action === 'new') {
     const u = valid(a.url, !agent)
@@ -710,7 +758,13 @@ async function run(a, agent, ref) {
     if (grant) allowedLocal.add(u.origin)
     if (isLocal(u)) localNavigation.set(p, u.origin)
     try {
-      await p.goto(u.href, { waitUntil: 'domcontentloaded' })
+      const response = await p.goto(u.href, { waitUntil: 'domcontentloaded' })
+      if (!agent && !paired && !isLocal(u) && response?.ok() && new URL(where(p)).origin === u.origin) {
+        let sameOrigin = true
+        for (let r = response.request(); r; r = r.redirectedFrom())
+          if (new URL(r.url()).origin !== u.origin) sameOrigin = false
+        if (sameOrigin) publicGrants.set(p, { origin: u.origin, id: randomUUID() })
+      }
     } catch (e) {
       if (grant) allowedLocal.delete(u.origin)
       if (created) {
@@ -823,9 +877,14 @@ async function run(a, agent, ref) {
   if (['move', 'scroll', 'type', 'key'].includes(action)) return { input: true }
   const tab = active
   p = focused()
+  const grant = publicGrants.get(p)
+  const documentInfo = () => paired ? {} : {
+    document: grant && focused() === p && publicGrants.get(p) === grant &&
+      new URL(where(p)).origin === grant.origin ? grant.id : null,
+  }
   const image = await frameFor(p, a)
   if (action === 'frame' && a.fast && a.tab === tab && !pending && Date.now() - lastTitles < 230)
-    return { patch: true, tab, ...image }
+    return { patch: true, tab, ...image, ...documentInfo() }
   lastTitles = Date.now()
   let target
   if (pending?.ref && pending.epoch === epoch && observations.get(pending.a.task)?.page === p) {
@@ -843,6 +902,7 @@ async function run(a, agent, ref) {
     typing,
     selectionText,
     ...image,
+    ...documentInfo(),
   }
 }
 function autoScope() {
@@ -851,8 +911,37 @@ function autoScope() {
   try {
     const u = new URL(where(current))
     if (isLocal(u) && allowedLocal.has(u.origin)) return JSON.stringify([active, u.origin])
+    const grant = publicGrants.get(current)
+    if (grant?.origin === u.origin) return JSON.stringify([active, u.origin, grant.id])
   } catch {}
   return null
+}
+async function publicObservation(cmd, scope) {
+  check(publicReadActions.has(cmd.a.action))
+  const p = focused()
+  const origin = publicGrants.get(p)?.origin
+  const samePage = () => check(focused() === p && autoScope() === scope, 'Browser page changed; reopen it to grant access.')
+  samePage()
+  if (cmd.a.action === 'scroll') {
+    const moved = await p.evaluate(({ dx, dy, origin }) => {
+      if (location.origin !== origin) return false
+      window.scrollBy({ left: dx, top: dy, behavior: 'instant' })
+      return true
+    }, { origin, dx: clamp(cmd.a.dx, -3500, 3500), dy: clamp(cmd.a.dy, -3500, 3500) })
+    check(moved, 'Browser page changed; reopen it to grant access.')
+    samePage()
+    epoch++
+  }
+  try {
+    const { text, body } = await inspect(cmd.a.task, p)
+    samePage()
+    const status = cmd.a.action !== 'find' ? '' :
+      body.toLowerCase().includes(cmd.a.text.trim().toLowerCase()) ? 'Match found.\n' : 'No match.\n'
+    return { text: status + text }
+  } catch (error) {
+    observations.delete(cmd.a.task)
+    throw error
+  }
 }
 async function rpc({ kind, args }) {
   if (kind === 'scope') return { scope: autoScope() }
@@ -878,7 +967,9 @@ async function rpc({ kind, args }) {
     pending = describe(a)
     previews.set(pending.ticket, pending)
     if (previews.size > 8) previews.delete(previews.keys().next().value)
-    const eligible = ['read', 'find', 'scroll', 'hover', 'click', 'fill', 'select'].includes(args.action)
+    const eligible = publicGrants.has(focused())
+      ? publicReadActions.has(a.action)
+      : ['read', 'find', 'scroll', 'hover', 'click', 'fill', 'select'].includes(a.action)
     return { ticket: pending.ticket, details: pending.details, scope: eligible ? autoScope() : null }
   }
   if (kind === 'execute') {
@@ -887,6 +978,10 @@ async function rpc({ kind, args }) {
     if (pending === cmd) pending = null
     check(cmd && cmd.ticket === args.ticket && cmd.epoch === epoch, 'Вкладка изменилась. Действие отменено.')
     await start()
+    if (args.scope != null) {
+      check(typeof args.scope === 'string' && args.scope === autoScope(), 'Browser page changed; reopen it to grant access.')
+      if (publicGrants.has(focused())) return publicObservation(cmd, args.scope)
+    }
     return run(cmd.a, true, cmd.ref)
   }
   check(kind === 'human')

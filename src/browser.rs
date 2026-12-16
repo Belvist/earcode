@@ -1,4 +1,4 @@
-//! One ephemeral Chromium context per local workspace. No listening debug port.
+//! Ephemeral Chromium workers, isolated by owner chat or paired device. No listening debug port.
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{env, path::PathBuf, process::Stdio, time::Duration};
@@ -8,6 +8,48 @@ use tokio::{
     sync::{Mutex, mpsc, watch},
     time::timeout,
 };
+
+/// Drivers are lazy. Only inactive sessions may be evicted.
+#[derive(Default)]
+pub(crate) struct Sessions(std::collections::VecDeque<(String, std::sync::Arc<Browser>)>);
+impl Sessions {
+    pub fn get(&mut self, key: &str) -> Result<std::sync::Arc<Browser>> {
+        ensure!(
+            key.is_empty()
+                || uuid::Uuid::parse_str(key.strip_prefix("draft:").unwrap_or(key)).is_ok(),
+            "Invalid browser session"
+        );
+        let driver = if let Some(i) = self.0.iter().position(|(k, _)| k == key) {
+            self.0.remove(i).unwrap().1
+        } else {
+            if self.0.len() >= 4 {
+                let i = self
+                    .0
+                    .iter()
+                    .position(|(_, b)| std::sync::Arc::strong_count(b) == 1)
+                    .context("All browser sessions are busy")?;
+                self.0.remove(i);
+            }
+            std::sync::Arc::default()
+        };
+        self.0.push_back((key.into(), driver.clone()));
+        Ok(driver)
+    }
+    pub fn bind(&mut self, id: &str, driver: &std::sync::Arc<Browser>) -> Result<()> {
+        if let Some((key, _)) = self
+            .0
+            .iter_mut()
+            .find(|(_, b)| std::sync::Arc::ptr_eq(b, driver))
+        {
+            ensure!(
+                key.is_empty() || key.starts_with("draft:") || key == id,
+                "This browser belongs to another task"
+            );
+            *key = id.into();
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct Browser {
@@ -82,7 +124,7 @@ fn library() -> Result<PathBuf> {
         bundle.join("Contents/Resources/playwright-core")
     } else if option_env!("EARAI_PORTABLE").is_some() {
         exe.parent()
-            .context("EARAI installation directory")?
+            .context("EarCode installation directory")?
             .join("node_modules/playwright-core")
     } else {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("node_modules/playwright-core")
@@ -109,7 +151,7 @@ impl Worker {
         let node = if bundled {
             ensure!(
                 packaged.is_file() && shell.is_file(),
-                "Incomplete EARAI browser runtime"
+                "Incomplete EarCode browser runtime"
             );
             packaged
         } else {
@@ -232,14 +274,38 @@ impl Browser {
         }
     }
     pub async fn reset(&self) {
-        let old = self.worker.lock().await.take();
-        if let Some(mut worker) = old {
+        let _ = self.reset_after(|| Ok(())).await;
+    }
+    pub async fn reset_after<T>(&self, transition: impl FnOnce() -> Result<T>) -> Result<T> {
+        let mut guard = self.worker.lock().await;
+        // Failed project persistence leaves the current browser intact.
+        let result = transition()?;
+        // Do not start a new project worker while the old one is closing.
+        // The transition callback holds no synchronous locks at this await.
+        if let Some(mut worker) = guard.take() {
             worker.process.stdin.take();
-            let _ = timeout(Duration::from_secs(2), worker.process.wait()).await;
+            if timeout(Duration::from_secs(2), worker.process.wait())
+                .await
+                .is_err()
+            {
+                let _ = timeout(Duration::from_secs(1), worker.process.kill()).await;
+            }
         }
+        drop(guard);
+        Ok(result)
     }
     pub async fn request(&self, host: &str, kind: &str, args: &Value) -> Result<Value> {
+        self.request_if(host, kind, args, || Ok(())).await
+    }
+    async fn request_if(
+        &self,
+        host: &str,
+        kind: &str,
+        args: &Value,
+        valid: impl FnOnce() -> Result<()>,
+    ) -> Result<Value> {
         let mut guard = self.worker.lock().await;
+        valid()?;
         // Taking the worker makes cancellation safe. An interrupted read can
         // never become the following request's reply.
         // Allow for the initial Linux Chrome launch plus the first navigation.
@@ -272,12 +338,17 @@ impl Browser {
         let worker = guard.as_ref().context("Browser not running")?;
         Ok(worker.frames.clone())
     }
-    pub async fn human(&self, host: &str, args: &Value) -> Result<Value> {
+    pub async fn human(
+        &self,
+        host: &str,
+        args: &Value,
+        valid: impl FnOnce() -> Result<()>,
+    ) -> Result<Value> {
         if args["action"] == "reset" {
-            self.reset().await;
+            self.reset_after(valid).await?;
             return Ok(json!({"tabs":[]}));
         }
-        self.request(host, "human", args).await
+        self.request_if(host, "human", args, valid).await
     }
 }
 

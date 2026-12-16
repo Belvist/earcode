@@ -8,12 +8,12 @@ macOS app (`native/`, `scripts/package.sh`); Linux via `--web` binary.
 
 ## Commands
 
-- Rust tests: `cargo test --locked` (100 tests). Clippy gate:
+- Rust tests: `cargo test --locked` (117 on macOS). Clippy gate:
   `cargo clippy --locked --all-targets -- -D warnings`. `cargo fmt --check`.
 - Release binary: `cargo build --release --locked -j 3`.
 - Python suites (need a built binary, `EARAI_EXE` env, default
   `target/release/earai`): access, devices, autonomy, commits, lab,
-  preview, ui, layout, beta, browser, performance, scroll, clarity, security, fault_injection reliability long_tasks and steering. Also run `node tests/network.cjs`.
+  preview, ui, layout, beta, browser, performance, scroll, clarity, security, fault_injection reliability long_tasks, steering, parallel_chats, background and runtime_contract. Also run `node tests/network.cjs`.
   Full gate: `scripts/verify.sh` (needs packaged `EARAI.app`,
   `codesign`, `cargo-audit`, network for `npm audit`).
 - Package macOS app: `./scripts/package.sh` (runs `npm ci`, builds,
@@ -75,9 +75,19 @@ treat red CI as a failed review. Lessons from failed Lab/test runs are
 recorded in chat digests and reused via recall, so fixes should get
 easier over time; still verify every change with the gates above.
 
+## RC.23 acceptance
+
+- Review the operator notes in docs/RC23.md. Strict Lab still requires
+  the independent oracle. Ordinary autonomous writes require fresh suite
+  evidence by default. The per-request owner waiver cannot override a
+  failed command or required Lab. Never set it on a background cycle.
+- Test suites use disposable projects outside the profile. The starter
+  Playground is the only exception. Run tests/runtime_contract.py with
+  Docker and Chromium available. scripts/agent-quality.sh lists additional agent, browser and recovery suites.
+
 ## State
 
-- 0.3.0-rc.22 (Cargo.toml; docs aligned). Ad-hoc signing
+- 0.3.0-rc.23 (Cargo.toml; docs aligned). Ad-hoc signing
   only — no Developer ID/notarization unless `scripts/notarize.sh`.
 - Uncommitted WIP at audit time (browser DPR frames/zoom, scroll and
   clarity tests) was completed and verified together with the audit

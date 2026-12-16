@@ -40,7 +40,7 @@
     self.window.titlebarAppearsTransparent=YES;
     self.window.titleVisibility=NSWindowTitleHidden;
     [self alignTrafficLights];
-    self.window.title=@"EARAI";
+    self.window.title=@"EarCode";
     self.window.minSize=NSMakeSize(790,530);
     self.window.releasedWhenClosed=NO;
     self.window.delegate=self;
@@ -63,7 +63,7 @@
 - (BOOL)confirmDiscard {
     if (!self.hasDrafts) return YES;
     NSAlert *alert=[NSAlert new];
-    alert.messageText=self.english?@"Close EARAI without saving?":@"Закрыть EARAI без сохранения?";
+    alert.messageText=self.english?@"Close EarCode without saving?":@"Закрыть EarCode без сохранения?";
     alert.informativeText=self.english?@"You will lose the unsaved changes in your tabs.":@"Во вкладках есть несохранённые изменения. При выходе они будут потеряны.";
     [alert addButtonWithTitle:self.english?@"Back to code":@"Вернуться к коду"];
     [[alert addButtonWithTitle:self.english?@"Discard changes":@"Закрыть без сохранения"] setHasDestructiveAction:YES];
@@ -91,8 +91,8 @@
     if ([message.body isEqual:@"en"] || [message.body isEqual:@"ru"]) {
         self.english=[message.body isEqual:@"en"];
         NSArray *titles=self.english?
-            @[@[@"Hide EARAI",@"Close Tab",@"Close Window",@"Quit EARAI"],@[@"Undo",@"Redo",@"Cut",@"Copy",@"Paste",@"Select All"]]:
-            @[@[@"Скрыть EARAI",@"Закрыть вкладку",@"Закрыть окно",@"Завершить EARAI"],@[@"Отменить",@"Повторить",@"Вырезать",@"Копировать",@"Вставить",@"Выделить всё"]];
+            @[@[@"Hide EarCode",@"Close Tab",@"Close Window",@"Quit EarCode"],@[@"Undo",@"Redo",@"Cut",@"Copy",@"Paste",@"Select All"]]:
+            @[@[@"Скрыть EarCode",@"Закрыть вкладку",@"Закрыть окно",@"Завершить EarCode"],@[@"Отменить",@"Повторить",@"Вырезать",@"Копировать",@"Вставить",@"Выделить всё"]];
         for (NSInteger group=0;group<2;group++){
             NSMenuItem *item=[NSApp.mainMenu itemAtIndex:group];
             if (group==1) item.submenu.title=item.title=self.english?@"Edit":@"Правка";
@@ -134,12 +134,12 @@ void earai_window(const char *url){
         app.delegate=delegate;
         NSMenu *menu=[NSMenu new];
         NSMenu *file=[NSMenu new];
-        NSMenuItem *item=[menu addItemWithTitle:@"EARAI" action:nil keyEquivalent:@""];
+        NSMenuItem *item=[menu addItemWithTitle:@"EarCode" action:nil keyEquivalent:@""];
         item.submenu=file;
-        [file addItemWithTitle:@"Скрыть EARAI" action:@selector(hide:) keyEquivalent:@"h"];
+        [file addItemWithTitle:@"Скрыть EarCode" action:@selector(hide:) keyEquivalent:@"h"];
         [file addItemWithTitle:@"Закрыть вкладку" action:@selector(closeTab:) keyEquivalent:@"w"].target=delegate;
         [file addItemWithTitle:@"Закрыть окно" action:@selector(performClose:) keyEquivalent:@"W"];
-        [file addItemWithTitle:@"Завершить EARAI" action:@selector(terminate:) keyEquivalent:@"q"];
+        [file addItemWithTitle:@"Завершить EarCode" action:@selector(terminate:) keyEquivalent:@"q"];
         NSMenu *edit=[[NSMenu alloc] initWithTitle:@"Правка"];
         [menu addItemWithTitle:@"Правка" action:nil keyEquivalent:@""].submenu=edit;
         [edit addItemWithTitle:@"Отменить" action:@selector(undo:) keyEquivalent:@"z"];

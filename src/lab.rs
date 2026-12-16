@@ -180,7 +180,7 @@ impl Snapshot {
             }
             let mut data = Vec::new();
             f.take(8 * 1024 * 1024 + 1).read_to_end(&mut data)?;
-            if bytes + data.len() > 48 * 1024 * 1024 {
+            if data.len() > 8 * 1024 * 1024 || bytes + data.len() > 48 * 1024 * 1024 {
                 skipped += 1;
                 continue;
             }
@@ -204,9 +204,10 @@ impl Snapshot {
                 "File changed before comparison"
             );
         }
-        if skipped > 0 {
-            eprintln!("lab snapshot: skipped {skipped} oversized files");
-        }
+        ensure!(
+            skipped == 0,
+            "Incomplete Lab snapshot ({skipped} files exceed the 8 MiB file or 48 MiB total limit). Exclude generated files or select a smaller project."
+        );
         Ok(Self { files })
     }
     fn archive(&self, change: Option<&Change>, harness: Option<&str>) -> Result<Vec<u8>> {
@@ -255,6 +256,8 @@ impl Drop for Cleanup {
     }
 }
 async fn execute(id: &str, command: &str, archive: Vec<u8>, rust: bool) -> Result<Value> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
+    let _slot = SLOTS.acquire().await?;
     let name = format!("earai-{}", Uuid::new_v4());
     let start = Instant::now();
     let mut cleanup = Cleanup(name.clone());

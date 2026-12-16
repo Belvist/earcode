@@ -102,8 +102,10 @@ with tempfile.TemporaryDirectory() as temporary, http.server.ThreadingHTTPServer
                 # Autosave: toggling a setting persists without the Done button.
                 action('settings')
                 p.click('[data-section="3"]')
-                p.locator('.optionRow:has(#compactMode)').click()
-                p.wait_for_selector('#autosaveState:has-text("Сохранено")')
+                with p.expect_response("**/api/settings") as saved:
+                    p.locator('.optionRow:has(#compactMode)').click()
+                assert saved.value.ok
+                p.wait_for_selector('#autosaveState[data-state="saved"]')
                 p.keyboard.press('Escape')
                 action('settings')
                 assert not p.is_checked('#compactMode')
@@ -131,7 +133,7 @@ with tempfile.TemporaryDirectory() as temporary, http.server.ThreadingHTTPServer
                 action('approve')
                 p.locator('.review').get_by_text('cat demo.py').wait_for()
                 action('approve')
-                p.wait_for_selector('.prose pre')
+                p.wait_for_selector('.prose pre',timeout=30000)
                 done()
                 assert 'a = 2' in path.read_text()
                 if os.getenv('EARAI_EXPECT_NO_DOCKER'):
@@ -177,7 +179,7 @@ with tempfile.TemporaryDirectory() as temporary, http.server.ThreadingHTTPServer
                 p.click('[data-value="plan"]')
                 p.wait_for_selector('#mode:has-text("План")')
                 send('План')
-                p.wait_for_selector('strong')
+                p.wait_for_selector('.prose strong')
                 done()
                 assert not (project/'denied').exists()
                 assert not p.locator('.prose button').count()

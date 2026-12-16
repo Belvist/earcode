@@ -5,7 +5,7 @@ export function guide({ dialog, state }) {
   const link = (action, ic, title, meta) =>
     `<button type="button" data-do="${action}">${icon(ic, 18)}<div><b>${title}</b><small>${meta}</small></div>${icon('ChevronRight', 15)}</button>`
   dialog(
-    'EARAI ' + state.version,
+    'EarCode ' + state.version,
     `<div class="labLinks">
  ${link('doctor', 'ShieldCheck', 'Диагностика', 'Проверить браузер и окружения')}
  ${link('private', 'LockKeyhole', state.private ? 'Завершить временный сеанс' : 'Временный чат', 'Без сохранения истории на диск')}
@@ -33,8 +33,10 @@ function status(result) {
 function log(label, result) {
   return `<section><div>${label}<span>${result.ms} ms</span></div>${status(result)}<pre tabindex="0">${esc(result.output.trim() || 'Нет вывода')}</pre></section>`
 }
-export async function openLab({ id, state, api, dialog, safe, saveSettings, modal }) {
-  const key = state.root + '|' + id
+export async function openLab({ id, runScope, state, api, dialog, safe, saveSettings, modal }) {
+  // This dialog can outlive the selected chat or its stream.
+  const scope = { ...runScope, id, root: state.root, private: state.private === true }
+  const key = scope.root + '|' + id
   const $ = (s) => modal.querySelector(s)
   const target = () =>
     Array.from(document.querySelectorAll('.labCompare'))
@@ -63,7 +65,7 @@ export async function openLab({ id, state, api, dialog, safe, saveSettings, moda
     use = $('#labDefault')
   const info = await api('lab_info')
   if (!panel.isConnected || !modal.open) return
-  let running = false,
+  let running = null,
     active
   const def = state.settings.runtime === 'auto' ? info.auto : state.settings.runtime
   const requireTests = $('#labRequire'),
@@ -118,7 +120,7 @@ export async function openLab({ id, state, api, dialog, safe, saveSettings, moda
         button.textContent = 'Загрузить'
         return
       }
-      running = true
+      running = scope
       example.disabled = requireTests.disabled = input.disabled = button.disabled = true
       start.hidden = use.hidden = true
       stop.hidden = false
@@ -134,7 +136,7 @@ export async function openLab({ id, state, api, dialog, safe, saveSettings, moda
         select(active.key)
         input.value = cmd
       } finally {
-        running = false
+        running = null
         example.disabled = requireTests.disabled = input.disabled = false
         start.hidden = false
         stop.hidden = true
@@ -190,11 +192,21 @@ export async function openLab({ id, state, api, dialog, safe, saveSettings, moda
     await saveSettings({ runtime: active.key })
     modal.close()
   })
-  stop.onclick = safe(() => api('lab_stop'))
+  stop.onclick = () => {
+    const request = running
+    if (request) safe(async () => {
+      try {
+        await api('lab_stop', request)
+      } catch (e) {
+        if (running === request && panel.isConnected && modal.open) throw e
+      }
+    })()
+  }
   modal.addEventListener(
     'close',
     () => {
-      if (running) api('lab_stop').catch(() => {})
+      const request = running
+      if (request) api('lab_stop', request).catch(() => {})
     },
     { once: true },
   )
@@ -202,7 +214,8 @@ export async function openLab({ id, state, api, dialog, safe, saveSettings, moda
     if (!active || running || (!sample && (start.disabled || !input.value.trim()))) return
     if (sample) select('python')
     example.disabled = requireTests.disabled = true
-    running = true
+    const request = { ...scope, lab_run_id: crypto.randomUUID() }
+    running = request
     start.hidden = true
     stop.hidden = false
     use.hidden = true
@@ -211,7 +224,7 @@ export async function openLab({ id, state, api, dialog, safe, saveSettings, moda
     $('#modalError').hidden = true
     logs.innerHTML = `<p class="labBusy">${id ? 'Проверяю обе копии…' : 'Команда выполняется…'}</p>`
     try {
-      const result = await api('lab_run', { id, command: input.value, runtime: active.key, sample })
+      const result = await api('lab_run', { ...request, command: input.value, runtime: active.key, sample })
       if (sample) {
         if (panel.isConnected) {
           draw(result)
@@ -248,13 +261,15 @@ export async function openLab({ id, state, api, dialog, safe, saveSettings, moda
       logs.replaceChildren()
       if (panel.isConnected) throw e
     } finally {
-      running = false
-      start.hidden = false
-      stop.hidden = true
-      use.hidden = !!id || active.key === def
-      input.disabled = false
-      example.disabled = requireTests.disabled = false
-      engines.forEach((el) => (el.disabled = !!id && info.required && el.dataset.runtime !== def))
+      if (running === request) {
+        running = null
+        start.hidden = false
+        stop.hidden = true
+        use.hidden = !!id || active.key === def
+        input.disabled = false
+        example.disabled = requireTests.disabled = false
+        engines.forEach((el) => (el.disabled = !!id && info.required && el.dataset.runtime !== def))
+      }
     }
   }
 }

@@ -203,7 +203,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             page.fill("#prompt", "Show answer.txt")
             page.press("#prompt", "Enter")
             page.wait_for_selector(".review [data-do=approve]")
-            assert "EARAI · answer.txt:1" in page.inner_text(".review")
+            assert "EarCode · answer.txt:1" in page.inner_text(".review")
             page.click(".review [data-do=approve]")
             page.wait_for_selector('#drawer .cm-content:has-text("pending")')
             page.wait_for_selector('.prose:has-text("Location sent.")')
@@ -236,7 +236,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
 
         for scenario in ("retry", "parallel"):
             calls.clear()
-            chat = api("send", prompt="Fix answer.txt", autonomous=True, root=str(root))
+            chat = api("send", prompt="Fix answer.txt", autonomous=True, allow_untested=True, root=str(root))
             turn = chat["turns"][-1]
             assert turn["outcome"] == "completed" and len(calls) == 6, turn
             if scenario == "parallel":

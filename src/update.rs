@@ -272,6 +272,18 @@ fn schedule_exit() {
 }
 
 #[cfg(target_os = "macos")]
+fn exchange(first: &Path, second: &Path) -> Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let a = std::ffi::CString::new(first.as_os_str().as_bytes())?;
+    let b = std::ffi::CString::new(second.as_os_str().as_bytes())?;
+    // SAFETY: both paths are valid NUL-terminated strings for the call.
+    if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
 fn apply(file: &Path, tag: &str) -> Result<String> {
     let dir = file.parent().context("Нет временной папки")?;
     let dest = dir.join("extracted");
@@ -311,10 +323,12 @@ fn apply(file: &Path, tag: &str) -> Result<String> {
         bundle.file_name().unwrap_or_default().to_string_lossy(),
         uuid::Uuid::new_v4()
     ));
-    fs::rename(&bundle, &backup).context("Не удалось сохранить текущую версию")?;
-    if let Err(e) = fs::rename(&new_app, &bundle) {
-        let _ = fs::rename(&backup, &bundle);
-        return Err(e).context("Установка обновления не удалась, старая версия возвращена");
+    // Put the candidate on the destination volume before the atomic swap.
+    // The launch path always points to a complete, signed app.
+    fs::rename(&new_app, &backup).context("Could not stage the update beside the application")?;
+    if let Err(error) = exchange(&bundle, &backup) {
+        let _ = fs::rename(&backup, &new_app);
+        return Err(error).context("Cannot atomically replace the app. Original left in place.");
     }
     // Keep only the newest backup for manual rollback; prune older ones.
     if let Ok(entries) = fs::read_dir(bundle.parent().unwrap_or(&bundle)) {
@@ -356,8 +370,8 @@ fn apply(file: &Path, tag: &str) -> Result<String> {
         .stderr(std::process::Stdio::null())
         .spawn()
     {
-        fs::rename(&bundle, &new_app)?;
-        fs::rename(&backup, &bundle)?;
+        exchange(&bundle, &backup)?;
+        let _ = fs::rename(&backup, &new_app);
         return Err(e.into());
     }
     schedule_exit();
@@ -413,7 +427,7 @@ fn apply(file: &Path, tag: &str) -> Result<String> {
     fs::rename(&tmp, &exe).context("Замена исполняемого файла не удалась")?;
     schedule_exit();
     Ok(format!(
-        "Обновлено до {tag}. Перезапустите EARAI. Backup: {}",
+        "Обновлено до {tag}. Перезапустите EarCode. Backup: {}",
         backup.display()
     ))
 }
@@ -484,6 +498,24 @@ mod tests {
     }
     use super::*;
 
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn atomic_app_exchange_preserves_launch_path() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let current = dir.path().join("EarCode.app");
+        let backup = dir.path().join("previous.app");
+        fs::create_dir(&current)?;
+        fs::write(current.join("old"), "old")?;
+        assert!(exchange(&current, &backup).is_err());
+        assert!(current.join("old").exists());
+        fs::create_dir(&backup)?;
+        fs::write(backup.join("new"), "new")?;
+        exchange(&current, &backup)?;
+        assert!(current.join("new").exists() && backup.join("old").exists());
+        exchange(&current, &backup)?;
+        assert!(current.join("old").exists());
+        Ok(())
+    }
     #[test]
     fn version_ordering() {
         assert!(newer("v0.3.0-rc.3", "0.3.0-rc.2"));

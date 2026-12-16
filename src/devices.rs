@@ -258,8 +258,8 @@ async fn enable(app: App, ip: Ipv4Addr) -> Result<()> {
     );
     let root = app.project().root;
     ensure!(
-        !app.home.canonicalize()?.starts_with(&root),
-        "Для подключения выберите отдельную папку проекта, не содержащую историю EARAI"
+        crate::workspace::project_boundary(&root.canonicalize()?, &app.home.canonicalize()?),
+        "Для подключения выберите отдельную папку проекта, не содержащую историю EarCode"
     );
     let (config, cert, host) = certificates(ip).await?;
     let fingerprint = Sha256::digest(&cert)
@@ -269,7 +269,7 @@ async fn enable(app: App, ip: Ipv4Addr) -> Result<()> {
         .join(":");
 
     let listener = TcpListener::bind((ip, 8443)).context(
-        "Порт 8443 занят. Закройте другой экземпляр EARAI или приложение на этом порту.",
+        "Порт 8443 занят. Закройте другой экземпляр EarCode или приложение на этом порту.",
     )?;
     listener.set_nonblocking(true)?;
 

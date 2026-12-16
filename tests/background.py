@@ -53,6 +53,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0),
     home = Path(tmp) / 'home'
     home.mkdir()
     (root / 'total.py').write_text('def total(a,b):\n    return a - b\n')
+    (root / 'test_total.py').write_text("import unittest, total\nclass T(unittest.TestCase):\n def test_total(self):self.assertEqual(total.total(2,3),5)\n")
     ep = f'http://127.0.0.1:{server.server_port}/v1'
     (home / 'preferences.json').write_text(json.dumps({'settings': {
         'endpoint': ep, 'model': 'demo', 'language': 'en', 'background_work': True,
@@ -76,6 +77,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0),
                 break
         assert done, 'background cycle never completed a turn'
         assert 'a + b' in (root / 'total.py').read_text()
+        assert any(s.get("suite_passed") for s in done["turns"][-1]["steps"])
         print('BACKGROUND PASS: idle cycle inspected, edited and completed')
     finally:
         proc.terminate()

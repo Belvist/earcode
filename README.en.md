@@ -1,30 +1,34 @@
-# EARAI
+# EarCode
+
+EarCode was previously called EARAI. Existing download filenames, the `EARAI.app` bundle, the `earai` command, and profile settings keep their original names for compatibility.
 
 [Русское руководство](README.md) · [Release notes and limitations (RU)](RELEASE.md)
 
-EARAI is a coding workspace with a Rust engine, a macOS window, an embedded Chromium view, and paired web clients. This build is for local evaluation. It does not include model weights.
+EarCode is a coding workspace with a Rust engine, a macOS window, an embedded Chromium view, and paired web clients. This build is for local evaluation. It does not include model weights.
 
 ## Download
 
-**[Download v0.3.0-rc.18](https://github.com/Belvist/earcode/releases/tag/v0.3.0-rc.18)**
+**[Download v0.3.0-rc.23](https://github.com/Belvist/earcode/releases/tag/v0.3.0-rc.23)**
 | Platform | Start here |
 |---|---|
-| macOS 13.5+, Apple Silicon | [DMG](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.18/EARAI-0.3.0-rc.18-macOS-arm64-local.dmg) · [ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.18/EARAI-macOS-arm64-local.zip) |
-| GNU/Linux ARM64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.18/EARAI-0.3.0-rc.18-linux-arm64.tar.gz) · Extract and run `./earai --web /path/to/project` |
-| GNU/Linux x86-64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.18/EARAI-0.3.0-rc.18-linux-x86_64.tar.gz) · Extract and run `./earai --web /path/to/project` |
+| macOS 13.5+, Apple Silicon | [DMG](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.23/EARAI-0.3.0-rc.23-macOS-arm64-local.dmg) · [ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.23/EARAI-macOS-arm64-local.zip) |
+| GNU/Linux ARM64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.23/EARAI-0.3.0-rc.23-linux-arm64.tar.gz) · Extract and run `./earai --web /path/to/project` |
+| GNU/Linux x86-64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.23/EARAI-0.3.0-rc.23-linux-x86_64.tar.gz) · Extract and run `./earai --web /path/to/project` |
 | Phones, tablets and other computers | Pair a web browser with a running host over HTTPS on a trusted network. No standalone mobile client. |
+
+**[What changed in RC.23](docs/RC23.md)** · Queue work behind an active chat, inspect three browser sizes and require test evidence before autonomous changes reach your files.
 
 **Which file?** macOS: DMG for a fresh install, ZIP when updating through the in-app updater. Linux: pick your CPU architecture. Every build with SHA-256 checksums: [all releases](https://github.com/Belvist/earcode/releases). The in-app update pill appears only when a newer release exists in your channel.
 
-## [Agent controls in the RC.19 source build](docs/RC19.md)
+## [Agent controls in the desktop app](docs/RC19.md)
 
 Choose **Agent** for short or long tasks. Type an update while it works and press **Enter** to change the current task. The square button stops work. **Continue** prepares an editable draft after an interruption. The agent can ask up to three helpers to work in parallel. Each proposed edit goes through the main agent.
 
-In the source build, switch between up to three active chats above the conversation. **Settings → Updates** lets you include beta releases or use stable releases only.
+Switch between up to three active chats above the conversation. **Settings → Updates** lets you include beta releases or use stable releases only.
 
-## 0.3.0-rc.12 on Apple Silicon
+## Installation on Apple Silicon
 
-Use macOS 13.5 or later. Close older versions before sharing the same profile. The DMG contains a locally signed app for evaluation. Copy EARAI to Applications. This build bundles Node.js, Chromium Headless Shell and Playwright. Docker with local images is required for Lab and agent commands. The editor and chat can run without Docker.
+Use macOS 13.5 or later. Close older versions before sharing the same profile. The DMG contains a locally signed app for evaluation. Copy `EARAI.app` to Applications. This build bundles Node.js, Chromium Headless Shell and Playwright. Docker with local images is required for Lab and agent commands. The editor and chat can run without Docker.
 
 ## First task
 
@@ -36,7 +40,7 @@ Use macOS 13.5 or later. Close older versions before sharing the same profile. T
 
 ## Updates and recovery
 
-- **Settings → Updates** checks GitHub for newer packages for this platform with a SHA256SUMS file. Save drafts first. An update preserves the profile. macOS keeps an adjacent `.old-….app` copy. Linux keeps an `earai.previous-…` executable and requires manual restart. Quit EARAI before switching back. A checksum from the same release does not authenticate the publisher.
+- **Settings → Updates** checks GitHub for newer packages for this platform with a SHA256SUMS file. Save drafts first. An update preserves the profile. macOS keeps an adjacent `.old-….app` copy. Linux keeps an `earai.previous-…` executable and requires manual restart. Quit EarCode before switching back. A checksum from the same release does not authenticate the publisher.
 - **Restore settings** swaps the last two saved engine configurations. This excludes keys, project permissions and browser-local font size. The editor can undo one manual save per file for up to 12 files in the current project session. The Changes panel handles agent edits separately. Both require matching file contents.
 - **Memory** shortens older history, large attachments and tool observations. Large excerpts show their beginning and end, so check omitted lines before applying edits. Context savings are estimates. A provider may count tokens differently.
 - If recovery blocks writes, preserve the profile and project together. Resolve external edits, then reopen the project. Avoid deleting the transaction journal.
@@ -47,7 +51,7 @@ On the host, select a trusted project. An explicitly confirmed cloud provider al
 
 Browser access remains opt-in per request. Opening a local site yourself and granting browser access auto-approves only reads, scrolling, find and hover on the original tab and local origin; clicks, fills and selections always require approval. These can have real side effects. Other sites and actions still require review. Escape stops the task. Click the lightning icon again to end the grant. Changing the project, model or mode, or reloading the app clears the grant. Undo only restores eligible file changes.
 
-## EARAI Lab · 0.3.0-rc.12
+## EarCode Lab
 
 With protected writes enabled, only `Verified` authorizes a patch. Independent checking currently supports simple Python unittest examples with integer inputs and expected integer results. Node, Rust and other Python reports can still be inspected, but a passing project log alone cannot authorize protected writes. [Coverage and limitations](docs/SECURITY_MATRIX.md).
 

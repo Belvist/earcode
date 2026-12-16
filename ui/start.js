@@ -31,9 +31,9 @@ export function introduction({ state, api, dialog, modal, safe, settings, pick, 
     `<button type="button" class="startAction" id="${id}">${icon(ic, 19)}<span><b>${title}</b><small>${detail}</small></span>${icon('ChevronRight', 15)}</button>`
   const en = state.settings.language === 'en'
   dialog(
-    'EARAI',
+    'EarCode',
     `<div id="welcome">
-  <aside><img src="/EARAI.png" alt="EARAI">${drawing()}<span>${esc(state.version)} &nbsp; / &nbsp; ${en ? 'EN' : 'RU'}</span></aside>
+  <aside><strong class="brandWord brandWordLarge">EarCode</strong>${drawing()}<span>${esc(state.version)} &nbsp; / &nbsp; ${en ? 'EN' : 'RU'}</span></aside>
   <article>
   <div class="startTop"><button type="button" id="firstLang">${icon('Globe', 14)} ${en ? '&#1056;&#1091;&#1089;&#1089;&#1082;&#1080;&#1081;' : 'English'}</button><button type="button" data-do="close" aria-label="Закрыть">${icon('X', 17)}</button></div>
   <h2>С чего начнём?</h2>
@@ -88,7 +88,7 @@ export async function doctor({ state, api, dialog, modal, online, check }) {
   const row = (title, detail, ok) =>
     `<div class="diagRow">${icon(ok ? 'Check' : 'CircleDot', 16)}<div><b>${esc(title)}</b><small>${esc(detail)}</small></div></div>`
   const b = data.browser
-  panel.innerHTML = `<div class="diagBuild">EARAI ${esc(data.version)} · ${esc(data.os)} / ${esc(data.arch)}</div>
+  panel.innerHTML = `<div class="diagBuild">EarCode ${esc(data.version)} · ${esc(data.os)} / ${esc(data.arch)}</div>
  ${row('Модель', modelOnline ? state.settings.model : 'Проверьте адрес и ключ в разделе моделей', modelOnline)}
  ${row('Браузер', b.ok ? 'Chromium ' + b.version + ' · Node ' + b.node + (b.bundled ? ' · Встроен' : '') : message(b.error || 'Браузер недоступен'), b.ok)}
  ${data.lab.images.map((i) => row(i.image, i.available ? 'Установлен' : message(i.reason), i.available)).join('')}

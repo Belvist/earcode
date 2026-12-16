@@ -60,7 +60,13 @@ pub struct Settings {
     #[serde(skip)]
     pub show_project_file: bool,
     #[serde(skip)]
+    pub(crate) suggest_theme: bool,
+    #[serde(skip)]
     pub web_scope: Option<String>,
+    #[serde(skip)]
+    pub turn_budget: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
+    #[serde(skip)]
+    pub allow_untested: bool,
     #[serde(skip)]
     pub browser: Option<std::sync::Arc<crate::browser::Browser>>,
 }
@@ -93,7 +99,10 @@ impl Default for Settings {
             long_task: false,
             web_scope: None,
             show_project_file: false,
+            suggest_theme: false,
             browser: None,
+            turn_budget: None,
+            allow_untested: false,
             mode: "agent".into(),
         }
     }
@@ -126,9 +135,11 @@ fn private_host(host: &str) -> bool {
 #[derive(Default)]
 pub struct TurnProtocol {
     reduced: bool,
+    strict_text: bool,
     pub linked: bool,
     pub commentary: Option<String>,
     pub analysis: Option<crate::agent::Events>,
+    pub(crate) timing: Option<std::sync::Arc<crate::agent::TurnTiming>>,
 }
 
 fn reduce_payload(payload: &mut Value) {
@@ -341,6 +352,26 @@ impl Settings {
         .await
     }
 
+    /// Verifier replies cannot rely on a partial or abnormal completion
+    /// and must not negotiate or execute tools.
+    pub(crate) async fn complete_strict_text(
+        &self,
+        client: &Client,
+        messages: &[Value],
+    ) -> Result<(String, Usage, Option<String>)> {
+        self.complete_in_turn(
+            client,
+            messages,
+            false,
+            &mut TurnProtocol {
+                strict_text: true,
+                ..Default::default()
+            },
+            |_| {},
+        )
+        .await
+    }
+
     pub async fn complete_in_turn(
         &self,
         client: &Client,
@@ -406,6 +437,12 @@ impl Settings {
         let schema = (!protocol.reduced && allow_tools && self.endpoint != LOCAL)
             .then(|| {
                 let mut schema=tool_schema(!self.cloud(), self.show_project_file);
+                if self.suggest_theme {
+                    schema.as_array_mut().unwrap().push(json!({"type":"function","function":{
+                        "name":"suggest_preference","description":"Ask the owner to approve a change to EarCode's theme. No other settings.",
+                        "parameters":{"type":"object","properties":{"theme":{"type":"string","enum":["light","dark","system"]}},"required":["theme"],"additionalProperties":false}
+                    }}));
+                }
                 if protocol.linked {
                     schema.as_array_mut().unwrap().push(json!({"type":"function","function":{
                         "name":"share","description":"Queue a brief note to other linked active project agents. No secrets.",
@@ -438,6 +475,23 @@ impl Settings {
         let mut stripped = protocol.reduced;
         let mut attempt = 0u32;
         let mut response = loop {
+            // Reserve the full output allowance before each HTTP attempt.
+            // All helpers and reviewers share this counter, including cancelled calls.
+            if let Some(budget) = &self.turn_budget {
+                use std::sync::atomic::Ordering;
+                let cost = estimate(messages)
+                    + u64::from(output)
+                    + payload
+                        .get("tools")
+                        .map_or(0, |v| v.to_string().len() as u64 / 3);
+                ensure!(
+                    budget
+                        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n
+                            .checked_sub(cost))
+                        .is_ok(),
+                    "Team token budget exhausted. Review progress and start a new turn."
+                );
+            }
             let sent = self
                 .authorize(client.post(format!("{}/chat/completions", self.endpoint)))?
                 .json(&payload)
@@ -496,11 +550,9 @@ impl Settings {
                 };
                 continue;
             }
-            if matches!(
-                response.status().as_u16(),
-                408 | 429 | 500 | 502 | 503 | 504
-            ) && attempt < 2
-            {
+            let status = response.status().as_u16();
+            const HTTP_RETRY_BUDGET: u32 = 2;
+            if matches!(status, 408 | 429 | 500 | 502 | 503 | 504) && attempt < HTTP_RETRY_BUDGET {
                 let retry_after = response
                     .headers()
                     .get("retry-after")
@@ -509,7 +561,14 @@ impl Settings {
                     .unwrap_or(0)
                     .min(60);
                 attempt += 1;
-                tokio::time::sleep(Duration::from_secs((1u64 << attempt).max(retry_after))).await;
+                let delay = (1u64 << attempt).max(retry_after);
+                if let Some(tx) = &protocol.analysis {
+                    crate::agent::emit(
+                        tx,
+                        json!({"event":"retry","reason":"http","status":status,"delay":delay,"attempt":attempt,"budget":HTTP_RETRY_BUDGET}),
+                    );
+                }
+                tokio::time::sleep(Duration::from_secs(delay)).await;
                 continue;
             }
             bail!("HTTP {}", response.status());
@@ -544,6 +603,12 @@ impl Settings {
                 return Err(e).context("Соединение с моделью прервано");
             }
         } {
+            if received == 0
+                && !chunk.is_empty()
+                && let (Some(timing), Some(tx)) = (&protocol.timing, &protocol.analysis)
+            {
+                timing.mark(tx, crate::agent::TimingPhase::ProviderFirstBytes);
+            }
             received += chunk.len();
             ensure!(received <= 12 * 1024 * 1024, "Model response too large");
             let done = stream.push(&chunk, &mut update)?;
@@ -584,8 +649,14 @@ impl Settings {
             output: (stream.text.len() as u64).div_ceil(3),
             estimated: true,
         });
-        if allow_tools && stream.truncated && stream.ended {
+        if (allow_tools || protocol.strict_text) && stream.truncated && stream.ended {
             return Err(OutputLimit(usage).into());
+        }
+        if protocol.strict_text {
+            ensure!(
+                !stream.abnormal_finish && stream.tools.is_empty(),
+                "Model did not produce a normally completed text verdict"
+            );
         }
         let reported = stream.reported.take();
         let has_tools = !stream.tools.is_empty();
@@ -702,7 +773,7 @@ fn tool_schema(consult: bool, show_file: bool) -> Value {
         ),
         f(
             "browser",
-            "Operate EARAI's browser (read/open/click/fill/select/hover/scroll/find/key/back/forward/reload/switch/new/close).",
+            "Operate EarCode's browser (audit/read/open/click/fill/select/hover/scroll/find/key/back/forward/reload/switch/new/close).",
             json!({"action": {"type": "string"}, "url": {"type": "string"}, "id": {"type": "integer"}, "tab": {"type": "integer"}, "text": {"type": "string"}, "dy": {"type": "integer"}, "key": {"type": "string"}}),
             &["action"]
         ),
@@ -714,7 +785,7 @@ fn tool_schema(consult: bool, show_file: bool) -> Value {
             json!(["editor"])
         };
         value.as_array_mut().unwrap().push(f(
-            "show_file","With owner approval, show a project file in EARAI at a line or select it in Finder.",
+            "show_file","With owner approval, show a project file in EarCode at a line or select it in Finder.",
             json!({"action":{"type":"string","enum":actions},"path":{"type":"string"},"line":{"type":"integer","minimum":1}}),
             &["action","path"]));
     }
@@ -749,8 +820,18 @@ fn token_pattern(text: &str) -> Option<&'static str> {
         }
         false
     };
-    if has_run("ghp_", 20, |b| b.is_ascii_alphanumeric()) {
+    if ["ghp_", "gho_", "ghs_", "ghu_", "ghr_"]
+        .iter()
+        .any(|p| has_run(p, 20, |b| b.is_ascii_alphanumeric()))
+    {
         return Some("github token");
+    }
+    if ["sk_live_", "rk_live_", "glpat-", "AIza"].iter().any(|p| {
+        has_run(p, 16, |b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')
+        })
+    }) {
+        return Some("api key");
     }
     if has_run("sk-", 20, |b| {
         b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
@@ -823,6 +904,15 @@ fn credential(name: &str) -> bool {
         "private_key",
         "privatekey",
         "secretkey",
+        "secret_key",
+        "secret_access_key",
+        "encryption_key",
+        "signing_key",
+        "master_key",
+        "secretaccesskey",
+        "encryptionkey",
+        "signingkey",
+        "masterkey",
         "auth_token",
         "authkey",
         "database_url",
@@ -1233,6 +1323,7 @@ struct Decoder {
     text: String,
     ended: bool,
     truncated: bool,
+    abnormal_finish: bool,
     // Native function calls streamed as fragments: index -> (name, arguments).
     tools: std::collections::BTreeMap<usize, (String, String)>,
     tools_enabled: bool,
@@ -1314,11 +1405,12 @@ impl Decoder {
                         .drain(..self.analysis.ceil_char_boundary(self.analysis.len() - 8192));
                 }
             }
-            if choice["finish_reason"].is_string() || choice["message"].is_object() {
+            if let Some(reason) = choice["finish_reason"].as_str() {
                 self.ended = true;
-            }
-            if choice["finish_reason"] == "length" {
-                self.truncated = true;
+                self.truncated |= reason == "length";
+                self.abnormal_finish |= reason != "stop";
+            } else if choice["message"].is_object() {
+                self.ended = true;
             }
             if let Some(delta) = choice["delta"]["content"]
                 .as_str()
@@ -1487,6 +1579,70 @@ pub async fn driver(action: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn provider_http_backoff_is_visible_before_retry() -> Result<()> {
+        use axum::{Router, http::StatusCode, response::IntoResponse, routing::post};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = calls.clone();
+        let server = Router::new().route(
+            "/chat/completions",
+            post(move || {
+                let observed = observed.clone();
+                async move {
+                    if observed.fetch_add(1, Ordering::Relaxed) == 0 {
+                        return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "3")], "")
+                            .into_response();
+                    }
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Ready.\"}}]}\n\ndata: [DONE]\n\n"
+                        .into_response()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let settings = Settings {
+            endpoint: format!("http://{}", listener.local_addr()?),
+            ..Default::default()
+        };
+        let server_task = tokio::spawn(async move { axum::serve(listener, server).await });
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        let request_task = tokio::spawn(async move {
+            let mut protocol = TurnProtocol {
+                analysis: Some(tx),
+                ..Default::default()
+            };
+            settings
+                .complete_in_turn(
+                    &Client::builder().no_proxy().build()?,
+                    &[],
+                    false,
+                    &mut protocol,
+                    |_| {},
+                )
+                .await
+        });
+        let line = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await?
+            .context("missing retry event")??;
+        let event: Value = serde_json::from_str(&line)?;
+        assert_eq!(event["event"], "retry");
+        assert_eq!(event["reason"], "http");
+        assert_eq!(event["status"], 429);
+        assert_eq!(event["attempt"], 1);
+        assert_eq!(event["budget"], 2);
+        assert_eq!(event["delay"], 3);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        let (answer, _, _) = tokio::time::timeout(Duration::from_secs(5), request_task).await???;
+        assert_eq!(answer, "Ready.");
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        server_task.abort();
+        Ok(())
+    }
+
     #[test]
     fn agent_env_tools_exposed() -> Result<()> {
         let schema = tool_schema(true, false);
