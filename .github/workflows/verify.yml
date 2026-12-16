@@ -109,6 +109,7 @@ jobs:
             echo "== tests/$t.py"
             python3 "tests/$t.py"
           done
+          python3 tests/queue_restart.py
       - name: Agent concurrency, retry and reconnect smoke
         timeout-minutes: 3
         run: EARAI_EXE="$PWD/target/release/earai" python3 tests/agent_load.py --waves 2 --hold-seconds 1 --outage

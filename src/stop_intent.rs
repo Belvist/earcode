@@ -86,14 +86,15 @@ impl StopIntent {
         Ok(())
     }
 
+    pub(crate) fn recorded(&self) -> std::io::Result<bool> {
+        self.path.try_exists()
+    }
+
     pub(crate) fn suppresses_resume(project: &Project, chat: &str, turn: &str) -> bool {
         let (Ok(chat), Ok(turn)) = (Uuid::parse_str(chat), Uuid::parse_str(turn)) else {
             return false; // Legacy identifiers cannot name a Stop marker.
         };
-        Self::new(project, chat, turn)
-            .path
-            .try_exists()
-            .unwrap_or(true)
+        Self::new(project, chat, turn).recorded().unwrap_or(true)
     }
 
     /// Call only after the corresponding terminal chat save, under the

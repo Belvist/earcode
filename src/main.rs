@@ -695,6 +695,7 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                 })
                 .await?;
             crate::transaction::recover_transactions(&target);
+            recover_queued(&app, &target);
             // Recovery can update chat history; a second listing failure does
             // not turn a committed selection into an apparent failed switch.
             app.snapshot_project(&target, files, target.list().unwrap_or(chats))?
@@ -1419,7 +1420,9 @@ async fn start() -> Result<(String, bool)> {
     });
     app.select(root)?;
     let resume_jobs = scan_resumable(&app);
-    crate::transaction::recover_transactions(&app.project());
+    let project = app.project();
+    crate::transaction::recover_transactions(&project);
+    recover_queued(&app, &project);
     let monitor = Arc::downgrade(&app);
     tokio::spawn(async move {
         loop {
@@ -1458,6 +1461,17 @@ async fn start() -> Result<(String, bool)> {
         });
     }
     Ok((url, web))
+}
+
+// Startup and an idle project switch are exclusive to this profile: no
+// in-memory queue can be waiting while a saved row is reconciled here.
+fn recover_queued(app: &App, project: &Project) {
+    if let Err(error) = agent::recovery::close_queue(project, &app.home) {
+        log_line(
+            &app.home,
+            &format!("Could not inspect interrupted queue: {error}"),
+        );
+    }
 }
 
 struct ResumeJob {

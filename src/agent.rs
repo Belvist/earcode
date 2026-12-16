@@ -2,6 +2,7 @@ mod live;
 mod progress;
 pub(crate) use live::Inbox;
 mod recall;
+pub(crate) mod recovery;
 pub(crate) use crate::transaction::{
     AppliedChange, journal_path, recover_transactions, rollback_turn, write_journal,
 };
@@ -240,6 +241,8 @@ pub(crate) struct Turn {
     detached: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     waiting: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after_turn: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) recovered_for_resume: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -442,6 +445,10 @@ pub async fn run(
         steer_lineage,
         detached: detached_owner,
         waiting: request.dependency.is_some(),
+        after_turn: request
+            .after_turn
+            .clone()
+            .filter(|_| request.dependency.is_some()),
         long_task: detached_owner && cfg.long_task,
         sharing_requested: detached_owner && request.sharing_requested,
         autonomous: cfg.autonomous,
@@ -476,6 +483,8 @@ pub async fn run(
                 "Task cancelled or prerequisite did not complete. No actions started.".into();
             turn.outcome = Some("failed".into());
         }
+        // This save is the queue boundary: no model or project action may run
+        // until the exact prerequisite's decision has been recorded.
         project.save(&chat)?;
         emit(&tx, json!({"event":"step","step":step}));
         if !success {
