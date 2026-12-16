@@ -248,7 +248,7 @@ export function preferences({
         <p>Контекст делят история, файлы и ответ. В режиме агента лимит шагов не применяется: агент работает до завершения задачи. У помощников отдельные вызовы.</p>
         <div class="prefGrid"><div><label for="limit">Лимит ответа</label><input id="limit" type="number" min="256" max="16384" value="${s.max_tokens}" required></div>
         
-        <div><label for="ctx">Окно контекста</label><input id="ctx" type="number" min="1024" max="2097152" value="${s.context_limit}" required><small id="ctxHint"></small></div>
+        <div><div class="ctxHead"><label for="ctx">Окно контекста</label><button type="button" id="ctxAuto" aria-pressed="${!ctxDirty}">Авто</button></div><input id="ctx" type="number" min="1024" max="2097152" value="${s.context_limit}" required><small id="ctxHint"></small></div>
         <div><label for="temp">Температура</label><input type="number" id="temp" min="0" max="2" step="0.01" value="${Number(s.temperature.toFixed(2))}" required></div>
         <div><label for="budget">Мысли Qwen4</label><select id="budget">${options(
           [0, 32, 128, 256, 512, 1024, 2048].map((k) => [k, k]),
@@ -560,7 +560,8 @@ export function preferences({
     invalidateModelProbe()
     discovered = []
     $('modelNote').textContent = ''
-    $('ctxHint').textContent = ''
+    $('ctxHint').textContent = ctxDirty ? 'Ручной лимит' : ''
+    $('ctxAuto').setAttribute('aria-pressed', String(!ctxDirty))
     renderModels()
     clearTimeout(loadTimer)
     keyChanged()
@@ -572,7 +573,7 @@ export function preferences({
       const [, url, model] = presets[+b.dataset.provider]
       $('address').value = url || 'http://127.0.0.1:8000/v1'
       const saved = state.providers?.find((p) => p.endpoint === url)
-      ctxDirty = url === s.endpoint
+      ctxDirty = url === s.endpoint && s.context_auto === false
       modelDirty = !!saved
       $('modelId').value = saved?.model || (s.endpoint === url ? s.model : model)
       update()
@@ -580,15 +581,32 @@ export function preferences({
       if (!url) $('address').focus()
     }
   let discovered = []
-  const fmtCtx = (n) => (n >= 1024 ? `${Math.round(n / 1024)}K` : `${n}`)
+  const fmtCtx = (n) => n.toLocaleString('ru-RU')
+  function useLimit(n) {
+    const limit = Math.min(n, 2097152)
+    $('ctx').value = limit
+    if (+$('limit').value >= limit) $('limit').value = Math.min(16384, Math.floor(limit / 2))
+    showBudget()
+  }
+  $('ctxAuto').onclick = safe(async () => {
+    ctxDirty = false
+    $('ctxAuto').setAttribute('aria-pressed', 'true')
+    applyModelContext($('modelId').value.trim(), 'Авто по провайдеру')
+    await loadModels(true)
+    scheduleAutosave()
+  })
   function applyModelContext(id, source) {
+    $('ctxAuto').setAttribute('aria-pressed', String(!ctxDirty))
     if (ctxDirty) return
     const info = discovered.find((m) => m.id === id)
     const hint = $('ctxHint')
     if (info?.context && info.context >= 1024) {
-      $('ctx').value = Math.min(info.context, 2097152)
-      showBudget()
-      if (hint) hint.textContent = `${source}: ${fmtCtx(info.context)}`
+      useLimit(info.context)
+      if (info.source === 'estimate') source = 'Оценка по модели'
+      if (info.source === 'runtime') source = 'Выделено сервером'
+      if (hint) hint.textContent = `${source} · ${fmtCtx(info.context)}` + (info.trained ? ` · Обучение · ${fmtCtx(info.trained)}` : '')
+    } else {
+      hint.textContent = 'Сервер не сообщил размер окна'
     }
   }
   function renderModels(filter) {
@@ -624,10 +642,14 @@ export function preferences({
   }
   $('ctx').addEventListener('input', () => {
     ctxDirty = true
+    $('ctxAuto').setAttribute('aria-pressed', 'false')
+    $('ctxHint').textContent = 'Ручной лимит'
   })
   $('modelId').addEventListener('input', () => {
     invalidateModelProbe()
     modelDirty = true
+    ctxDirty = false
+    applyModelContext($('modelId').value.trim(), 'Авто по провайдеру')
     renderModels()
   })
   $('modelId').addEventListener('focus', () => renderModels(''))
@@ -661,7 +683,9 @@ export function preferences({
     if (!isCurrent()) return
     discovered = (result.model_info || result.models.map((id) => ({ id }))).map((m) => ({
       id: m.id,
-      context: m.context || null,
+      context: m.context || (m.id === model ? result.context : null),
+      source: m.source || result.source,
+      trained: m.trained || (m.id === model ? result.trained : null),
     }))
     renderModels()
     if (!announce && document.activeElement !== $('modelId')) $('modelList').hidden = true
@@ -688,9 +712,8 @@ export function preferences({
     }
     applyModelContext(modelField.value, 'Авто по провайдеру')
     if (!ctxDirty && modelField.value.trim() === model && result.context >= 1024) {
-      $('ctx').value = Math.min(result.context, 2097152)
-      showBudget()
-      $('ctxHint').textContent = `Авто по серверу: ${fmtCtx(result.context)}`
+      useLimit(result.context)
+      if (result.source !== 'estimate') $('ctxHint').textContent = `Выделено сервером · ${fmtCtx(result.context)}` + (result.trained ? ` · Обучение · ${fmtCtx(result.trained)}` : '')
     }
   }
   test.onclick = (e) => {
@@ -707,7 +730,7 @@ export function preferences({
       $('address').value = p.endpoint
       $('modelId').value = p.model
       modelDirty = true
-      ctxDirty = p.endpoint === s.endpoint
+      ctxDirty = p.endpoint === s.endpoint && s.context_auto === false
       update()
       scheduleAutosave()
       if (!cloud(p)) safe(() => loadModels(false))()

@@ -2068,6 +2068,64 @@ header #find {
 #waiver:not([hidden]) {display:flex; align-items:center; gap:6px; margin:3px 4px 8px; font-size:12px; color:var(--muted)}
 #waiver input {width:14px; height:14px; margin:0; accent-color:var(--text)}
 
+/* Conversation and task rail */
+#composeWrap { position: relative; }
+#jumpLatest {
+  position: absolute; z-index: 4; top: -38px; left: 50%; transform: translateX(-50%);
+  width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%;
+  background: var(--bg); color: var(--text); border: 1px solid var(--line);
+  box-shadow: 0 3px 12px #0002;
+}
+#jumpLatest[hidden] { display: none; }
+#messages { overflow-anchor: none; padding-bottom: 22px; }
+#messages .turn { margin-bottom: 26px; min-width: 0; }
+#messages .turn:last-child { margin-bottom: 0; }
+#messages .user { margin: 0 0 18px; }
+#messages .user > div:first-child {
+  border-radius: 12px 12px 3px 12px; padding: 10px 14px;
+  line-height: 1.5; background: color-mix(in srgb, var(--text) 7%, var(--bg));
+}
+#messages .byline { margin-bottom: 6px; font-size: 13px; gap: 7px; }
+#messages .byline .mark { width: 15px; height: 15px; }
+#messages .byline button { font-size: 12px; margin-left: 1px; }
+#messages .byline::after { content: ''; height: 1px; background: var(--line); flex: 1; opacity: .6; }
+#messages .steps > .step, #messages .steps > .analysisGroup {
+  margin: 0; background: transparent; border: none; border-radius: 0;
+}
+#messages .steps > :is(.step,.analysisGroup) > summary, #messages .thinking > summary {
+  display: flex; align-items: center; padding: 5px 4px 5px 1px; border-radius: 6px;
+  gap: 8px; min-height: 28px; line-height: 18px; font-size: 12px;
+}
+#messages .steps > :is(.step,.analysisGroup) > summary:hover, #messages .thinking > summary:hover {
+  background: var(--hover); color: var(--text);
+}
+#messages .steps > details[open] { margin-bottom: 8px; }
+#messages .steps > details > summary > svg:first-child { color: var(--muted); }
+#messages .steps > details > summary > svg:last-child, #messages .compactInfo summary > svg:last-child { margin-left: auto; }
+#messages .analysisGroup > summary small { color: var(--text); font: 11px var(--mono); }
+#messages .analysisGroup > summary .truncate { font: 11px var(--mono); }
+#messages .progressNote { margin: 10px 0 7px; line-height: 1.55; }
+#messages .observations { max-height: min(32vh, 275px); overscroll-behavior: contain; }
+#messages .thinking pre { max-height: min(25vh, 196px); font: 12px/1.6 var(--mono); color: var(--muted); }
+#messages .waiting { font-size: 12px; min-height: 24px; gap: 7px; padding: 3px 0; }
+#messages #waitTime { font: 11px var(--mono); white-space: nowrap; }
+#messages .compactInfo { font-size: 12px; color: var(--muted); }
+#messages .compactInfo summary { display: flex; gap: 8px; align-items: center; padding: 6px 2px; cursor: pointer; }
+#messages .compactInfo summary::-webkit-details-marker { display:none; }
+#messages .compactInfo span { font: 11px var(--mono); }
+#messages .compactInfo details > div { padding: 2px 0 6px 22px; }
+.olderTurns { display:block; margin: 0 auto 22px; font-size:12px; padding: 6px 10px; color:var(--muted); }
+#taskStatus.hasPlan > summary { position: relative; padding-bottom: 8px; }
+#taskStatus.hasPlan > summary::after {
+  position:absolute; content:''; left:6px; right:6px; bottom:2px; height:2px;
+  background:linear-gradient(to right,var(--text) var(--done),var(--line) var(--done));
+}
+#composeWrap #composer { border-radius: 14px; }
+#composeWrap #composer:focus-within { border-color: color-mix(in srgb, var(--text) 32%, var(--line)); }
+.ctxHead { display:flex; align-items:baseline; justify-content:space-between; gap:5px; }
+#modal #ctxAuto { padding:1px 6px; font-size:11px; line-height:15px; height:auto; min-width:0; border-radius:5px; }
+#modal #ctxAuto[aria-pressed=true] { color:var(--bg); background:var(--text); }
+#ctxHint { line-height:1.45; overflow-wrap:anywhere; }
 /* Shell navigation keeps the project, search and active conversation distinct. */
 #shell > header #project {
   flex: 0 1 auto;

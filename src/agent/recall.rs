@@ -114,19 +114,31 @@ impl Project {
 
 pub(super) fn trim_context(messages: &mut Vec<Value>, budget: u64, base: &mut usize) {
     // Preserve system, current task and the most recent tool/result pair.
-    while model::estimate(messages) > budget && *base > 2 {
-        // Some snapshots start with a single summary instead of a pair.
-        let remove = if *base > 3 && messages[2]["role"] == "assistant" {
+    // Count and move each entry at most once even for large histories.
+    let mut cost = model::estimate(messages);
+    if cost <= budget {
+        return;
+    }
+    let mut end = 1;
+    while cost > budget && end + 1 < *base {
+        let count = if end + 2 < *base && messages[end + 1]["role"] == "assistant" {
             2
         } else {
             1
         };
-        messages.drain(1..1 + remove);
-        *base -= remove;
+        cost -= model::estimate(&messages[end..end + count]);
+        end += count;
     }
-    while model::estimate(messages) > budget && messages.len() >= *base + 4 {
-        messages.drain(*base..*base + 2);
+    if end > 1 {
+        messages.drain(1..end);
+        *base -= end - 1;
     }
+    end = *base;
+    while cost > budget && messages.len() >= end + 4 {
+        cost -= model::estimate(&messages[end..end + 2]);
+        end += 2;
+    }
+    messages.drain(*base..end);
     // A long tool observation must not force the user to restart the task.
     // Preserve the question and make every shortened observation explicit.
     if messages.len() == *base + 2 {
