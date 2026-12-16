@@ -96,6 +96,8 @@ def exercise(browser, engine, lang, width, model, temp):
         loc('#modal button[type=submit]').click()
         expect(loc('#project')).to_have_attribute('aria-label', ('Switch project' if lang == 'en' else 'Сменить проект') + ' · Invoice Parser')
         expect(loc('#status')).to_have_class('online')
+        if width >= 1100:
+            expect(loc('#status .statusLabel')).to_be_visible()
         expect(loc('#find svg')).to_be_visible()
         loc('#find').press('Enter')
         expect(loc('#query')).to_be_focused()
@@ -104,9 +106,45 @@ def exercise(browser, engine, lang, width, model, temp):
         project_box = loc('#project').bounding_box()
         assert brand is not None and project_box is not None
         assert brand['x'] + brand['width'] <= project_box['x'], (brand, project_box)
-        for selector in ('#project', '#find', '#panelButton', '#changeButton'):
+        toolbar = ('#project', '#find', '#status', '#workspaceTools', '#panelButton', '#changeButton',
+                   '#surfaceMode [data-surface=code]', '#surfaceMode [data-surface=web]')
+        boxes = {}
+        for selector in toolbar:
             box = loc(selector).bounding_box()
             assert box is not None and 0 <= box['x'] <= box['x'] + box['width'] <= width + 1, (selector, box)
+            for name, prior in boxes.items():
+                horizontal = min(box['x'] + box['width'], prior['x'] + prior['width']) - max(box['x'], prior['x'])
+                vertical = min(box['y'] + box['height'], prior['y'] + prior['height']) - max(box['y'], prior['y'])
+                assert min(horizontal, vertical) <= 1, (selector, name, box, prior)
+            boxes[selector] = box
+        loc('#workspaceTools').press('Enter')
+        expect(loc('#labButton')).to_be_focused()
+        expect(loc('#labButton span')).to_be_visible()
+        expect(loc('#labButton')).to_contain_text('Lab' if lang == 'en' else 'Лаборатория')
+        page.keyboard.press('ArrowDown')
+        expect(loc('#termButton')).to_be_focused()
+        capture(page, 'tools-' + suffix)
+        page.keyboard.press('Escape')
+        expect(loc('#workspaceTools')).to_be_focused()
+        expect(loc('#workspaceTools')).to_have_attribute('aria-expanded', 'false')
+        loc('#workspaceTools').press('Enter')
+        page.keyboard.press('Enter')
+        expect(loc('#lab')).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(loc('#modal')).to_be_hidden()
+        loc('#workspaceTools').press('Enter')
+        page.keyboard.press('ArrowDown')
+        page.keyboard.press('Enter')
+        expect(loc('#command')).to_be_focused()
+        expect(loc('#terminal')).to_be_visible()
+        loc('#terminal [data-do=terminal]').press('Enter')
+        expect(loc('#terminal')).to_be_hidden()
+        loc('#surfaceMode [data-surface=code]').press('Enter')
+        expect(loc('#surfaceMode [data-surface=code]')).to_have_attribute('aria-pressed', 'true')
+        if width < 741:
+            expect(loc('#room')).to_be_hidden()
+            expect(loc('#panelButton')).to_have_attribute('aria-expanded', 'false')
+            loc('#panelButton').press('Enter')
         if width > 740:
             expect(loc('#panelButton span')).to_have_text('Chat' if lang == 'en' else 'Чат')
             expect(loc('#changeButton span')).to_have_text('Changes' if lang == 'en' else 'Изменения')
@@ -154,7 +192,7 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Stub) as model, sync_play
     for engine in (playwright.webkit, playwright.chromium):
         browser = engine.launch(headless=True)
         try:
-            for language, width in (('ru', 1100), ('en', 390), ('ru', 320)):
+            for language, width in (('en', 1440), ('ru', 1100), ('en', 390), ('ru', 320)):
                 with tempfile.TemporaryDirectory() as tmp:
                     exercise(browser, engine.name, language, width, model, Path(tmp).resolve())
         finally:

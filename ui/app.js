@@ -124,8 +124,9 @@ async function api(op, args = {}, stream = false, signal) {
 function idle() {
   if (busy || driverBusy) throw Error('Дождитесь завершения текущей операции')
 }
+const headerMenu = () => menuKind === 'project' ? $('#project') : menuKind === 'workspaceTools' ? $('#workspaceTools') : null
 function closeMenu() {
-  if (menuKind === 'project') $('#project').setAttribute('aria-expanded', 'false')
+  headerMenu()?.setAttribute('aria-expanded', 'false')
   popup.hidden = true
   menuKind = ''
 }
@@ -140,9 +141,13 @@ function menu(anchor, html, kind = '', width = '') {
     h = popup.offsetHeight
   popup.style.left = Math.max(8, Math.min(r.left, innerWidth - w - 10)) + 'px'
   popup.style.top = Math.max(8, r.bottom + h + 12 <= innerHeight ? r.bottom + 5 : r.top - h - 5) + 'px'
+  if (headerMenu() === anchor) {
+    anchor.setAttribute('aria-expanded', 'true')
+    popup.querySelector('button:not(:disabled)')?.focus()
+  }
 }
-function item(op, label, ic, val = '', desc = '', chosen = false) {
-  return `<button type="button" class="menuitem ${op === 'delete' ? 'danger' : ''}" data-do="${op}" data-value="${esc(val)}">${icon(ic, 16)}<span>${esc(label)}${desc ? `<small>${esc(desc)}</small>` : ''}</span>${chosen ? icon('Check', 15, 'tick') : ''}</button>`
+function item(op, label, ic, val = '', desc = '', chosen = false, id = '') {
+  return `<button type="button" class="menuitem ${op === 'delete' ? 'danger' : ''}" data-do="${op}" data-value="${esc(val)}"${id ? ` id="${esc(id)}"` : ''}>${icon(ic, 16)}<span>${esc(label)}${desc ? `<small>${esc(desc)}</small>` : ''}</span>${chosen ? icon('Check', 15, 'tick') : ''}</button>`
 }
 function dialog(title, html, onSubmit) {
   closeMenu()
@@ -305,8 +310,10 @@ function renderControls() {
   button.setAttribute('aria-label', button.title)
   const status = $('#status')
   status.className = driverBusy ? 'busy' : connection.online ? 'online' : ''
-  status.innerHTML = `${driverBusy || connection.online || !isQwen() ? '<span class="point"></span>' : icon('Play', 12)}${driverBusy ? 'Загрузка…' : connection.online ? (remote ? 'На связи' : cloud(state.settings) ? provider(state.settings) : 'Локально') : isQwen() ? 'Запустить Qwen' : 'Нет связи'}`
-  status.title = connection.online ? state.settings.endpoint : connection.message || 'Настройки подключения'
+  const statusLabel = driverBusy ? 'Загрузка…' : connection.online ? (remote ? 'На связи' : cloud(state.settings) ? provider(state.settings) : 'Локально') : isQwen() ? 'Запустить Qwen' : 'Нет связи'
+  status.innerHTML = `${driverBusy || connection.online || !isQwen() ? '<span class="point"></span>' : icon('Play', 12)}<span class="statusLabel">${esc(statusLabel)}</span>`
+  status.setAttribute('aria-label', 'Подключение модели' + ' · ' + statusLabel)
+  status.title = statusLabel + ' · ' + (connection.online ? state.settings.endpoint : connection.message || 'Настройки подключения')
   for (const id of ['#mode', '#model', '#new', '#project', '#plus', '#effortQuick'])
     $(id).disabled = busy || driverBusy
   if (liveView?.background && liveView.id) $('#new').disabled = false
@@ -886,7 +893,6 @@ function init(data) {
   $('#command').value = ''
   cmdHistory = []
   cmdIndex = 0
-  $('#termButton').classList.remove('active')
   $('#changeButton').classList.remove('active')
   chat = null
   input.value = ''
@@ -1017,12 +1023,10 @@ function panelLabel() {
   const toggle = $('#panelButton')
   toggle.title = text
   toggle.setAttribute('aria-label', text)
-  toggle.innerHTML = compact()
-    ? icon(code ? 'MessageSquare' : browser ? 'Globe' : 'CodeXml', 18) +
-      (code ? 'Чат' : browser ? 'Веб' : 'Код')
-    : icon('PanelRight') + '<span>Чат</span>'
-  toggle.classList.toggle('active', !compact() && !side.classList.contains('code-only'))
-  toggle.setAttribute('aria-expanded', String(compact() ? !code : !side.classList.contains('code-only')))
+  toggle.innerHTML = icon('MessageSquare', 16) + '<span>Чат</span>'
+  const visible = compact() ? !code : !side.classList.contains('code-only')
+  toggle.classList.toggle('active', visible)
+  toggle.setAttribute('aria-expanded', String(visible))
 }
 function updateReviewEntry() {
   const pending = !!messages.querySelector('.progress .review')
@@ -1336,11 +1340,16 @@ async function undo(step) {
   await updateChanged()
   toast('Правка отменена')
 }
+function showLab(id = '') {
+  if (remote) return
+  if (!id) idle()
+  const runScope = id && liveView?.background ? { run_chat: liveView.id, run_turn: liveView.turn } : {}
+  return openLab({ id, runScope, state, api, dialog, safe, saveSettings, modal })
+}
 function showTerminal() {
   if (remote) return
   const term = $('#terminal')
   term.hidden = !term.hidden
-  $('#termButton').classList.toggle('active', !term.hidden)
   if (term.hidden && drawer.hidden) showChat()
   if (!term.hidden) {
     web.revealCode()
@@ -1570,7 +1579,8 @@ setInterval(() => {
   const sec = Math.floor((Date.now() - waitingSince) / 1000)
   const clock = $('#waitTime')
   if (clock && sec > 0) clock.textContent = sec + ' с'
-  if (driverBusy) $('#status').innerHTML = `<span class="point"></span> Загрузка · ${sec} с`
+  const modelStatus = $('#status .statusLabel')
+  if (driverBusy && modelStatus) modelStatus.textContent = `Загрузка · ${sec} с`
 }, 1000)
 function isSteerDraft(run, { text, version }) {
   return chat?.id === run.chat && chat.turns.at(-1)?.turn_id === run.turn.turn_id &&
@@ -2094,13 +2104,17 @@ async function act(el) {
         current,
       )
     }
-    case 'lab': {
+    case 'workspaceTools':
       if (remote) return
-      const id = v || ''
-      if (!id) idle()
-      const runScope = id && liveView?.background ? { run_chat: liveView.id, run_turn: liveView.turn } : {}
-      return openLab({ id, runScope, state, api, dialog, safe, saveSettings, modal })
-    }
+      return menu(
+        el,
+        item('lab', 'Лаборатория', 'FlaskConical', '', '⌘4', false, 'labButton') +
+          item('terminal', $('#terminal').hidden ? 'Терминал' : 'Скрыть терминал', 'SquareTerminal', '', '⌘J', false, 'termButton') +
+          '<hr>' + item('doctor', 'Диагностика', 'ListChecks'),
+        'workspaceTools',
+      )
+    case 'lab':
+      return showLab(v)
     case 'guide':
       if (!remote) guide({ dialog, state })
       return
@@ -2234,10 +2248,6 @@ async function act(el) {
           state.recent.map((p) => item('open', nameOf(p), 'Folder', p, p, p === state.root)).join(''),
         'project',
       )
-      if (!popup.hidden) {
-        el.setAttribute('aria-expanded', 'true')
-        popup.querySelector('button')?.focus()
-      }
       return
     case 'pick':
       return pick()
@@ -2534,15 +2544,23 @@ document.addEventListener('keydown', (e) => {
       : e.key.toLowerCase()
   if (!popup.hidden && key === 'escape') {
     e.preventDefault()
-    const fromProject = menuKind === 'project'
+    const trigger = headerMenu()
     closeMenu()
-    if (fromProject) $('#project').focus()
+    trigger?.focus()
     return
   }
   if (modal.open) return
+  if (!popup.hidden && headerMenu() && popup.contains(e.target) && ['arrowup', 'arrowdown', 'home', 'end'].includes(key)) {
+    const items = [...popup.querySelectorAll('button:not(:disabled)')]
+    const at = items.indexOf(document.activeElement)
+    if (!items.length) return
+    e.preventDefault()
+    items[key === 'home' ? 0 : key === 'end' ? items.length - 1 : (at + (key === 'arrowup' ? -1 : 1) + items.length) % items.length]?.focus()
+    return
+  }
   if (!remote && (e.metaKey || e.ctrlKey) && key === '4') {
     e.preventDefault()
-    $('#labButton').click()
+    safe(showLab)()
     return
   }
   if (!remote && (e.metaKey || e.ctrlKey) && ['1', '2', '3'].includes(key)) {
@@ -2870,7 +2888,7 @@ safe(async () => {
     document.addEventListener('visibilitychange', () => planInboxRefresh(0))
     planInboxRefresh()
   }
-  if (launchLab && !remote) $('#labButton').click()
+  if (launchLab && !remote) await showLab()
   else if (initial.welcome && !remote)
     introduction({
       state,
@@ -2881,7 +2899,7 @@ safe(async () => {
       settings,
       pick,
       lab: async () => {
-        await act($('#labButton'))
+        await showLab()
         const sample = $('#labSample')
         if (sample?.dataset.ready) sample.click()
         else toast('Лаборатория ещё не готова')

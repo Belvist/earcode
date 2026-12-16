@@ -689,5 +689,8 @@
   "Предложенное изменение": "Proposed change",
   "Начните с проекта": "Start with a project",
   "Откройте папку с кодом. Затем подключите модель и задайте вопрос в чате": "Open a folder with code. Then connect a model and ask a question in chat",
-  "Перейти в редактор": "Go to editor"
+  "Перейти в редактор": "Go to editor",
+  "Подключение модели": "Model connection",
+  "Инструменты": "Tools",
+  "Скрыть терминал": "Hide terminal"
 }

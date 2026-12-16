@@ -49,36 +49,22 @@
     </section>
     <div id="shell" hidden>
       <header>
-        <div class="brandline">
-          <div class="brand"><strong class="brandWord">EarCode</strong></div>
-          <button
-            id="expand"
-            title="Открыть проводник (⌘B)"
-            data-do="sidebar"
-            data-icon="PanelLeft"
-          ></button>
-          <button
-            id="collapse"
-            title="Скрыть проводник (⌘B)"
-            data-do="sidebar"
-            data-icon="PanelLeft"
-          ></button>
-        </div>
-        <button id="project" data-do="project" aria-controls="popup" aria-expanded="false">
-          <i data-icon="FolderClosed"></i><span class="projectVerb">Проект</span><span class="projectName"></span><i data-icon="ChevronDown"></i>
-        </button>
-        <div class="titleTools">
-          <button id="back" data-do="back" data-icon="ArrowLeft" title="Назад (⌥←)" disabled></button>
-          <button
-            id="forward"
-            data-do="forward"
-            data-icon="ArrowRight"
-            title="Вперёд (⌥→)"
-            disabled
-          ></button>
-          <button id="find" data-do="search" title="Поиск файлов и чатов (⌘K)" aria-label="Поиск файлов и чатов (⌘K)">
-            <i data-icon="Search"></i><span>Поиск в проекте</span><kbd>⌘ K</kbd>
+        <div class="headerIdentity">
+          <div class="brandline">
+            <div class="brand"><strong class="brandWord">EarCode</strong></div>
+            <button id="expand" title="Открыть проводник (⌘B)" data-do="sidebar" data-icon="PanelLeft"></button>
+            <button id="collapse" title="Скрыть проводник (⌘B)" data-do="sidebar" data-icon="PanelLeft"></button>
+          </div>
+          <button id="project" data-do="project" aria-controls="popup" aria-expanded="false">
+            <i data-icon="FolderClosed"></i><span class="projectVerb">Проект</span><span class="projectName"></span><i data-icon="ChevronDown"></i>
           </button>
+          <div class="titleTools">
+            <button id="back" data-do="back" data-icon="ArrowLeft" title="Назад (⌥←)" disabled></button>
+            <button id="forward" data-do="forward" data-icon="ArrowRight" title="Вперёд (⌥→)" disabled></button>
+            <button id="find" data-do="search" title="Поиск файлов и чатов (⌘K)" aria-label="Поиск файлов и чатов (⌘K)">
+              <i data-icon="Search"></i><span>Поиск</span><kbd>⌘ K</kbd>
+            </button>
+          </div>
         </div>
         <nav id="surfaceMode" aria-label="Рабочее пространство">
           <button data-surface="code" title="Код (⌘1)">
@@ -91,21 +77,19 @@
             <i data-icon="Globe"></i><span>Веб</span>
           </button>
         </nav>
-        <div class="spacer"></div>
-        <button id="labButton" class="ownerOnly" data-do="lab" title="Лаборатория (⌘4)"><i data-icon="FlaskConical"></i><span>Лаборатория</span></button>
-        <button id="updatePill" class="ownerOnly" data-do="installUpdate" hidden><i data-icon="RefreshCw"></i><span>Обновления</span></button>
-        <button id="status" data-do="status">Подключение…</button>
-        <span class="divide"></span>
-        <button
-          data-do="terminal"
-          id="termButton"
-          title="Терминал (⌘J)"
-          data-icon="SquareTerminal"
-        ></button>
-        <button data-do="changes" id="changeButton" title="Изменения в чате">
-          <i data-icon="GitCompare"></i><span>Изменения</span><i class="reviewDot" hidden></i>
-        </button>
-        <button data-do="panel" id="panelButton" title="Чат (⌘I)" aria-controls="room"></button>
+        <div class="headerActions">
+          <button id="status" data-do="status">Подключение…</button>
+          <button id="workspaceTools" type="button" class="ownerOnly" data-do="workspaceTools" aria-label="Инструменты" title="Инструменты" aria-controls="popup" aria-expanded="false">
+            <i data-icon="Ellipsis"></i><span>Инструменты</span>
+          </button>
+          <button id="updatePill" class="ownerOnly" data-do="installUpdate" hidden><i data-icon="RefreshCw"></i><span>Обновления</span></button>
+          <div class="headerConversation">
+            <button data-do="changes" id="changeButton" title="Изменения в чате">
+              <i data-icon="GitCompare"></i><span>Изменения</span><i class="reviewDot" hidden></i>
+            </button>
+            <button data-do="panel" id="panelButton" title="Чат (⌘I)" aria-controls="room"></button>
+          </div>
+        </div>
       </header>
       <main>
         <aside id="side">

@@ -1230,14 +1230,12 @@ header #find {
 .paired-device .ownerOnly {
   display: none !important;
 }
-#labButton,
 #taskTools button {
   font-size: 12px;
   gap: 6px;
   white-space: nowrap;
   font-weight: 500;
 }
-#labButton svg,
 #taskTools svg {
   height: 15px;
   width: 15px;
@@ -1279,24 +1277,9 @@ header #find {
     display: none;
   }
 }
-@media (max-width: 1180px) {
-  #labButton span {
-    display: none;
-  }
-}
 @media (max-width: 960px) {
   #versionLink,
   .railFoot [data-do='settings'] span {
-    display: none;
-  }
-}
-@media (max-width: 740px) {
-  #labButton {
-    display: inline-flex;
-    min-width: 27px;
-    padding: 4px;
-  }
-  #shell header #termButton {
     display: none;
   }
 }
@@ -1884,39 +1867,8 @@ header #find {
   background: var(--hover);
 }
 
-/* Subtle pulsing dot field behind the whole top bar (decorative). */
-#shell > header::before,
-#shell > header::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background-image: radial-gradient(circle, var(--muted) 1px, transparent 1.3px);
-  background-size: 22px 22px;
-  z-index: -1;
-}
-#shell > header::before {
-  opacity: 0.08;
-  background-position: 11px 11px;
-}
-#shell > header::after {
-  opacity: 0.1;
-  background-position: 0 0;
-  animation: earai-dot-pulse 4.5s ease-in-out infinite alternate;
-}
-@keyframes earai-dot-pulse {
-  from {
-    opacity: 0.02;
-  }
-  to {
-    opacity: 0.1;
-  }
-}
 @media (prefers-reduced-motion: reduce) {
-  #shell > header::after,
-  #updatePill {
-    animation: none;
-  }
+  #updatePill { animation: none; }
 }
 #updatePill {
   position: relative;
@@ -2196,7 +2148,154 @@ header #find {
 }
 @media (max-width: 370px) {
   #shell > header .brandWord { font-size: 14px; }
-  #shell > header #labButton { display: none; }
-  #shell > header :is(#labButton, #status) { padding-inline: 4px; }
+  #shell > header #status { padding-inline: 4px; }
   #shell > header #project { margin: 0; padding-inline: 4px; }
+}
+
+/* Title bar: workspace context, view switcher, then actions. Grid fixes the
+   visual centre without placing interactive controls on top of each other. */
+#shell > header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-areas: "identity views actions";
+  gap: 8px;
+  padding-right: 12px;
+}
+.headerIdentity, .headerActions, .headerConversation {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 4px;
+}
+.headerIdentity { grid-area: identity; }
+.headerActions { grid-area: actions; justify-content: flex-end; }
+.headerConversation {
+  flex: none;
+  gap: 3px;
+  padding-left: 7px;
+  margin-left: 3px;
+  border-left: 1px solid var(--line);
+}
+#shell > header .brandline { flex: none; margin: 0; gap: 7px; padding-right: 3px; }
+#shell > header #project { margin: 0; flex-shrink: 1; min-height: 29px; }
+#shell > header #project .projectVerb { flex: none; }
+#shell > header #project .projectName { max-width: 17ch; }
+#shell > header .titleTools { margin: 0; flex: none; }
+#shell > header #find {
+  height: 29px;
+  flex: none;
+  margin-left: 2px;
+  gap: 6px;
+  border-radius: 7px;
+}
+#shell > header #find kbd { display: inline; font-size: 10px; }
+#shell > header #surfaceMode {
+  grid-area: views;
+  justify-self: center;
+  position: static;
+  transform: none;
+  margin: 0;
+  background: var(--side);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 2px;
+}
+#shell > header #surfaceMode button { height: 26px; border-radius: 5px; }
+#shell > header #surfaceMode button[aria-pressed='true'] { font-weight: 620; }
+#shell > header #status { flex: 0 1 auto; min-width: 20px; padding: 3px 5px; }
+#status .statusLabel { overflow: hidden; text-overflow: ellipsis; }
+#shell > header #workspaceTools {
+  flex: none;
+  padding: 3px 6px;
+  gap: 4px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+#shell > header :is(#status, #workspaceTools, #changeButton, #panelButton) { min-height: 29px; }
+#shell > header #panelButton[aria-expanded='true'] {
+  color: var(--onDark);
+  background: var(--dark);
+  border-color: var(--dark);
+}
+#shell > header #changeButton:has(.reviewDot:not([hidden])) {
+  color: var(--text);
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1px var(--edge);
+}
+#shell > header :is(button, summary):focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+@media (min-width: 1131px) and (max-width: 1500px) {
+  .native #shell > header #project .projectVerb { display: none; }
+  .native #shell > header #find kbd { display: none; }
+}
+@media (max-width: 1200px) {
+  #shell > header #project .projectVerb { display: none; }
+  #shell > header #find kbd { display: none; }
+}
+@media (max-width: 1050px) {
+  #shell > header #workspaceTools span,
+  #shell > header #status .statusLabel { display: none; }
+}
+@media (max-width: 1130px) {
+  #shell > header #find { gap: 0; }
+}
+@media (max-width: 950px) {
+  #shell > header #updatePill { font-size: 0; gap: 0; padding-inline: 5px; }
+  #shell > header #updatePill span { display: none; }
+}
+@media (max-width: 810px) {
+  #shell > header #changeButton span { display: none; }
+}
+@media (max-width: 740px) {
+  #shell { --navbar: 80px; }
+  #shell > header {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: 38px 40px;
+    grid-template-areas: "identity identity" "views actions";
+    column-gap: 7px;
+    row-gap: 1px;
+    padding: 0 8px 0 9px;
+  }
+  #shell > header .headerIdentity {
+    height: 100%;
+    border-bottom: 1px solid var(--line);
+    gap: 8px;
+  }
+  body:not(.native) #shell > header .brandline { padding-left: 0; }
+  #shell > header #project { flex: 1 1 auto; min-width: 0; justify-content: flex-start; }
+  #shell > header #project .projectName { display: inline; max-width: none; }
+  #shell > header #project svg:first-child { display: block; }
+  #shell > header #project .projectVerb { display: none; }
+  .paired-device #shell > header #project { display: flex; }
+  .paired-device #shell > header #project svg:last-child { display: none; }
+  #shell > header #find { width: 34px; height: 30px; margin: 0; }
+  #shell > header #surfaceMode { justify-self: start; }
+  #shell > header #surfaceMode button[data-surface='code'],
+  #shell[data-surface='web'] > header #surfaceMode button[data-surface='web'] { display: flex; }
+  #shell > header #surfaceMode button { min-height: 29px; width: auto; padding: 4px 8px; gap: 0; }
+  #shell > header #surfaceMode button span { display: inline; }
+  #shell > header #surfaceMode button svg { display: none; }
+  #shell:not(.mobile-code) > header #surfaceMode button[aria-pressed='true'] {
+    background: transparent;
+    box-shadow: none;
+    color: var(--muted);
+  }
+  #shell.mobile-code > header #surfaceMode button[aria-pressed='true'] {
+    background: var(--dark);
+    color: var(--onDark);
+  }
+  #shell > header .headerActions { min-width: 0; flex-wrap: nowrap; }
+  #shell > header .headerConversation { margin: 0; padding-left: 4px; }
+  #shell > header #panelButton { min-width: 39px; font-size: 12px; }
+  #shell > header #workspaceTools, #shell > header #status { padding-inline: 4px; }
+}
+@media (min-width: 480px) and (max-width: 740px) {
+  #shell > header #workspaceTools span,
+  #shell > header #changeButton span { display: inline; }
+  #shell > header #find { width: auto; padding: 0 8px; gap: 6px; }
+  #shell > header #find span { display: inline; }
+}
+@media (max-width: 340px) {
+  #shell > header { column-gap: 4px; padding-inline: 6px; }
+  #shell > header .headerActions { gap: 2px; }
+  #shell > header #surfaceMode button { padding-inline: 6px; }
 }

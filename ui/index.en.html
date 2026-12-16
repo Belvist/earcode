@@ -49,36 +49,22 @@
     </section>
     <div id="shell" hidden>
       <header>
-        <div class="brandline">
-          <div class="brand"><strong class="brandWord">EarCode</strong></div>
-          <button
-            id="expand"
-            title="Show explorer (⌘B)"
-            data-do="sidebar"
-            data-icon="PanelLeft"
-          ></button>
-          <button
-            id="collapse"
-            title="Hide explorer (⌘B)"
-            data-do="sidebar"
-            data-icon="PanelLeft"
-          ></button>
-        </div>
-        <button id="project" data-do="project" aria-controls="popup" aria-expanded="false">
-          <i data-icon="FolderClosed"></i><span class="projectVerb">Project</span><span class="projectName"></span><i data-icon="ChevronDown"></i>
-        </button>
-        <div class="titleTools">
-          <button id="back" data-do="back" data-icon="ArrowLeft" title="Back (⌥←)" disabled></button>
-          <button
-            id="forward"
-            data-do="forward"
-            data-icon="ArrowRight"
-            title="Forward (⌥→)"
-            disabled
-          ></button>
-          <button id="find" data-do="search" title="Search files and chats (⌘K)" aria-label="Search files and chats (⌘K)">
-            <i data-icon="Search"></i><span>Search project</span><kbd>⌘ K</kbd>
+        <div class="headerIdentity">
+          <div class="brandline">
+            <div class="brand"><strong class="brandWord">EarCode</strong></div>
+            <button id="expand" title="Show explorer (⌘B)" data-do="sidebar" data-icon="PanelLeft"></button>
+            <button id="collapse" title="Hide explorer (⌘B)" data-do="sidebar" data-icon="PanelLeft"></button>
+          </div>
+          <button id="project" data-do="project" aria-controls="popup" aria-expanded="false">
+            <i data-icon="FolderClosed"></i><span class="projectVerb">Project</span><span class="projectName"></span><i data-icon="ChevronDown"></i>
           </button>
+          <div class="titleTools">
+            <button id="back" data-do="back" data-icon="ArrowLeft" title="Back (⌥←)" disabled></button>
+            <button id="forward" data-do="forward" data-icon="ArrowRight" title="Forward (⌥→)" disabled></button>
+            <button id="find" data-do="search" title="Search files and chats (⌘K)" aria-label="Search files and chats (⌘K)">
+              <i data-icon="Search"></i><span>Search</span><kbd>⌘ K</kbd>
+            </button>
+          </div>
         </div>
         <nav id="surfaceMode" aria-label="Workspace">
           <button data-surface="code" title="Code (⌘1)">
@@ -91,21 +77,19 @@
             <i data-icon="Globe"></i><span>Web</span>
           </button>
         </nav>
-        <div class="spacer"></div>
-        <button id="labButton" class="ownerOnly" data-do="lab" title="Lab (⌘4)"><i data-icon="FlaskConical"></i><span>Lab</span></button>
-        <button id="updatePill" class="ownerOnly" data-do="installUpdate" hidden><i data-icon="RefreshCw"></i><span>Updates</span></button>
-        <button id="status" data-do="status">Connect…</button>
-        <span class="divide"></span>
-        <button
-          data-do="terminal"
-          id="termButton"
-          title="Terminal (⌘J)"
-          data-icon="SquareTerminal"
-        ></button>
-        <button data-do="changes" id="changeButton" title="Chat changes">
-          <i data-icon="GitCompare"></i><span>Changes</span><i class="reviewDot" hidden></i>
-        </button>
-        <button data-do="panel" id="panelButton" title="Chat (⌘I)" aria-controls="room"></button>
+        <div class="headerActions">
+          <button id="status" data-do="status">Connect…</button>
+          <button id="workspaceTools" type="button" class="ownerOnly" data-do="workspaceTools" aria-label="Tools" title="Tools" aria-controls="popup" aria-expanded="false">
+            <i data-icon="Ellipsis"></i><span>Tools</span>
+          </button>
+          <button id="updatePill" class="ownerOnly" data-do="installUpdate" hidden><i data-icon="RefreshCw"></i><span>Updates</span></button>
+          <div class="headerConversation">
+            <button data-do="changes" id="changeButton" title="Chat changes">
+              <i data-icon="GitCompare"></i><span>Changes</span><i class="reviewDot" hidden></i>
+            </button>
+            <button data-do="panel" id="panelButton" title="Chat (⌘I)" aria-controls="room"></button>
+          </div>
+        </div>
       </header>
       <main>
         <aside id="side">
