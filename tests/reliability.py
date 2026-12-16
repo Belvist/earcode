@@ -192,7 +192,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             page.wait_for_selector("#unlockProvider:visible")
             assert not api("init")["has_key"]
             page.click("#unlockProvider")
-            page.wait_for_selector("#lockedKey", state="hidden")
+            page.wait_for_selector("#unlockProvider", state="hidden")
             assert api("init")["has_key"] and page.input_value("#keyField") == ""
             assert "FIXTURE_CACHED" not in page.content()
             browser.close()
@@ -215,6 +215,16 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             page.set_default_timeout(8000)
             page.goto(url)
             page.locator("[data-do=settings]").first.evaluate("(b) => b.click()")
+            # Restore the last persisted version before testing drafts.
+            # Wait for the actual request, not an element on the previous page.
+            page.click("[data-section='6']")
+            with page.expect_response("**/api/init") as reloaded, page.expect_response("**/api/restore_settings") as restored:
+                page.click("#restoreSettings")
+            assert restored.value.ok and reloaded.value.ok
+            page.wait_for_selector("#model span")
+            page.wait_for_selector("#restoreSettings", state="detached")
+            assert api("init")["settings"]["model"] == "A"
+            page.locator("[data-do=settings]").first.evaluate("(b) => b.click()")
             page.fill("#address", "https://192.168.1.10:8000/v1")
             assert page.is_enabled("#teamSize") and "LAN" in page.inner_text("#endpointKind")
             page.click("[data-provider='3']")
@@ -222,9 +232,6 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             for index in range(7):
                 page.click(f"[data-section='{index}']")
                 assert page.locator(".prefPages").evaluate("e=>e.scrollWidth<=e.clientWidth+1"), index
-            page.click("#restoreSettings")
-            page.wait_for_selector("[data-do=settings]", state="attached")
-            assert api("init")["settings"]["model"] == "A"
             browser.close()
         damaged = next((home / "chats").glob("*/")) / "txn-damaged-0.json"
         damaged.write_text("{")

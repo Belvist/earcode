@@ -31,7 +31,39 @@ std::thread_local! {
     static FAIL_MARKER_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn write_atomic_json(path: &Path, value: &Value) -> Result<()> {
+/// The new complete value is visible at its destination, but a power
+/// failure could still undo the rename. Callers must not treat it as absent.
+#[derive(Debug)]
+pub(crate) struct JournalSyncUncertain(anyhow::Error);
+
+impl std::fmt::Display for JournalSyncUncertain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl std::error::Error for JournalSyncUncertain {}
+
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static FAIL_PUBLISHED_JOURNAL_SYNC: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn sync_journal_parent(path: &Path) -> Result<()> {
+    #[cfg(test)]
+    if FAIL_PUBLISHED_JOURNAL_SYNC.with(|flag| flag.replace(false)) {
+        anyhow::bail!("simulated post-rename directory sync error");
+    }
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        let d = fs::File::open(parent).context("Не удалось синхронизировать журнал транзакции")?;
+        d.sync_all()
+            .context("Не удалось синхронизировать журнал транзакции")?;
+    }
+    Ok(())
+}
+
+pub(crate) fn write_atomic_json(path: &Path, value: &Value) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).context("Не удалось записать журнал транзакции")?;
     }
@@ -39,7 +71,16 @@ fn write_atomic_json(path: &Path, value: &Value) -> Result<()> {
     // previous good journal.
     let tmp = path.with_extension("json.tmp");
     {
-        let mut f = fs::File::create(&tmp).context("Не удалось записать журнал транзакции")?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut f = options
+            .open(&tmp)
+            .context("Не удалось записать журнал транзакции")?;
         use std::io::Write as _;
         f.write_all(value.to_string().as_bytes())
             .context("Не удалось записать журнал транзакции")?;
@@ -51,13 +92,7 @@ fn write_atomic_json(path: &Path, value: &Value) -> Result<()> {
     if value["committed"] == true && FAIL_MARKER_SYNC.with(|flag| flag.replace(false)) {
         anyhow::bail!("simulated post-rename directory sync error");
     }
-    #[cfg(unix)]
-    if let Some(parent) = path.parent() {
-        let d = fs::File::open(parent).context("Не удалось синхронизировать журнал транзакции")?;
-        d.sync_all()
-            .context("Не удалось синхронизировать журнал транзакции")?;
-    }
-    Ok(())
+    sync_journal_parent(path).map_err(|error| JournalSyncUncertain(error).into())
 }
 
 /// Canonical changeset identity: sha256 over lines sorted by path,
@@ -157,23 +192,7 @@ pub(crate) fn faultpoint(name: &str) {
     }
 }
 
-/// Copy the project index into an isolated shadow tree for an
-/// autonomous turn. Original files are never touched while the
-/// agent works; the changeset is applied only on Completed.
-pub(crate) async fn create_shadow(
-    project: &Project,
-    chat_id: &str,
-    turn_idx: usize,
-) -> Result<(PathBuf, PathBuf)> {
-    let base = project
-        .data
-        .join("worktrees")
-        .join(format!("{chat_id}-{turn_idx}"));
-    let orig_base = project
-        .data
-        .join("worktrees")
-        .join(format!("{chat_id}-{turn_idx}-base"));
-    let files = workspace::index(&project.root).await?;
+fn shadow_files(files: Vec<String>) -> Vec<String> {
     // Generated/vendor trees are never copied into the shadow even
     // when the project has no .gitignore for them: they are rebuildable
     // artifacts, not source the agent should edit.
@@ -194,7 +213,7 @@ pub(crate) async fn create_shadow(
         ".venv",
         "venv",
     ];
-    let files: Vec<String> = files
+    files
         .into_iter()
         .filter(|f| {
             let mut parts = f.split('/');
@@ -205,7 +224,26 @@ pub(crate) async fn create_shadow(
             !f.split('/')
                 .any(|c| SHADOW_SKIP.contains(&c.to_ascii_lowercase().as_str()))
         })
-        .collect();
+        .collect()
+}
+/// Copy the project index into an isolated shadow tree for an
+/// autonomous turn. Original files are never touched while the
+/// agent works; the changeset is applied only on Completed.
+pub(crate) async fn create_shadow(
+    project: &Project,
+    chat_id: &str,
+    turn_idx: usize,
+) -> Result<(PathBuf, PathBuf)> {
+    let base = project
+        .data
+        .join("worktrees")
+        .join(format!("{chat_id}-{turn_idx}"));
+    let orig_base = project
+        .data
+        .join("worktrees")
+        .join(format!("{chat_id}-{turn_idx}-base"));
+    let files = workspace::index(&project.root).await?;
+    let files = shadow_files(files);
     ensure!(
         files.len() <= 50_000,
         "Проект слишком большой для изолированной копии: {} файлов (лимит 50000). Добавьте исключения в .gitignore (Library/, Temp/, node_modules/) или откройте подпроект поменьше.",
@@ -397,7 +435,7 @@ pub(crate) async fn apply_changeset(
     }
     faultpoint("before-apply");
     if strict && !entries.is_empty() {
-        let files = workspace::index(&project.root).await?;
+        let files = shadow_files(workspace::index(&project.root).await?);
         if files != workspace::index(base).await? {
             return Err(ApplyError::Conflict(
                 "Project file list changed during Lab verification".into(),
@@ -611,11 +649,16 @@ fn pending_metadata(chat: &str, turn: usize) -> Value {
 }
 
 // No access to project.root or file operations in this phase.
-fn finish_recovery(project: &Project, id: &str, idx: usize, discard_writes: bool) -> bool {
+fn finish_recovery(
+    project: &Project,
+    id: &str,
+    idx: usize,
+    discard_writes: bool,
+    bound_turn_id: Option<&str>,
+) -> bool {
+    let chat_path = project.data.join(format!("{id}.json"));
     let Ok(mut chat) = project.get(id) else {
-        return project
-            .data
-            .join(format!("{id}.json"))
+        return chat_path
             .symlink_metadata()
             .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
     };
@@ -628,7 +671,12 @@ fn finish_recovery(project: &Project, id: &str, idx: usize, discard_writes: bool
         turn.outcome.as_deref(),
         None | Some("partial" | "recovery_required")
     ) {
-        return true;
+        // A previous save may have renamed the chat but failed its directory
+        // sync. Retain the recovery journal until eligibility is durable.
+        return !turn.recovered_for_resume || sync_journal_parent(&chat_path).is_ok();
+    }
+    if project.private.is_none() {
+        turn.mark_recovered_for_resume(bound_turn_id);
     }
     if discard_writes {
         for step in &mut turn.steps {
@@ -641,7 +689,8 @@ fn finish_recovery(project: &Project, id: &str, idx: usize, discard_writes: bool
         }
     }
     turn.outcome = Some("rolled_back".into());
-    project.save(&chat).is_ok()
+    let requires_sync = turn.recovered_for_resume;
+    project.save(&chat).is_ok() && (!requires_sync || sync_journal_parent(&chat_path).is_ok())
 }
 
 /// Retry pending metadata without replaying a write. Uncommitted filesystem
@@ -748,7 +797,13 @@ pub(crate) fn recover_transactions(project: &Project) -> usize {
                             && project
                                 .get(&chat_id)
                                 .is_ok_and(|c| c.turns.len() == turn_idx))
-                            || finish_recovery(project, &chat_id, turn_idx, true))
+                            || finish_recovery(
+                                project,
+                                &chat_id,
+                                turn_idx,
+                                true,
+                                journal["turn_id"].as_str(),
+                            ))
                     {
                         let _ = fs::remove_file(&path);
                     }
@@ -956,7 +1011,13 @@ pub(crate) fn recover_transactions(project: &Project) -> usize {
         }
         if clean {
             faultpoint("recovery-metadata");
-            if finish_recovery(project, &chat_id, turn_idx, is_commit) {
+            if finish_recovery(
+                project,
+                &chat_id,
+                turn_idx,
+                is_commit,
+                journal["turn_id"].as_str(),
+            ) {
                 let _ = fs::remove_file(&path);
             }
         }

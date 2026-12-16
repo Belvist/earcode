@@ -765,7 +765,7 @@ dialog .bottom {
 .paired-device #model:disabled {
   opacity: 1;
 }
-/* EARAI uses colour only for code, status and resource indicators. */
+/* EarCode uses colour only for code, status and resource indicators. */
 :root {
   --green: #1b835c;
   --red: #b93541;
@@ -782,13 +782,27 @@ dialog .bottom {
   --blue: #8bbcfb;
   --literal: #f6b281;
 }
-.brand img {
-  display: block;
-  filter: invert(1);
-  object-fit: contain;
+.brandWord {
+  display: inline-block;
+  font-size: 21px;
+  font-weight: 750;
+  letter-spacing: -.055em;
+  line-height: 1;
+  white-space: nowrap;
 }
-.dark .brand img {
-  filter: none;
+.brandWordLarge { font-size: 28px; }
+.brandWordHero { font-size: 42px; }
+#welcome aside .brandWord {
+  position: absolute;
+  z-index: 1;
+  top: 31px;
+  left: 28px;
+}
+@media (max-width: 680px) {
+  #welcome aside .brandWord {
+    top: 29px;
+    left: 23px;
+  }
 }
 .mark {
   background: var(--text);

@@ -73,9 +73,15 @@ with tempfile.TemporaryDirectory() as d,ThreadingHTTPServer(('127.0.0.1',0),Test
                 p.press('#launchUrl','Enter')
                 p.wait_for_selector('#screen img#livePage[src]')
                 p.wait_for_timeout(800)
+            # Direct controls must target the same chat as the browser pane.
+            scope={}
+            def observe_scope(req):
+                if req.url.endswith("/api/browser") and req.method == "POST":
+                    scope["browser_chat"]=req.post_data_json["browser_chat"]
+            p.on("request", observe_scope)
             def owner(action):
                 endpoint,token=url.split('#')
-                return p.request.post(endpoint+'api/browser',headers={'X-EARAI':token},data=action)
+                return p.request.post(endpoint+'api/browser',headers={'X-EARAI':token},data={**scope, **action})
             try:
                 p.goto(url)
                 p.wait_for_selector('.cm-lineNumbers')

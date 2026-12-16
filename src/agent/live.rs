@@ -2,23 +2,44 @@
 //! request, changes the provider or grants extra permissions.
 use super::*;
 
+const UNCERTAIN_ACK: &str = "Follow-up may already apply; its save could not be confirmed. Retry to confirm without sending twice.";
+
 pub(crate) struct Inbox {
     chat: String,
     turn: String,
     remaining: usize,
     pending: Vec<Value>,
-    seen: std::collections::BTreeSet<String>,
+    accepted: Vec<Value>,
+    journal: Option<std::path::PathBuf>,
+    sync_uncertain: bool,
 }
 
 impl Inbox {
-    pub(super) fn new(chat: &Chat, remaining: usize) -> Self {
-        Self {
+    pub(super) fn new(project: &Project, chat: &Chat, remaining: usize) -> Result<Self> {
+        let turn = chat.turns.last().unwrap();
+        let journal = journal_path(project, &chat.id, turn.steer_lineage.as_deref())?;
+        let accepted: Vec<Value> = if let Some(path) = &journal {
+            match std::fs::read(path) {
+                Ok(data) => serde_json::from_slice(&data)?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => vec![],
+                Err(error) => return Err(error.into()),
+            }
+        } else {
+            vec![]
+        };
+        let used = accepted
+            .iter()
+            .map(|step| step["result"].as_str().map_or(0, |text| text.len() + 80))
+            .sum();
+        Ok(Self {
             chat: chat.id.clone(),
-            turn: chat.turns.last().unwrap().turn_id.clone(),
-            remaining: remaining.min(16_000),
-            pending: vec![],
-            seen: Default::default(),
-        }
+            turn: turn.turn_id.clone(),
+            remaining: remaining.min(16_000).saturating_sub(used),
+            pending: accepted.clone(),
+            accepted,
+            journal,
+            sync_uncertain: false,
+        })
     }
 
     pub(crate) fn pending(&self) -> bool {
@@ -33,24 +54,106 @@ impl Inbox {
         let id = request["message_id"]
             .as_str()
             .context("Missing message ID")?;
-        Uuid::parse_str(id)?;
-        if self.seen.contains(id) {
-            return Ok(json!({"accepted":true}));
-        }
+        ensure!(Uuid::parse_str(id)?.to_string() == id, "Invalid message ID");
         let text = request["text"].as_str().unwrap_or("").trim();
         ensure!(
             !text.is_empty() && text.len() <= 6000,
             "Use a shorter follow-up (up to 6000 bytes)"
         );
+        if self.sync_uncertain {
+            // Never acknowledge or overwrite a visible record until its
+            // previous publication has been durably confirmed.
+            crate::transaction::sync_journal_parent(self.journal.as_ref().unwrap())
+                .context(UNCERTAIN_ACK)?;
+            self.sync_uncertain = false;
+        }
+        if let Some(prior) = self.accepted.iter().find(|step| step["message_id"] == id) {
+            ensure!(
+                prior["result"] == text,
+                "Message ID already used for different text"
+            );
+            return Ok(json!({"accepted":true}));
+        }
         let cost = text.len() + 80;
         ensure!(
-            self.seen.len() < 32 && cost <= self.remaining,
+            self.accepted.len() < 32 && cost <= self.remaining,
             "Not enough context for this follow-up. Shorten it or send it after the task."
         );
+        let step = json!({"kind":"instruction","message_id":id,"id":Uuid::new_v4().to_string(),"result":text,"state":"ok","title":""});
+        if let Some(path) = &self.journal {
+            let mut durable = self.accepted.clone();
+            durable.push(step.clone());
+            if let Err(error) = crate::transaction::write_atomic_json(path, &json!(durable)) {
+                if !error.is::<crate::transaction::JournalSyncUncertain>() {
+                    return Err(error.context("Could not save follow-up"));
+                }
+                // The complete record is already visible. Keep it as one
+                // logical instruction; a retry must not enqueue it again.
+                self.sync_uncertain = true;
+            }
+        }
         self.remaining -= cost;
-        self.seen.insert(id.to_owned());
-        self.pending.push(json!({"kind":"instruction","message_id":id,"id":Uuid::new_v4().to_string(),"result":text,"state":"ok","title":""}));
+        self.accepted.push(step.clone());
+        self.pending.push(step);
+        ensure!(!self.sync_uncertain, UNCERTAIN_ACK);
         Ok(json!({"accepted":true}))
+    }
+}
+
+fn journal_path(
+    project: &Project,
+    chat: &str,
+    lineage: Option<&str>,
+) -> Result<Option<std::path::PathBuf>> {
+    let Some(lineage) = lineage.filter(|_| project.private.is_none()) else {
+        return Ok(None);
+    };
+    Ok(Some(project.data.join(format!(
+        "steer-{}-{}.json",
+        Uuid::parse_str(chat)?,
+        Uuid::parse_str(lineage)?
+    ))))
+}
+
+fn remove_lineage(project: &Project, chat: &str, lineage: &str) {
+    if let Ok(Some(path)) = journal_path(project, chat, Some(lineage)) {
+        if !path.exists() && !path.with_extension("json.tmp").exists() {
+            return;
+        }
+        // Do not unlink the accepted brief until the terminal chat save
+        // (or requested deletion) has reached the directory.
+        if let Err(error) = crate::transaction::sync_journal_parent(&path) {
+            eprintln!("Could not confirm follow-up journal cleanup: {error}");
+            return;
+        }
+        for file in [path.with_extension("json.tmp"), path] {
+            if let Err(error) = std::fs::remove_file(file)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                eprintln!("Could not remove follow-up journal: {error}");
+            }
+        }
+    }
+}
+
+pub(super) fn remove_journal(project: &Project, chat: &Chat) {
+    if let Some(lineage) = chat
+        .turns
+        .last()
+        .and_then(|turn| turn.steer_lineage.as_deref())
+    {
+        remove_lineage(project, &chat.id, lineage);
+    }
+}
+
+pub(super) fn remove_chat_journals(project: &Project, chat: &Chat) {
+    let lineages: std::collections::BTreeSet<_> = chat
+        .turns
+        .iter()
+        .filter_map(|turn| turn.steer_lineage.as_deref())
+        .collect();
+    for lineage in lineages {
+        remove_lineage(project, &chat.id, lineage);
     }
 }
 
@@ -101,4 +204,50 @@ pub(super) fn waiting(app: &App) -> bool {
         .unwrap()
         .as_ref()
         .is_some_and(Inbox::pending)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn published_followup_is_retained_without_duplicate_on_sync_retry() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let project = Project::new(dir.path().into(), dir.path().into());
+        let chat_id = Uuid::new_v4().to_string();
+        let turn_id = Uuid::new_v4().to_string();
+        let chat = Chat {
+            id: chat_id.clone(),
+            turns: vec![Turn {
+                turn_id: turn_id.clone(),
+                steer_lineage: Some(turn_id.clone()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let request = |id: Uuid, text: &str| {
+            json!({
+                "id":chat_id,"turn_id":turn_id,"message_id":id.to_string(),"text":text
+            })
+        };
+        let mut inbox = Inbox::new(&project, &chat, 4096)?;
+        let first = request(Uuid::new_v4(), "One");
+        crate::transaction::FAIL_PUBLISHED_JOURNAL_SYNC.with(|flag| flag.set(true));
+        assert_eq!(inbox.push(&first).unwrap_err().to_string(), UNCERTAIN_ACK);
+        assert_eq!(inbox.pending.len(), 1);
+        let recovering = Inbox::new(&project, &chat, 4096)?;
+        assert_eq!(recovering.pending, inbox.pending);
+
+        let second = request(Uuid::new_v4(), "Two");
+        crate::transaction::FAIL_PUBLISHED_JOURNAL_SYNC.with(|flag| flag.set(true));
+        assert_eq!(inbox.push(&second).unwrap_err().to_string(), UNCERTAIN_ACK);
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(inbox.push(&first)?, json!({"accepted":true}));
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(inbox.push(&second)?, json!({"accepted":true}));
+        let recovering = Inbox::new(&project, &chat, 4096)?;
+        assert_eq!(recovering.pending, inbox.pending);
+        assert_eq!(recovering.pending.len(), 2);
+        Ok(())
+    }
 }

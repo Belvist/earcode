@@ -37,7 +37,7 @@ export async function devices({ api, dialog, state, safe }) {
     if (!url) {
       $('#connected').textContent = ''
       panel.innerHTML = `<div class="networkIcon">${icon('MonitorSmartphone', 34)}</div>
-      <h3>Откройте EARAI на другом устройстве</h3>
+      <h3>Откройте EarCode на другом устройстве</h3>
       <p>Телефон, планшет или компьютер должен быть в той же сети. Модель продолжит работать здесь.</p>
       <div class="privacy">${icon('ShieldCheck', 21)}<span>Только проект <b>${name}</b> и его чаты. Каждое устройство требует подтверждения. Команды доступны только на этом компьютере.</span></div>
       ${ips.length ? `<label for="lanIP">Адрес в локальной сети</label><select id="lanIP">${ips.map((ip) => `<option>${esc(ip)}</option>`).join('')}</select><div class="line bottom"><button type="button" data-net="enable" class="solid">${icon('Wifi', 16)} Включить подключение</button></div>` : '<p>Нет локального IPv4-адреса. Подключитесь к Wi-Fi и повторите попытку.</p>'}`
@@ -118,7 +118,7 @@ function pairMessage(html) {
   const panel = overlay()
   $('#shell').hidden = true
   panel.hidden = false
-  panel.innerHTML = `<div class="pairbox"><div class="brand"><img src="/EARAI.png" alt="EARAI" width="116" height="33"></div>${html}</div>`
+  panel.innerHTML = `<div class="pairbox"><div class="brand"><strong class="brandWord brandWordLarge">EarCode</strong></div>${html}</div>`
 }
 export function locked() {
   document.dispatchEvent(new Event('earai:locked'))
@@ -178,7 +178,7 @@ export function watchAccess(api, session) {
   const shield = document.createElement('dialog')
   shield.id = 'sessionShield'
   shield.setAttribute('aria-labelledby', 'sessionHeading')
-  shield.innerHTML = `<img src="/EARAI.png" width="98" alt="EARAI">
+  shield.innerHTML = `<strong class="brandWord brandWordLarge">EarCode</strong>
     <h2 id="sessionHeading">Проверяем доступ</h2>
     <p role="status"></p>
     <button type="button" class="solid">Повторить</button>`

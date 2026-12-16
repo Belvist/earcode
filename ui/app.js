@@ -3,6 +3,7 @@ import { doctor, introduction } from './start.js'
 import { openLab, guide } from './lab.js'
 import { preferences, cloud, provider, applyFont, supportsEffort } from './settings.js'
 let autonomous = false
+let browserDraft = "draft:" + crypto.randomUUID()
 let updateProbedAt = 0
 let updateTag = ''
 let updateProbing = false
@@ -80,7 +81,7 @@ const safe =
       .then(() => fn(...args))
       .catch((e) => error(e.message))
 async function api(op, args = {}, stream = false, signal) {
-  const target = liveView?.background && ['review','stop','steer','lab_run','lab_stop'].includes(op) ? liveView : null
+  const target = liveView?.background && ['review','stop','steer'].includes(op) ? liveView : null
   // Never send an unscoped Stop while another chat is starting.
   if (op === 'stop' && target && !target.turn) {
     target.stopRequested = true
@@ -96,6 +97,7 @@ async function api(op, args = {}, stream = false, signal) {
     body: JSON.stringify({
       run_turn: target?.turn,
       run_chat: target?.id,
+      browser_chat: !remote && ['browser','frames','send'].includes(op) ? (chat?.id || browserDraft) : undefined,
       root: state.root || undefined,
       private: state.private === true,
       session: remote ? state.session : undefined,
@@ -111,7 +113,7 @@ async function api(op, args = {}, stream = false, signal) {
     } catch {}
     throw Error(
       message(parsed?.error) ||
-        (res.status === 403 ? 'Ссылка устарела. Откройте EARAI заново.' : msg || 'Ошибка соединения'),
+        (res.status === 403 ? 'Ссылка устарела. Откройте EarCode заново.' : msg || 'Ошибка соединения'),
     )
   }
   if (stream) return res
@@ -198,7 +200,8 @@ async function saveSettings(change, credentials = {}) {
     updateProbedAt = 0
   }
   state.settings = settings
-  Object.assign(state, profile)
+  const { vault_warning: vaultWarning, ...profileState } = profile ?? {}
+  Object.assign(state, profileState)
   if (old !== state.settings.endpoint || oldModel !== state.settings.model || state.settings.mode !== 'agent')
     autonomous = false
   if (old !== state.settings.endpoint || credentials.api_key || credentials.forget_key)
@@ -206,6 +209,7 @@ async function saveSettings(change, credentials = {}) {
 
   applyTheme()
   renderControls()
+  return { vaultWarning: Boolean(vaultWarning) }
 }
 function usageInfo() {
   const cfg = state.settings,
@@ -252,6 +256,8 @@ function usageDetails() {
 }
 function renderControls() {
   const automation = $('#autonomy')
+  $('#waiver').hidden = busy || !autonomous || remote || state.settings.mode !== 'agent' || !!state.private
+  if (!autonomous) $('#withoutTests').checked = false
   automation.hidden = remote || state.settings.mode !== 'agent'
   automation.setAttribute('aria-pressed', String(autonomous))
   automation.title = autonomous ? 'Остановить автономный режим' : 'Автономный режим'
@@ -262,7 +268,7 @@ function renderControls() {
   $('#privateNote').hidden = !state.private
   $('#taskTools [data-do=recall]').disabled = !!state.private
   $('#teamCount').textContent = String(team + 1)
-  $('#versionLink').textContent = 'EARAI ' + state.version
+  $('#versionLink').textContent = 'EarCode ' + state.version
   meter()
   const { mode, model } = state.settings,
     [ic, text] = modes[mode]
@@ -403,6 +409,10 @@ function settings(initial = 0) {
     },
     initial: typeof initial === 'number' ? initial : 0,
     canReload,
+    onDraft: (dirty) => {
+      settingsDraft = dirty
+      reportNativeDrafts()
+    },
   })
 }
 function renderChats() {
@@ -411,11 +421,16 @@ function renderChats() {
   $('#find span').textContent = nameOf(state.root) || 'Поиск в проекте'
   $('#crumb').textContent = chat?.title || 'Новый чат'
   $('#crumb').title = chat && !remote ? 'Действия с чатом' : 'История чатов'
+  const order = $('#startAfter'), selected = order.value
+  const options = activeJobs.filter(j => j.id !== chat?.id && j.turn_id)
+  order.hidden = busy || remote || !!state.private || state.settings?.mode !== 'agent' || !options.length
+  order.replaceChildren(new Option('Запустить сразу', ''), ...options.map(j => new Option('После задачи · ' + j.title, j.turn_id)))
+  if (options.some(j => j.turn_id === selected)) order.value = selected
   const tabs = $('#runTabs')
   tabs.hidden = !activeJobs.some(r => r.id !== chat?.id) || remote || !!state.private
   tabs.innerHTML = tabs.hidden ? '' : activeJobs.map(r => {
-    const status = r.review ? 'Ждёт ответа' : 'В работе'
-    return `<button data-do="chat" data-value="${esc(r.id)}" aria-current="${chat?.id === r.id}" title="${status} · ${esc(r.title)}">${icon(r.review ? 'MessageSquare' : 'LoaderCircle',13,r.review ? '' : 'spin')}<span class="truncate">${esc(r.title)}</span>${r.review ? '<b>!</b>' : ''}</button>`
+    const status = r.waiting ? 'В очереди' : r.review ? 'Ждёт ответа' : 'В работе'
+    return `<button data-do="chat" data-value="${esc(r.id)}" aria-current="${chat?.id === r.id}" title="${status} · ${esc(r.title)} ${esc((r.claims || []).join(", "))}">${icon(r.review ? 'MessageSquare' : 'LoaderCircle',13,r.review ? '' : 'spin')}<span class="truncate">${esc(r.title)}</span>${r.waiting ? status : r.review ? '<b>!</b>' : ''}</button>`
   }).join('')
   $('#history').hidden = !state.chats.length
   $('#chats').innerHTML = state.chats
@@ -722,26 +737,36 @@ const defaultPlaceholder = input.placeholder
 function fit() {
   const live = activeTurn?.accepting
   $('#steer').hidden = !live || !input.value.trim()
-  $('#steer').disabled = !!activeTurn?.sending || !!attachments.length
+  $('#steer').disabled = !!activeTurn?.session.sending || !!attachments.length
   input.placeholder = live ? 'Уточнить текущую задачу…' : defaultPlaceholder
   $('#composer').classList.toggle('hasText', !!input.value.trim() || !!busy)
   $('#shortcuts').hidden = !!input.value || !!attachments.length
   input.style.height = '0px'
   input.style.height = input.scrollHeight + 'px'
 }
-function setPrompt(text) {
+let draftSequence = 0, draftVersion = 0
+function setPrompt(text, version = ++draftSequence) {
+  draftVersion = version
   input.value = text
   fit()
   if (text || (!narrow() && !remote)) input.focus()
   input.setSelectionRange(text.length, text.length)
 }
 const pendingPrompts = new Map()
+// Keep the same follow-up identity when a chat is detached and watched again.
+const steerSessions = new Map()
 let chatRequest = 0
 function switchChat(next) {
   const key = chat?.id || ''
   if (input.value || attachments.length)
-    pendingPrompts.set(key, { text: input.value, files: attachments.slice() })
+    pendingPrompts.set(key, { text: input.value, files: attachments.slice(), version: draftVersion })
   else pendingPrompts.delete(key)
+  if (!remote && (chat?.id || "") !== (next?.id || "")) {
+    if (!next) browserDraft = "draft:" + crypto.randomUUID()
+    web.resetView()
+  }
+  $('#startAfter').value = ''
+  $('#withoutTests').checked = false
   chat = next
   $('#taskStatus').open = false
   taskStatus()
@@ -751,7 +776,7 @@ function switchChat(next) {
   tags()
   renderChats()
   renderMessages()
-  setPrompt(draft?.text || '')
+  setPrompt(draft?.text || '', draft?.version)
   if (!drawer.hidden && !currentFile) changes()
 }
 function leaveRun() {
@@ -768,19 +793,33 @@ function newChat() {
   ++chatRequest
   switchChat(null)
 }
-async function refreshJobs() {
-  if (remote || state.private) return []
-  const n = ++jobRequest
-  const jobs = await api('runs')
-  if (n !== jobRequest || state.private) return activeJobs
-  if (JSON.stringify(activeJobs) !== JSON.stringify(jobs)) {
-    activeJobs = jobs
-    const ids = new Set(jobs.map(r => r.id))
-    state.chats = [...jobs.map(r => state.chats.find(c => c.id === r.id) || r),
-      ...state.chats.filter(c => !ids.has(c.id))]
-    renderChats()
+let jobReads = 0
+async function refreshJobs(background = false) {
+  if (remote || state.private || (background && (document.hidden || switchingProject))) return []
+  const n = ++jobRequest, root = state.root
+  ++jobReads
+  try {
+    const jobs = await api('runs')
+    if (n !== jobRequest || root !== state.root || state.private ||
+        (background && (document.hidden || switchingProject))) return activeJobs
+    if (JSON.stringify(activeJobs) !== JSON.stringify(jobs)) {
+      activeJobs = jobs
+      const ids = new Set(jobs.map(r => r.id))
+      state.chats = [...jobs.map(r => state.chats.find(c => c.id === r.id) || r),
+        ...state.chats.filter(c => !ids.has(c.id))]
+      // Only these inbox containers are rebuilt. Leave editor/review focus alone.
+      const focused = document.activeElement
+      const inbox = focused?.closest('#runTabs, #chats')
+      renderChats()
+      if (inbox && !focused.isConnected && focused.dataset.do && focused.dataset.value) {
+        inbox.querySelector(`[data-do="${CSS.escape(focused.dataset.do)}"][data-value="${CSS.escape(focused.dataset.value)}"]`)
+          ?.focus({ preventScroll: true })
+      }
+    }
+    return jobs
+  } finally {
+    --jobReads
   }
-  return jobs
 }
 async function loadChat(id) {
   if (!id) return newChat()
@@ -802,6 +841,7 @@ async function loadChat(id) {
 const lastSaves = new Map()
 function init(data) {
   ++jobRequest
+  steerSessions.clear()
   activeJobs = []
   shareNext = false
   lastSaves.clear()
@@ -904,6 +944,10 @@ const positions = new Map()
 // Keep edited buffers in memory only, scoped to this project and device session.
 const drafts = new Map()
 const dirtyFiles = new Set()
+let settingsDraft = false
+function reportNativeDrafts() {
+  native?.postMessage(dirtyFiles.size || settingsDraft ? 'dirty' : 'clean')
+}
 function markDirty(path, changed) {
   if (dirtyFiles.has(path) === changed) return
   if (changed) dirtyFiles.add(path)
@@ -911,7 +955,7 @@ function markDirty(path, changed) {
     dirtyFiles.delete(path)
     drafts.delete(path)
   }
-  native?.postMessage(dirtyFiles.size ? 'dirty' : 'clean')
+  reportNativeDrafts()
   if (currentFile?.path === path) {
     $('#tabs .current')?.classList.toggle('modified', changed)
     renderSources()
@@ -923,10 +967,10 @@ function resetBuffers() {
   positions.clear()
   drafts.clear()
   dirtyFiles.clear()
-  native?.postMessage('clean')
+  reportNativeDrafts()
 }
 window.addEventListener('beforeunload', (event) => {
-  if (dirtyFiles.size && !native) {
+  if ((dirtyFiles.size || settingsDraft) && !native) {
     event.preventDefault()
     event.returnValue = true
   }
@@ -1150,17 +1194,17 @@ function visit(offset) {
   const index = historyIndex + offset
   if (navigation[index]) return openFile(navigation[index], false, index)
 }
-async function openFile(path, background = false, targetIndex = -1) {
-  if (saving || switchingProject) return
+async function openFile(path, background = false, targetIndex = -1, isCurrent = () => true) {
+  if (saving || switchingProject || !isCurrent()) return false
   const id = ++readID
   if (path === currentFile?.path && editor?.edit) {
     if (!background) mobilePane(true)
-    return
+    return true
   }
   const draft = drafts.get(path)
   if (remote && draft) await api('access')
   const { content } = draft || (await api('read', { path }))
-  if (id !== readID || saving || switchingProject) return
+  if (id !== readID || saving || switchingProject || !isCurrent()) return false
   unmount()
   currentFile = { path, content }
   if (!tabs.includes(path)) tabs.push(path)
@@ -1177,6 +1221,7 @@ async function openFile(path, background = false, targetIndex = -1) {
     mobilePane(true)
   }
   showFile(!!draft, draft?.state)
+  return true
 }
 async function saveFile() {
   idle()
@@ -1357,10 +1402,10 @@ function renderMessages() {
     const resume = t.mode === 'agent' && i === chat.turns.length - 1 && (interrupted || ['incomplete', 'failed', 'rolled_back'].includes(t.outcome))
     node.className = 'turn'
     node.innerHTML = `<div class="user"><div>${esc(t.prompt)}</div>${t.files.length ? `<div class="tags">${t.files.map((f) => `<button class="tag" data-do="file" data-value="${esc(f)}">${fileIcon(f)}<span class="truncate">${esc(nameOf(f))}</span></button>`).join('')}</div>` : ''}</div>
-      <div class="byline line"><span class="mark"></span>EARAI<button data-do="responseInfo" data-value="${i}" title="Сведения о модели"><span class="truncate">${esc(modelName(t.reported_model || t.model))}</span>${icon('ChevronDown', 12)}</button></div>
+      <div class="byline line"><span class="mark"></span>EarCode<button data-do="responseInfo" data-value="${i}" title="Сведения о модели"><span class="truncate">${esc(modelName(t.reported_model || t.model))}</span>${icon('ChevronDown', 12)}</button></div>
       <div class="steps">${stepHistory(t.steps)}</div>${editLink(t)}${proof(t)}
       <div class="prose"></div><div class="progress"></div>
-      ${t.error || interrupted ? `<div class="notice">${interrupted ? 'Задача прервана. Проверьте состояние файлов перед продолжением.' : esc(message(t.error))}${resume ? btn('resume', 'RotateCcw', 'Подготовить продолжение', i, 'Продолжить') : btn('retry', 'RotateCcw', 'Вернуть запрос в поле ввода', i, 'Повторить')}</div>` : ''}
+      ${!busy && t.disconnected ? `<div class="notice" role="status">Связь потеряна. Задача может продолжаться.${btn('reconnectRun', 'RotateCcw', 'Переподключиться к задаче', i, 'Переподключиться')}</div>` : t.error || interrupted ? `<div class="notice">${interrupted ? 'Задача прервана. Проверьте состояние файлов перед продолжением.' : esc(message(t.error))}${resume ? btn('resume', 'RotateCcw', 'Подготовить продолжение', i, 'Продолжить') : btn('retry', 'RotateCcw', 'Вернуть запрос в поле ввода', i, 'Повторить')}</div>` : ''}
       ${t.elapsed ? `<div class="turnActions line">${t.answer ? btn('copy', 'Copy', 'Скопировать ответ', i) : ''}${t.error ? '' : btn('retry', 'RotateCcw', 'Вернуть запрос в поле ввода', i)}<small>${(t.elapsed / 1000).toFixed(1)} с</small></div>` : ''}`
     prose(
       node.querySelector('.prose'),
@@ -1439,8 +1484,8 @@ function editLink(turn) {
 function taskStatus(turn, pass) {
   const row = $('#taskStatus')
   const pending = $('#pendingInstruction')
-  pending.hidden = !activeTurn?.pending.size
-  pending.textContent = pending.hidden ? '' : 'Принято · на следующем шаге · ' + [...activeTurn.pending.values()].at(-1)
+  pending.hidden = !activeTurn?.session.pending.size
+  pending.textContent = pending.hidden ? '' : 'Принято · на следующем шаге · ' + [...activeTurn.session.pending.values()].at(-1)
   const current = turn || chat?.turns.at(-1)
   const steps = current?.steps || []
   const recent = steps.slice(steps.findLastIndex(s => s.kind === 'instruction') + 1)
@@ -1492,10 +1537,10 @@ function showAnalysis(text) {
   pre.textContent = text
   if (follow) pre.scrollTop = pre.scrollHeight
 }
-function waiting(text) {
+function waiting(text, provider = false) {
   waitingSince = Date.now()
   last('.progress').innerHTML =
-    `<div class="line waiting">${icon('LoaderCircle', 15, 'spin')}${esc(text)} <small id="waitTime"></small></div>`
+    `<div class="line waiting">${icon('LoaderCircle', 15, 'spin')}<span${provider ? ' data-phase' : ''}>${esc(text)}</span> <small id="waitTime"></small></div>`
 }
 setInterval(() => {
   const sec = Math.floor((Date.now() - waitingSince) / 1000)
@@ -1503,25 +1548,45 @@ setInterval(() => {
   if (clock && sec > 0) clock.textContent = sec + ' с'
   if (driverBusy) $('#status').innerHTML = `<span class="point"></span> Загрузка · ${sec} с`
 }, 1000)
+function isSteerDraft(run, { text, version }) {
+  return chat?.id === run.chat && chat.turns.at(-1)?.turn_id === run.turn.turn_id &&
+    draftVersion === version && input.value.trim() === text && !attachments.length
+}
+function clearSteerDraft(run, receipt) {
+  const { text, version } = receipt
+  if (chat?.id === run.chat) {
+    if (isSteerDraft(run, receipt)) setPrompt('')
+    return
+  }
+  const draft = pendingPrompts.get(run.chat)
+  if (draft?.version === version && draft.text.trim() === text && !draft.files.length)
+    pendingPrompts.delete(run.chat)
+}
 async function steer() {
   const text = input.value.trim()
   const run = activeTurn
-  if (!text || run?.sending) return
+  if (!text || run?.session.sending) return
   if (!run?.accepting) return toast('Сейчас нельзя уточнить задачу. Текст сохранён в поле ввода.')
   if (attachments.length) return toast('Уточнение принимает только текст. Уберите вложения.')
-  run.sending = true
-  const id = run.retry?.text === text ? run.retry.id : crypto.randomUUID()
-  run.retry = { id, text }
+  const session = run.session
+  const receipt = session.retry?.version === draftVersion && session.retry.text === text
+    ? session.retry
+    : { id: crypto.randomUUID(), text, version: draftVersion }
+  session.sending = true
+  session.retry = receipt
   fit()
   try {
-    await api('steer', { id: run.chat, turn_id: run.turn.turn_id, message_id: id, text })
-    if (activeTurn !== run) return
-    run.retry = null
-    if (!run.turn.steps.some((s) => s.message_id === id)) run.pending.set(id, text)
-    if (input.value.trim() === text) setPrompt('')
-    taskStatus(run.turn)
+    await api('steer', { id: run.chat, turn_id: run.turn.turn_id, message_id: receipt.id, text })
+    if (session.retry === receipt) {
+      session.retry = null
+      session.pending.set(receipt.id, text)
+    }
+    clearSteerDraft(run, receipt)
+    if (activeTurn?.session === session) taskStatus(activeTurn.turn)
+  } catch (e) {
+    if (activeTurn?.session === session && session.retry === receipt && isSteerDraft(run, receipt)) throw e
   } finally {
-    run.sending = false
+    session.sending = false
     fit()
   }
 }
@@ -1598,13 +1663,16 @@ async function send(confirmed = '', remember = false) {
       )
     return
   }
-  return runView({prompt, confirmed, remember, target, sharing: shareNext})
+  const allowUntested = autonomous && !remote && $('#withoutTests').checked
+  $('#withoutTests').checked = false
+  const afterTurn = $('#startAfter').hidden ? undefined : $('#startAfter').value || undefined
+  return runView({prompt, confirmed, remember, target, sharing: shareNext, allowUntested, afterTurn})
 }
-async function runView({prompt, confirmed, remember, target, source, sharing}) {
+async function runView({prompt, confirmed, remember, target, source, sharing, allowUntested, afterTurn}) {
   ++chatRequest
   const view = liveView = {
-    background: !remote && !state.private && state.settings.mode === 'agent',
-    id: source ? chat.id : '', sharing,
+    background: !!source || (!remote && !state.private && state.settings.mode === 'agent'),
+    id: source ? chat.id : '', turn: source?.turn_id, sharing,
   }
   if (!source) pendingPrompts.delete(chat?.id || '')
   showChat()
@@ -1616,8 +1684,9 @@ async function runView({prompt, confirmed, remember, target, source, sharing}) {
     prompt,
     files: source?.files || attachments,
     autonomous: source?.autonomous ?? autonomous,
-    model: state.settings.model,
-    mode: state.settings.mode,
+    model: source?.model ?? state.settings.model,
+    mode: source?.mode ?? state.settings.mode,
+    turn_id: source?.turn_id,
     steps: [],
     answer: '',
   }
@@ -1637,16 +1706,18 @@ async function runView({prompt, confirmed, remember, target, source, sharing}) {
     const lastTurn = snap?.turns?.[snap.turns.length - 1]
     return (
       snap?.turns?.length === chat?.turns.length &&
-      lastTurn?.prompt === prompt &&
-      !!(lastTurn?.error || lastTurn?.elapsed)
+      (view.turn ? lastTurn?.turn_id === view.turn : lastTurn?.prompt === prompt) &&
+      !!(lastTurn?.outcome || lastTurn?.error || lastTurn?.elapsed)
     )
   }
   try {
-    const res = source ? await api('watch', {id: chat.id}, true) : await api(
+    const res = source ? await api('watch', {id: view.id, turn_id: view.turn}, true) : await api(
       'send',
       {
         background: view.background,
         sharing: view.background && sharing,
+        after_turn: view.background ? afterTurn : undefined,
+        allow_untested: allowUntested || undefined,
         id: chat.id,
         prompt,
         files: t.files,
@@ -1655,7 +1726,7 @@ async function runView({prompt, confirmed, remember, target, source, sharing}) {
         autonomous: autonomous && !remote && t.mode === 'agent',
         confirm_endpoint: confirmed,
         remember_endpoint: remember || undefined,
-        browser: web.consume(t.mode),
+        ...web.consume(t.mode),
       },
       true,
     )
@@ -1683,6 +1754,7 @@ async function runView({prompt, confirmed, remember, target, source, sharing}) {
         switch (e.event) {
           case 'begin':
             if (remember && confirmed === target) state.cloudConfirmed = target
+            $('#startAfter').value = ''
             view.turn = t.turn_id = e.turn_id
             view.id = chat.id = e.id
             if (view.stopRequested) safe(() => api('stop'))()
@@ -1695,10 +1767,13 @@ async function runView({prompt, confirmed, remember, target, source, sharing}) {
             ]
             renderChats()
             break
-          case 'accepting':
-            activeTurn = { turn: t, chat: chat.id, accepting: true, pending: new Map() }
+          case 'accepting': {
+            const session = steerSessions.get(view.turn) || { pending: new Map() }
+            steerSessions.set(view.turn, session)
+            activeTurn = { turn: t, chat: chat.id, accepting: true, session }
             fit()
             break
+          }
           case 'usage':
             t.usage = e.usage
             if (e.calls) {
@@ -1712,6 +1787,7 @@ async function runView({prompt, confirmed, remember, target, source, sharing}) {
             last('.prose').replaceChildren()
             waiting({
               connect: `Повтор подключения · ${e.attempt}/${e.budget} · ${e.delay} с`,
+              http: `Сервер модели: HTTP ${e.status} · повтор ${e.attempt}/${e.budget} · ${e.delay} с`,
               'inspect-more': 'Сверяю задачу с результатами анализа…',
               stream: 'Связь прервалась. Повторяю запрос…',
               delegate: 'Собираю результаты помощников…',
@@ -1720,6 +1796,12 @@ async function runView({prompt, confirmed, remember, target, source, sharing}) {
               length: 'Запрашиваю короткую правку…',
               inspect: 'Проверяю файлы…',
             }[e.reason] || 'Уточняю формат действия…')
+            break
+          case 'timing':
+            if (e.phase === 'provider_first_bytes' && last('.progress .waiting')) {
+              const label = last('.progress .waiting span[data-phase]')
+              if (label) label.textContent = 'Модель отвечает…'
+            }
             break
           case 'analysis':
             showAnalysis(e.text)
@@ -1731,7 +1813,7 @@ async function runView({prompt, confirmed, remember, target, source, sharing}) {
               view.expanded = thinking.open
               thinking.remove()
             }
-            waiting('Модель думает…')
+            waiting('Ожидаю ответа модели…', true)
             break
           case 'text':
             last('.progress').innerHTML = ''
@@ -1743,15 +1825,12 @@ async function runView({prompt, confirmed, remember, target, source, sharing}) {
             break
           case 'show_file':
             if (!remote) {
+              const isCurrent = () => liveView === view
               try {
-                await openFile(e.path)
-                if (liveView !== view) return
-                if (currentFile?.path === e.path) {
-                  web.revealCode()
-                  editor?.navigation.go(e.line)
-                }
+                const opened = await openFile(e.path, false, -1, isCurrent)
+                if (opened && isCurrent()) editor?.navigation.go(e.line)
               } catch (err) {
-                toast(err.message)
+                if (isCurrent()) toast(err.message)
               }
             }
             break
@@ -1776,12 +1855,24 @@ async function runView({prompt, confirmed, remember, target, source, sharing}) {
             )
             break
           case 'step':
+            if (!remote && e.step.kind === 'suggest_preference' && e.step.state === 'ok' &&
+                ['light', 'dark', 'system'].includes(e.step.theme_applied)) {
+              state.settings.theme = e.step.theme_applied
+              applyTheme()
+            }
             if (e.step.kind === 'browser') {
               web.clearReview()
               web.refresh()
             }
             t.steps.push(e.step)
-            if (e.step.message_id) activeTurn?.pending.delete(e.step.message_id)
+            if (e.step.message_id && activeTurn) {
+              const session = activeTurn.session
+              session.pending.delete(e.step.message_id)
+              if (session.retry?.id === e.step.message_id) {
+                clearSteerDraft(activeTurn, session.retry)
+                session.retry = null
+              }
+            }
             taskStatus(t)
             t.answer = ''
             last('.prose').innerHTML = ''
@@ -1840,9 +1931,13 @@ async function runView({prompt, confirmed, remember, target, source, sharing}) {
         }
       } catch {}
     }
-    if (!resynced) t.error = e.message
+    if (!resynced) {
+      if (view.background && view.id && view.turn) t.disconnected = true
+      else t.error = e.message
+    } else finished = true
   } finally {
     if (liveView === view) {
+      if (finished && view.turn) steerSessions.delete(view.turn)
       liveView = null
       $('#taskStatus').open = false
       web.clearReview()
@@ -1974,7 +2069,8 @@ async function act(el) {
       if (remote) return
       const id = v || ''
       if (!id) idle()
-      return openLab({ id, state, api, dialog, safe, saveSettings, modal })
+      const runScope = id && liveView?.background ? { run_chat: liveView.id, run_turn: liveView.turn } : {}
+      return openLab({ id, runScope, state, api, dialog, safe, saveSettings, modal })
     }
     case 'guide':
       if (!remote) guide({ dialog, state })
@@ -2082,6 +2178,12 @@ async function act(el) {
       return newChat()
     case 'chat':
       return loadChat(v)
+    case 'reconnectRun': {
+      const t = chat?.turns.at(-1)
+      if (busy || remote || state.private || !t?.disconnected || !t.turn_id || chat.turns.length - 1 !== +v) return
+      chat.turns.pop()
+      return runView({prompt: t.prompt, source: t})
+    }
     case 'chatMenu':
       if (!v && (remote || !chat?.id)) return act($('[data-do=history]'))
       return nextChatMenu(el, v || chat?.id)
@@ -2230,7 +2332,7 @@ async function act(el) {
       const turn = chat.turns[v]
       const info = `<div class="metrics modelInfo">
         <b>Модель ответа</b>
-        <p>Выбрана в EARAI</p><code>${esc(turn.model)}</code>
+        <p>Выбрана в EarCode</p><code>${esc(turn.model)}</code>
         <p>Идентификатор от сервера</p><code>${esc(turn.reported_model || 'Нет данных')}</code>
         <p>Сервер может использовать псевдоним модели. Проверить загруженные веса по этому имени нельзя.</p>
       </div>`
@@ -2296,15 +2398,21 @@ async function act(el) {
       return send()
     case 'approve':
     case 'deny':
-    case 'revise':
-      $$('.review button').forEach((b) => (b.disabled = true))
+    case 'revise': {
+      const card = el.closest('.review')
+      const view = liveView, turn = view?.turn, chatId = chat?.id
+      if (!card?.isConnected || !view || el.disabled) return
+      const buttons = Array.from(card.querySelectorAll('button'), (button) => [button, button.disabled])
+      buttons.forEach(([button]) => (button.disabled = true))
       try {
         await api('review', { id: v, approve: op === 'approve', revise: op === 'revise' })
       } catch (e) {
-        $$('.review button').forEach((b) => (b.disabled = false))
-        throw e
+        if (liveView !== view || view.turn !== turn || chat?.id !== chatId || !card.isConnected) return
+        buttons.forEach(([button, disabled]) => (button.disabled = disabled))
+        toast(e.message)
       }
       return
+    }
     case 'undo':
       return confirmAction(
         'Отменить правку?',
@@ -2323,6 +2431,8 @@ async function act(el) {
           const updates = turn.steps.filter((s) => s.kind === 'instruction').map((s) => s.result)
           const brief = [turn.prompt, ...updates].join('\n\n')
           setPrompt(op === 'resume' ? 'Продолжи задачу. Сначала проверь текущее состояние файлов и незавершённые шаги.\n\n' + brief : brief)
+          if (turn.steps.some((s) => s.kind === 'instruction' && s.state === 'skipped'))
+            toast('Уточнения, которые не были переданы модели, включены в черновик для вашей проверки.')
         }
         if (input.value || attachments.length)
           return confirmAction(
@@ -2351,6 +2461,7 @@ function removeMention() {
   }
 }
 function typing() {
+  draftVersion = ++draftSequence
   fit()
   const m = mention()
   if (m) {
@@ -2689,7 +2800,7 @@ safe(async () => {
   if (!remote && !token) {
     $('#pairScreen').hidden = false
     $('#pairScreen').innerHTML =
-      '<div class="pairbox"><h2>Откройте EARAI на компьютере</h2><p>Для подключения телефона воспользуйтесь разделом «Устройства» в приложении.</p></div>'
+      '<div class="pairbox"><h2>Откройте EarCode на компьютере</h2><p>Для подключения телефона воспользуйтесь разделом «Устройства» в приложении.</p></div>'
     return
   }
   const initial = await api('init', { deferFiles: true })
@@ -2702,10 +2813,22 @@ safe(async () => {
       if (jobs.length && req === chatRequest && !busy && !chat && !input.value && !launchLab)
         await loadChat(jobs[0].id)
     })()
-    setInterval(() => {
-      if (!document.hidden && !state.private && !switchingProject && (activeJobs.length || liveView?.background))
-        refreshJobs().catch(() => {})
-    }, 1600)
+    let inboxTimer = 0
+    const planInboxRefresh = (delay = activeJobs.length || liveView?.background ? 1600 : 4500) => {
+      clearTimeout(inboxTimer)
+      if (!document.hidden) inboxTimer = setTimeout(pollInbox, delay)
+    }
+    async function pollInbox() {
+      try {
+        if (!document.hidden && !state.private && !switchingProject && !jobReads) await refreshJobs(true)
+      } catch {
+        // Keep the last known inbox on a transient connection failure.
+      } finally {
+        planInboxRefresh()
+      }
+    }
+    document.addEventListener('visibilitychange', () => planInboxRefresh(0))
+    planInboxRefresh()
   }
   if (launchLab && !remote) $('#labButton').click()
   else if (initial.welcome && !remote)

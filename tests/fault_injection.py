@@ -97,7 +97,7 @@ def scenario(point, expect_new):
         try:
             base, token = read_url(crashed)
             try:
-                api(base, token, "send", prompt="Change files", autonomous=True, root=str(root.resolve()))
+                api(base, token, "send", prompt="Change files", autonomous=True, allow_untested=True, root=str(root.resolve()))
             except Exception:
                 pass  # connection dies with the process: expected
             code = crashed.wait(timeout=30)
@@ -167,7 +167,7 @@ for checkpoint in ("recovery-mid","recovery-metadata"):
         try:
             base, token = read_url(p1)
             try:
-                api(base, token, "send", prompt="Change files", autonomous=True, root=str(root.resolve()))
+                api(base, token, "send", prompt="Change files", autonomous=True, allow_untested=True, root=str(root.resolve()))
             except Exception:
                 pass
             assert p1.wait(timeout=30) == 137
@@ -228,7 +228,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
 
         def send_thread():
             try:
-                api(base, token, "send", prompt="Change files", autonomous=True, root=str(root.resolve()))
+                api(base, token, "send", prompt="Change files", autonomous=True, allow_untested=True, root=str(root.resolve()))
             except Exception:
                 pass
 

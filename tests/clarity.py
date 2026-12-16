@@ -24,9 +24,10 @@ class Site(BaseHTTPRequestHandler):
 
 dpr=int(os.getenv("DPR","2"))
 with tempfile.TemporaryDirectory() as tmp,ThreadingHTTPServer(('127.0.0.1',0),Site) as site:
+    (Path(tmp)/'project').mkdir()
     threading.Thread(target=site.serve_forever,daemon=True).start()
-    (Path(tmp)/'app.js').write_text('const name = "EARAI"')
-    proc=subprocess.Popen([os.getenv('EARAI_EXE','target/release/earai'),'--web',tmp],stdout=subprocess.PIPE,text=True,env={**os.environ,'EARAI_HOME':tmp+'/.profile'})
+    (Path(tmp)/'project'/'app.js').write_text('const name = "EARAI"')
+    proc=subprocess.Popen([os.getenv('EARAI_EXE','target/release/earai'),'--web',tmp+'/project'],stdout=subprocess.PIPE,text=True,env={**os.environ,'EARAI_HOME':tmp+'/.profile'})
     try:
         with sync_playwright() as pw:
             engine=(pw.chromium if os.getenv('CHROMIUM') else pw.webkit).launch()

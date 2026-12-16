@@ -196,8 +196,57 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(
             page = browser.new_page()
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.set_default_timeout(12000)
+            page.add_init_script(r"""(() => {
+              const fetch = window.fetch.bind(window);
+              window.testWatches = [];
+              window.testSends = 0;
+              window.fetch = async (path, options) => {
+                if (path === '/api/send') window.testSends++;
+                const watching = path === '/api/watch';
+                const first = watching && !window.testWatches.length;
+                if (watching) window.testWatches.push(JSON.parse(options.body));
+                const response = await fetch(path, options);
+                if (!first || !response.ok) return response;
+                const reader = response.body.getReader();
+                const decoder = new TextDecoder();
+                const encoder = new TextEncoder();
+                let partial = '';
+                return new Response(new ReadableStream({
+                  async pull(controller) {
+                    const {done, value} = await reader.read();
+                    if (done) return controller.close();
+                    partial += decoder.decode(value, {stream: true});
+                    const lines = partial.split('\n');
+                    partial = lines.pop();
+                    for (const line of lines) {
+                      controller.enqueue(encoder.encode(line + '\n'));
+                      if (line.trim() && JSON.parse(line).event === 'review') {
+                        controller.close();
+                        await reader.cancel();
+                        return;
+                      }
+                    }
+                  }
+                }));
+              };
+            })()""")
             page.goto(url)
+            page.wait_for_selector("[data-do=reconnectRun]")
+            assert page.locator("[data-do=resume]").count() == 0
+            assert page.evaluate("window.testWatches.length") == 1
+            assert page.evaluate("window.testSends") == 0
+            same_turn = turn(logic)["turn_id"]
+            rejected("watch", id=logic, turn_id="different-turn")
+            page.fill("#prompt", "keep this draft while reconnecting")
+            page.click("[data-do=reconnectRun]")
             page.wait_for_selector(".review")
+            watches = page.evaluate("window.testWatches")
+            assert len(watches) == 2 and all(
+                w["id"] == logic and w["turn_id"] == same_turn for w in watches
+            ), watches
+            assert page.evaluate("window.testSends") == 0
+            assert page.input_value("#prompt") == "keep this draft while reconnecting"
+            assert [r["id"] for r in api("runs")] == [logic]
             page.click(".review [data-do=approve]")
             page.wait_for_selector('.prose:has-text("Logic finished.")')
             assert target.read_text() == "after\n"
@@ -212,7 +261,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(
         steps = turn(retry)["steps"]
         assert [s["kind"] for s in steps] == ["progress", "read"], steps
         assert steps[0]["result"] == "Opening the fixture."
-        ids = [api("send", prompt="case-race" + i, background=True, autonomous=True, root=str(root)) for i in "12"]
+        ids = [api("send", prompt="case-race" + i, background=True, autonomous=True, allow_untested=True, root=str(root)) for i in "12"]
         until(lambda: not api("runs"))
         outcomes = [turn(cid)["outcome"] for cid in ids]
         assert sorted(outcomes) == ["completed", "conflict"], outcomes

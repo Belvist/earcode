@@ -96,6 +96,7 @@ pub fn tool(cfg: &Settings, kind: &str) -> Result<ToolPermission> {
         }
         "share" if agent => &[Read],
         "show_file" if agent && cfg.show_project_file => &[Read],
+        "suggest_preference" if agent && cfg.suggest_theme => &[Read],
         "consult" => &[Read, Generate],
         "write" | "edit" => &[Read, Write],
         "run" | "prepare" => &[Execute],

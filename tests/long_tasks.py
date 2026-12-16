@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                             stdout=subprocess.PIPE, text=True)
     try:
         base, token = proc.stdout.readline().strip().split("#")
-        task = dict(prompt="Survey the fixture and record the finding", autonomous=True, root=str(root))
+        task = dict(prompt="Survey the fixture and record the finding", autonomous=True, allow_untested=True, root=str(root))
         replies.extend([plan, "All done.", read])
         replies.extend({**read, "path": f"n{i}.txt"} for i in range(1, 18))
         replies.extend([read, {**plan, "done": 1}, {**read, "path": "answer.txt"},
@@ -88,6 +88,24 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
         replies.extend([plan, "BLOCKED: Which file?"])
         chat, _ = api("send", **task)
         assert len(calls) == 2 and chat["turns"][-1]["outcome"] == "incomplete"
+        # Lost access is sometimes reported before the model even tries
+        # reading. Give it one diagnostic opportunity, never a retry loop.
+        direct = {**task, "prompt": "Fix answer.txt to record the finding"}
+        calls.clear()
+        replies.extend(["BLOCKED: no file access", {**read, "path":"answer.txt"}, edit, "Done."])
+        chat, events = api("send", **direct)
+        turn = chat["turns"][-1]
+        assert turn["outcome"] == "completed" and target.read_text() == "found\n"
+        assert len(calls) == 4 and "No project action" in calls[1]["messages"][-1]["content"]
+        assert sum(e.get("reason") == "inspect" for e in events) == 1
+        api("undo", id=chat["id"], step=next(s["id"] for s in turn["steps"] if s["kind"] == "edit"))
+        for reasons in (["BLOCKED: no access", "BLOCKED: permission required"], ["BLOCKED: Which file?"]):
+            calls.clear()
+            replies.extend(reasons)
+            chat, _ = api("send", **direct)
+            turn = chat["turns"][-1]
+            assert len(calls) == len(reasons) and turn["outcome"] == "incomplete"
+            assert not turn["steps"] and target.read_text() == "pending\n"
         api("settings", settings={**cfg, "step_limit": 6})
         calls.clear()
         # Agent mode ignores the stored step limit: past the old cap of

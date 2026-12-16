@@ -118,6 +118,84 @@ fn channel_beta(current: &str, saved: Option<&str>) -> bool {
     beta_channel(current, forced_channel().as_deref().or(saved))
 }
 
+// The anonymous GitHub API quota is shared by an entire network. The
+// official releases feed remains available through the public web host.
+// Never interpret release text or URLs as download destinations.
+const PUBLIC_REPO: &str = "https://github.com/Belvist/earcode";
+
+fn feed_tag(feed: &str, current: &str) -> Result<Option<String>> {
+    let mut known = false;
+    let mut best: Option<&str> = None;
+    for line in feed.lines() {
+        let Some(tag) = line
+            .trim()
+            .strip_prefix("<id>tag:github.com,2008:Repository/1495501271/")
+            .and_then(|s| s.strip_suffix("</id>"))
+        else {
+            continue;
+        };
+        if !tag.starts_with('v')
+            || tag.len() > 80
+            || !tag
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.'))
+            || parse_version(tag).is_none()
+        {
+            continue;
+        }
+        known = true;
+        if newer(tag, current) && best.is_none_or(|prev| newer(tag, prev)) {
+            best = Some(tag)
+        }
+    }
+    ensure!(known, "Could not verify GitHub release feed");
+    Ok(best.map(str::to_owned))
+}
+
+async fn bounded_text(mut response: reqwest::Response, max: usize) -> Result<String> {
+    response.error_for_status_ref()?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        ensure!(
+            bytes.len() + chunk.len() <= max,
+            "Release metadata too large"
+        );
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8(bytes)?)
+}
+
+async fn beta_feed(current: &str) -> Result<Option<Release>> {
+    let http = client(Duration::from_secs(15))?;
+    let response = http
+        .get(format!("{PUBLIC_REPO}/releases.atom"))
+        .send()
+        .await?;
+    let Some(tag) = feed_tag(&bounded_text(response, 2 * 1024 * 1024).await?, current)? else {
+        return Ok(None);
+    };
+    let prefix = format!("{PUBLIC_REPO}/releases/download/{tag}");
+    let sums_url = format!("{prefix}/SHA256SUMS");
+    let sums = bounded_text(http.get(&sums_url).send().await?, 64 * 1024).await?;
+    let version = &tag[1..];
+    let mut assets = vec![("SHA256SUMS".into(), sums_url)];
+    for name in [
+        "EARAI-macOS-arm64-local.zip".into(),
+        format!("EARAI-{version}-linux-arm64.tar.gz"),
+        format!("EARAI-{version}-linux-x86_64.tar.gz"),
+    ] {
+        if parse_sums(&sums, &name).is_some() {
+            assets.push((name.clone(), format!("{prefix}/{name}")))
+        }
+    }
+    let release = Release { tag, assets };
+    ensure!(
+        installable(&release),
+        "Release checksums are missing for this platform"
+    );
+    Ok(Some(release))
+}
+
 async fn fetch_latest(current: &str, beta: bool) -> Result<Option<Release>> {
     let url = format!("{}/releases?per_page=20", api_base());
     let resp = client(Duration::from_secs(20))?
@@ -125,6 +203,19 @@ async fn fetch_latest(current: &str, beta: bool) -> Result<Option<Release>> {
         .send()
         .await
         .context("Сервер обновлений недоступен")?;
+    // The feed cannot distinguish a stable-looking tag marked prerelease.
+    // Keep stable users and explicitly configured mirrors on their own channel.
+    if beta
+        && api_base() == DEFAULT_API
+        && (resp.status().as_u16() == 429
+            || (resp.status().as_u16() == 403
+                && resp
+                    .headers()
+                    .get("x-ratelimit-remaining")
+                    .is_some_and(|v| v == "0")))
+    {
+        return beta_feed(current).await;
+    }
     ensure!(
         resp.status().is_success(),
         "Сервер обновлений вернул HTTP {}",
@@ -272,6 +363,18 @@ fn schedule_exit() {
 }
 
 #[cfg(target_os = "macos")]
+fn exchange(first: &Path, second: &Path) -> Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let a = std::ffi::CString::new(first.as_os_str().as_bytes())?;
+    let b = std::ffi::CString::new(second.as_os_str().as_bytes())?;
+    // SAFETY: both paths are valid NUL-terminated strings for the call.
+    if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
 fn apply(file: &Path, tag: &str) -> Result<String> {
     let dir = file.parent().context("Нет временной папки")?;
     let dest = dir.join("extracted");
@@ -311,10 +414,12 @@ fn apply(file: &Path, tag: &str) -> Result<String> {
         bundle.file_name().unwrap_or_default().to_string_lossy(),
         uuid::Uuid::new_v4()
     ));
-    fs::rename(&bundle, &backup).context("Не удалось сохранить текущую версию")?;
-    if let Err(e) = fs::rename(&new_app, &bundle) {
-        let _ = fs::rename(&backup, &bundle);
-        return Err(e).context("Установка обновления не удалась, старая версия возвращена");
+    // Put the candidate on the destination volume before the atomic swap.
+    // The launch path always points to a complete, signed app.
+    fs::rename(&new_app, &backup).context("Could not stage the update beside the application")?;
+    if let Err(error) = exchange(&bundle, &backup) {
+        let _ = fs::rename(&backup, &new_app);
+        return Err(error).context("Cannot atomically replace the app. Original left in place.");
     }
     // Keep only the newest backup for manual rollback; prune older ones.
     if let Ok(entries) = fs::read_dir(bundle.parent().unwrap_or(&bundle)) {
@@ -356,8 +461,8 @@ fn apply(file: &Path, tag: &str) -> Result<String> {
         .stderr(std::process::Stdio::null())
         .spawn()
     {
-        fs::rename(&bundle, &new_app)?;
-        fs::rename(&backup, &bundle)?;
+        exchange(&bundle, &backup)?;
+        let _ = fs::rename(&backup, &new_app);
         return Err(e.into());
     }
     schedule_exit();
@@ -413,7 +518,7 @@ fn apply(file: &Path, tag: &str) -> Result<String> {
     fs::rename(&tmp, &exe).context("Замена исполняемого файла не удалась")?;
     schedule_exit();
     Ok(format!(
-        "Обновлено до {tag}. Перезапустите EARAI. Backup: {}",
+        "Обновлено до {tag}. Перезапустите EarCode. Backup: {}",
         backup.display()
     ))
 }
@@ -452,7 +557,7 @@ pub async fn install(expected: &str, channel: Option<&str>) -> Result<Value> {
         "Сервер обновлений вернул HTTP {}",
         sums.status()
     );
-    let sums = sums.text().await.unwrap_or_default();
+    let sums = bounded_text(sums, 64 * 1024).await?;
     let want =
         parse_sums(&sums, &name).context("SHA256SUMS не содержит контрольную сумму пакета")?;
     let got = sha256_file(&file)?;
@@ -475,6 +580,20 @@ mod tests {
         assert!(!release_visible("junk", false, true));
     }
     #[test]
+    fn stable_release_advances_rc22_and_rc23_without_reentering_beta() {
+        for old in ["0.3.0-rc.22", "0.3.0-rc.23"] {
+            assert!(beta_channel(old, None));
+            assert!(newer("v0.3.1", old));
+            assert!(!newer(old, "0.3.1"));
+        }
+        assert!(release_visible("v0.3.1", false, true));
+        assert!(release_visible("v0.3.1", false, false));
+        assert!(!beta_channel("0.3.1", None));
+        assert!(beta_channel("0.3.1", Some("beta")));
+        assert!(!beta_channel("0.3.1", Some("stable")));
+    }
+
+    #[test]
     fn beta_channel_matrix() {
         assert!(beta_channel("0.3.0-rc.11", None));
         assert!(!beta_channel("0.3.0", None));
@@ -483,6 +602,44 @@ mod tests {
         assert!(beta_channel("0.3.0-x", Some("bogus")));
     }
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn atomic_app_exchange_preserves_launch_path() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let current = dir.path().join("EarCode.app");
+        let backup = dir.path().join("previous.app");
+        fs::create_dir(&current)?;
+        fs::write(current.join("old"), "old")?;
+        assert!(exchange(&current, &backup).is_err());
+        assert!(current.join("old").exists());
+        fs::create_dir(&backup)?;
+        fs::write(backup.join("new"), "new")?;
+        exchange(&current, &backup)?;
+        assert!(current.join("new").exists() && backup.join("old").exists());
+        exchange(&current, &backup)?;
+        assert!(current.join("old").exists());
+        Ok(())
+    }
+    #[test]
+    fn public_feed_accepts_only_project_tag_ids() -> Result<()> {
+        let ids = "<id>tag:github.com,2008:Repository/1495501271/v0.3.0-rc.23</id>\n<id>tag:github.com,2008:Repository/1495501271/v0.3.0-rc.9</id>\n<id>tag:github.com,2008:Repository/42/v99.0.0</id>\n<id>tag:github.com,2008:Repository/1495501271/v99.0.0-rc/abc</id>";
+        assert_eq!(
+            feed_tag(ids, "0.3.0-rc.22")?.as_deref(),
+            Some("v0.3.0-rc.23")
+        );
+        assert!(feed_tag(ids, "0.3.0-rc.23")?.is_none());
+        assert!(feed_tag("<title>v9.0.0</title>", "0.1.0").is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires public GitHub and a supported release platform"]
+    async fn public_beta_feed_contains_installable_build() -> Result<()> {
+        let release = beta_feed("0.1.0").await?.context("missing release")?;
+        assert!(installable(&release));
+        Ok(())
+    }
 
     #[test]
     fn version_ordering() {

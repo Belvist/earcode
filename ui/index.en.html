@@ -6,7 +6,7 @@
       name="viewport"
       content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
     />
-    <title>EARAI</title>
+    <title>EarCode</title>
     <meta name="theme-color" content="#0c0c0c" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <link rel="icon" href="/icon-192.png" />
@@ -33,12 +33,12 @@
     <section id="sourceHelp">
       <article>
         <header>
-          <img src="EARAI.png" alt="EARAI" />
+          <strong class="brandWord brandWordLarge">EarCode</strong>
           <a class="toEn" href="index.en.html" lang="en">English</a>
           <a class="toRu" href="index.html" lang="ru">&#1056;&#1091;&#1089;&#1089;&#1082;&#1080;&#1081;</a>
         </header>
-        <h1>How do I start EARAI?</h1>
-        <p>You opened an interface file. The editor, chat and browser require the EARAI engine.</p>
+        <h1>How do I start EarCode?</h1>
+        <p>You opened an interface file. The editor, chat and browser require the EarCode engine.</p>
         <h2>On a Mac</h2>
         <p>Open the project folder and launch <code>EARAI.app</code>. To try it with a separate history, run <code>EARAI-Preview.command</code>.</p>
         <h2>From source</h2>
@@ -50,7 +50,7 @@
     <div id="shell" hidden>
       <header>
         <div class="brandline">
-          <div class="brand"><img src="/EARAI.png" alt="EARAI" width="76" height="22" /></div>
+          <div class="brand"><strong class="brandWord">EarCode</strong></div>
           <button
             id="expand"
             title="Show explorer (⌘B)"
@@ -151,7 +151,7 @@
               <section id="drawer" hidden></section>
               <section id="start">
                 <div class="fileStart">
-                  <div class="brand"><img src="/EARAI.png" width="152" height="44" alt="EARAI" /></div>
+                  <div class="brand"><strong class="brandWord brandWordHero">EarCode</strong></div>
                   <button data-do="search"><i data-icon="Search"></i>Find file<kbd>⌘ K</kbd></button>
                   <button data-do="pick">
                     <i data-icon="FolderOpen"></i>Open project<kbd>⌘ O</kbd>
@@ -188,7 +188,7 @@
               aria-orientation="vertical"
               title="Resize browser"
             ></div>
-            <section id="webDeck" aria-label="Browser EARAI"></section>
+            <section id="webDeck" aria-label="Browser EarCode"></section>
           </div>
           <div
             id="split"
@@ -214,6 +214,8 @@
               <div id="messages" class="scroll"></div>
               <div id="composeWrap">
                 <div id="pendingInstruction" role="status" hidden></div>
+                <label id="waiver" hidden title="Never overrides required Lab verification or failed commands"><input type="checkbox" id="withoutTests"> Allow untested edits for this task only</label>
+                <select id="startAfter" hidden aria-label="Run order"></select>
                 <details id="taskStatus" hidden><summary></summary><div class="taskBody scroll"></div></details>
                 <div id="composer">
                   <button id="showThread" data-do="panel" title="Expand chat (⌘I)">
@@ -222,7 +224,7 @@
                   <div id="attachments"></div>
                   <textarea
                     id="prompt"
-                    placeholder="Ask EARAI or describe a task…"
+                    placeholder="Ask EarCode or describe a task…"
                     rows="1"
                     aria-label="Task"
                     maxlength="32000"

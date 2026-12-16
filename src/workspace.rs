@@ -125,13 +125,25 @@ pub async fn index(root: &Path) -> Result<Vec<String>> {
     let scan = tokio::task::spawn_blocking(move || {
         let _slot = slot;
         fs::read_dir(&root).context("Не удалось открыть папку. Выберите её заново.")?;
-        Ok(files(&root))
+        let paths = files(&root);
+        ensure!(
+            paths.len() <= 50_000,
+            "Project index exceeds 50,000 files. Open a subfolder or exclude generated assets."
+        );
+        Ok(paths)
     });
     tokio::time::timeout(Duration::from_secs(20), scan)
         .await
         .context("Нет ответа от папки. Проверьте доступ или выберите другой проект.")??
 }
 
+/// Both inputs must already be canonical. Only the built-in sample may
+/// live under the profile. Never accept a subdirectory of that exception.
+pub fn project_boundary(root: &Path, home: &Path) -> bool {
+    !home.starts_with(root)
+        && (!root.starts_with(home) || root == home.join("Playground"))
+        && !root.ancestors().any(|dir| dir != home && profile_dir(dir))
+}
 pub fn profile_dir(path: &Path) -> bool {
     path.join(".session.lock").is_file() && path.join("preferences.json").is_file()
 }
@@ -172,7 +184,7 @@ fn files(root: &Path) -> Vec<String> {
                     .replace(std::path::MAIN_SEPARATOR, "/"),
             )
         })
-        .take(50_000)
+        .take(50_001)
         .collect();
     result.sort();
     result

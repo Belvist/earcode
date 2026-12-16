@@ -42,7 +42,7 @@ export function studio({
       },
       mode() {},
       syncMode() {},
-      consume: () => false,
+      consume: () => ({ browser: false }),
       refresh() {},
       review() {},
       clearReview() {},
@@ -64,7 +64,7 @@ export function studio({
   </div>
   <form id="webNav" hidden>
     ${item('back', 'ArrowLeft', 'Назад')}${item('forward', 'ArrowRight', 'Вперёд')}${item('reload', 'RefreshCw', 'Обновить страницу')}
-    <div class="webField">${icon('Globe', 13)}<input id="addressBar" aria-label="Адрес страницы" autocomplete="off" spellcheck="false" placeholder="Адрес или поиск"><button title="Перейти">${icon('ArrowRight', 13)}</button></div>
+    <div class="webField">${icon('Globe', 13)}<input id="addressBar" aria-label="Адрес страницы" autocomplete="off" spellcheck="false" placeholder="Адрес сайта или поиск в интернете"><button title="Перейти">${icon('ArrowRight', 13)}</button></div>
     <button type="button" id="pageZoom" data-web="zoom" title="Масштаб страницы" aria-expanded="false" aria-controls="zoomMenu">100%</button>
     ${item('find', 'Search', 'Найти на странице (⌘F)')}
   </form>
@@ -77,7 +77,7 @@ export function studio({
     <div id="webHome">
       <div class="orbitZone"><canvas id="orbit" aria-hidden="true"></canvas></div>
       <form id="launchPage">
-        <div class="webField">${icon('Globe', 17)}<input id="launchUrl" autocomplete="off" spellcheck="false" placeholder="Поиск или адрес сайта" aria-label="Открыть сайт или искать в DuckDuckGo"><button title="Открыть адрес или искать в DuckDuckGo">${icon('ArrowUpRight', 17)}</button></div>
+        <div class="webField">${icon('Globe', 17)}<input id="launchUrl" autocomplete="off" spellcheck="false" placeholder="Адрес сайта или поиск в интернете" aria-label="Открыть сайт или искать в DuckDuckGo"><button title="Открыть адрес или искать в DuckDuckGo">${icon('ArrowUpRight', 17)}</button></div>
         <div id="recentSites"></div>
       </form>
       <div class="homeFoot">${icon('Shield', 13)} Временный сеанс<span></span><kbd>⌘ L</kbd><span class="addressNote">Адресная строка</span></div>
@@ -97,6 +97,7 @@ export function studio({
       <input id="webQuery" placeholder="Найти на странице" aria-label="Найти на странице" autocomplete="off" maxlength="180">
       ${item('previousMatch', 'ChevronUp', 'Предыдущее совпадение')}${item('nextMatch', 'ChevronDown', 'Следующее совпадение')}${item('endFind', 'X', 'Закрыть поиск')}
     </form>
+    <div id="webNavigationStatus" hidden role="status"></div>
     <div id="webNote" hidden role="status"></div>
   </div>`
   orbit($('#orbit'))
@@ -115,13 +116,20 @@ export function studio({
     marker = $('#targetBox'),
     target = $('#agentTarget'),
     bar = $('#inspectBar'),
-    note = $('#webNote')
+    note = $('#webNote'),
+    navigationStatus = $('#webNavigationStatus'),
+    launchForm = $('#launchPage')
+  let navigation = null, addressDraft = null, foregroundWork = 0
   let tab = null,
     tabs = [],
+    browserDocument = null,
     blank = true,
     stamp = '',
     serial = 0,
     permit = false,
+    permitScope = null,
+    permitPending = false,
+    permitEpoch = 0,
     record = null,
     measure = null,
     size = 'fit',
@@ -152,13 +160,34 @@ export function studio({
     note.hidden = false
     timer = setTimeout(() => (note.hidden = true), 3700)
   }
-  function switchPermit(enabled) {
+  function setNavigationStatus(text, pending = false) {
+    navigationStatus.textContent = text
+    navigationStatus.hidden = !text
+    for (const form of [nav, launchForm]) {
+      form.setAttribute('aria-busy', String(pending))
+      form.querySelector('button:not([type="button"])').disabled = pending
+    }
+  }
+  function navigationError(error) {
+    const raw = error.message
+    if (/ERR_CERT_|ERR_SSL_/.test(raw)) return 'Не удалось подтвердить защищённое подключение к сайту'
+    if (/ERR_NAME_NOT_RESOLVED|ERR_CONNECTION_REFUSED|ERR_INTERNET_DISCONNECTED/.test(raw))
+      return 'Сайт недоступен. Проверьте адрес и подключение к интернету'
+    if (/timeout|ERR_TIMED_OUT/i.test(raw))
+      return 'Сайт не ответил вовремя. Попробуйте ещё раз'
+    return 'Не удалось открыть страницу. Проверьте адрес и попробуйте ещё раз'
+  }
+  function switchPermit(enabled, scope = null) {
+    ++permitEpoch
+    permitPending = false
     permit = enabled
+    permitScope = scope
     $('#webAccess').hidden = !enabled
+    control('permit').setAttribute('aria-busy', 'false')
     control('permit').setAttribute('aria-pressed', String(enabled))
     control('permit').title = enabled
       ? 'Отключить доступ агента'
-      : 'Разрешить запросить доступ к странице на один запрос'
+      : 'Разрешить чтение открытой страницы на один запрос'
     fit()
   }
   $('#webAccess').onclick = () => switchPermit(false)
@@ -193,7 +222,11 @@ export function studio({
     frameId = 0
     clearReview()
     deck.classList.remove('loading')
+    navigation = addressDraft = null
+    foregroundWork = 0
+    setNavigationStatus('')
     tabs = []
+    browserDocument = null
     tab = null
     stamp = ''
     release(live.src)
@@ -241,9 +274,10 @@ export function studio({
   }
   function consume(m) {
     const enabled = m === 'agent' && permit
+    const scope = enabled ? permitScope : null
     if (enabled) note.hidden = true
     switchPermit(false)
-    return enabled
+    return { browser: enabled, browser_scope: scope || undefined }
   }
   function onMode(event) {
     const target = event.target.closest('[data-surface]')
@@ -302,7 +336,8 @@ export function studio({
     if (blank) zoomMenu(false)
     control('zoom').textContent = size === 'fit' ? zoom + '%' : (size === 'phone' ? '390' : '1440') + 'px'
     home.hidden = !blank
-    if (document.activeElement !== address) address.value = active()?.url || ''
+    if (document.activeElement !== address)
+      address.value = addressDraft?.tab === tab ? addressDraft.value : active()?.url || ''
     for (const op of ['size', 'pick', 'capture', 'compare']) control(op).hidden = blank
     control('compare').disabled = !comparable()
     control('capture').classList.toggle('saved', !!record)
@@ -425,17 +460,26 @@ export function studio({
   }
   function show(data, foreground = false) {
     if (data?.patch) {
+      // A frame-only response cannot bind a replacement document to the displayed URL.
+      if (data.tab === tab && Object.hasOwn(data, 'document') && data.document !== browserDocument) {
+        browserDocument = null
+        if (permit || permitPending) switchPermit(false)
+      }
       paint(data)
       return
     }
     if (!data?.tabs) return
-    if (data.tab !== tab || active()?.url !== data.tabs.find((t) => t.id === data.tab)?.url) {
+    const nextDocument = data.document ?? null
+    if (data.tab !== tab || active()?.url !== data.tabs.find((t) => t.id === data.tab)?.url ||
+        nextDocument !== browserDocument) {
+      if (permit || permitPending) switchPermit(false)
       clearSelection()
       findBar.hidden = true
     }
     tabs = data.tabs
     if (tab !== data.tab) frameId = 0
     tab = data.tab
+    browserDocument = nextDocument
     if (!tab) blank = true
     else if (foreground) blank = false
     if (data.viewport) rect = data.viewport
@@ -464,26 +508,34 @@ export function studio({
       height: (m.h / rect.height) * 100 + '%',
     })
   }
-  function command(action, args = {}, foreground = false) {
+  function command(action, args = {}, foreground = false, handlers = {}) {
+    if ((permit || permitPending) && ['open', 'new', 'switch', 'closeTab', 'back', 'forward', 'reload', 'reset'].includes(action))
+      switchPermit(false)
     const id = serial
     const fast = ['scroll', 'move', 'type', 'key'].includes(action)
     if (!fast) ++waiting
     lastInput = Date.now()
     if (fast && !reading && !feedAt) scheduleFrame(0)
-    if (foreground) deck.classList.add('loading')
+    if (foreground) {
+      ++foregroundWork
+      deck.classList.add('loading')
+    }
     const perform = async () => {
       if (id !== serial) return
       try {
         const data = await api('browser', { action, density: window.devicePixelRatio, ...args })
-        if (id === serial) show(data, foreground)
+        if (id === serial) {
+          handlers.beforeShow?.()
+          show(data, foreground)
+        }
         return data
       } catch (e) {
-        if (id === serial) hint(e.message)
+        if (id === serial) (handlers.error || ((err) => hint(err.message)))(e)
       } finally {
         if (id === serial) {
           if (!fast) waiting = Math.max(0, waiting - 1)
           if (action === 'size') feedAt = 0
-          if (foreground) deck.classList.remove('loading')
+          if (foreground && --foregroundWork === 0) deck.classList.remove('loading')
           lastInput = Date.now()
           if (!waiting && !blank && !reading && action !== 'move' && (!fast || !feedAt)) scheduleFrame(1)
         }
@@ -584,35 +636,77 @@ export function studio({
   }
   new ResizeObserver(resize).observe(viewport)
   async function navigate(value, newTab = blank) {
+    if (navigation) return
+    let url
     try {
-      const url = destination(value)
-      if (!url) return
-      note.hidden = true
-      clearSelection()
-      comparison(false)
-      const data = await command(newTab ? 'new' : 'open', { url }, true)
-      if (data) {
-        launch.value = ''
-        address.blur()
-        address.value = active()?.url || ''
-        resize()
-      }
+      url = destination(value)
     } catch (e) {
-      hint(e.message)
+      setNavigationStatus(e.message)
+      return
     }
+    if (!url) return
+    const field = newTab ? launch : address
+    const request = { field }
+    navigation = request
+    note.hidden = true
+    setNavigationStatus('Открываю страницу…', true)
+    clearSelection()
+    comparison(false)
+    let failure = null, restoreFocus = false
+    const data = await command(newTab ? 'new' : 'open', { url }, true, {
+      beforeShow: () => {
+        restoreFocus = document.activeElement === field
+        if (request.draft && restoreFocus) {
+          request.draft.start = field.selectionStart
+          request.draft.end = field.selectionEnd
+        }
+      },
+      error: (err) => { failure = navigationError(err) },
+    })
+    if (navigation !== request) return
+    navigation = null
+    setNavigationStatus(failure || '')
+    if (!data) {
+      if (field === address) {
+        addressDraft = { tab, value: request.draft?.value ?? value }
+        address.value = addressDraft.value
+      }
+      return
+    }
+    launch.value = ''
+    if (request.draft) {
+      addressDraft = { tab, value: request.draft.value }
+      if (restoreFocus) address.focus()
+      address.value = addressDraft.value
+      address.setSelectionRange(request.draft.start, request.draft.end)
+    } else {
+      addressDraft = null
+      address.blur()
+      address.value = active()?.url || ''
+    }
+    resize()
   }
   nav.onsubmit = (e) => {
     e.preventDefault()
     navigate(address.value, false)
   }
-  $('#launchPage').onsubmit = (e) => {
+  launchForm.onsubmit = (e) => {
     e.preventDefault()
     navigate(launch.value, true)
+  }
+  for (const field of [address, launch]) {
+    field.addEventListener('input', () => {
+      if (navigation?.field === field)
+        navigation.draft = { value: field.value, start: field.selectionStart, end: field.selectionEnd }
+      else if (field === address && addressDraft?.tab === tab) addressDraft.value = field.value
+    })
   }
   address.onfocus = () => address.select()
   address.onkeydown = (e) => {
     if (e.key === 'Escape') {
       e.stopPropagation()
+      addressDraft = null
+      if (navigation?.field === address) navigation.draft = null
       address.value = active()?.url || ''
       address.blur()
     }
@@ -665,6 +759,7 @@ export function studio({
     const op = b.dataset.web,
       id = Number(b.dataset.tab)
     if (op === 'new') {
+      if (permit || permitPending) switchPermit(false)
       blank = true
       launch.value = ''
       drawChrome()
@@ -681,15 +776,39 @@ export function studio({
     }
     if (op === 'recent') return navigate(recent[Number(b.dataset.index)], true)
     if (op === 'permit') {
-      if (permit) return switchPermit(false)
+      if (permit || permitPending) return switchPermit(false)
       if (isBusy()) return hint('Дождитесь ответа модели')
       if (getMode() !== 'agent') return hint('Выберите режим «Агент» под полем запроса')
-      switchPermit(true)
-      hint(
-        getAuto()
+      if (blank || !active()?.url) return hint('Сначала откройте страницу для агента')
+      const selected = active()
+      const url = new URL(selected.url)
+      if (['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
+        switchPermit(true)
+        hint(getAuto()
           ? 'Авто действует на открытом локальном сайте один запрос. Остальные действия требуют подтверждения.'
-          : 'Доступ на один запрос. Каждое действие требует подтверждения.',
-      )
+          : 'Доступ на один запрос. Каждое действие требует подтверждения.')
+      } else {
+        const visibleDocument = browserDocument
+        if (!visibleDocument) return hint('Не удалось подтвердить страницу для агента')
+        const epoch = ++permitEpoch
+        permitPending = true
+        control('permit').setAttribute('aria-busy', 'true')
+        let scope
+        try {
+          const data = await api('browser', { action: 'task_scope', document: visibleDocument })
+          if (typeof data?.scope === 'string') scope = data.scope
+        } catch {}
+        if (epoch !== permitEpoch) return
+        if (blank || tab !== selected.id || active()?.url !== selected.url ||
+            browserDocument !== visibleDocument || getMode() !== 'agent' || isBusy())
+          return switchPermit(false)
+        if (!scope) {
+          switchPermit(false)
+          return hint('Не удалось подтвердить страницу для агента')
+        }
+        switchPermit(true, scope)
+        hint('На один запрос: чтение, поиск и прокрутка этой страницы. Остальные действия требуют подтверждения.')
+      }
       if (compact()) showChat()
       return
     }

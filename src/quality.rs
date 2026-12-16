@@ -28,6 +28,19 @@ fn test(path: &str) -> bool {
         let orig_p = orig.get(i).copied().unwrap_or("");
         let pascal_test = orig_p.ends_with("Test.cs") || orig_p.ends_with("Test.swift");
         p == "tests"
+            || matches!(
+                p,
+                "__specs__" | "integrationtests" | "testdata" | "__snapshots__" | "__mocks__"
+            )
+            || p.ends_with(".snap")
+            || p.ends_with("test.kt")
+            || p.ends_with("tests.kt")
+            || p.ends_with("spec.scala")
+            || p.ends_with("test.php")
+            || p.ends_with("test.cpp")
+            || p.ends_with("test.cc")
+            || p.contains("-test.")
+            || p.contains("-spec.")
             || p == "test"
             || p == "spec"
             || p == "test.rs"
@@ -73,13 +86,83 @@ fn inline_tests(path: &str, before: &str) -> bool {
         _ => false,
     }
 }
+fn test_config(c: &Change) -> bool {
+    let path = c.path.replace('\\', "/").to_lowercase();
+    let name = path.rsplit('/').next().unwrap_or("");
+    let Some(before) = &c.before else {
+        return false;
+    };
+    if name == "package.json" {
+        let protected = |s: &str| -> Option<Vec<Value>> {
+            let v: Value = serde_json::from_str(s).ok()?;
+            Some(
+                ["scripts", "jest", "vitest", "mocha", "ava", "nyc"]
+                    .map(|k| v[k].clone())
+                    .to_vec(),
+            )
+        };
+        return protected(before).is_none() || protected(before) != protected(&c.after);
+    }
+    if matches!(name, "cargo.toml" | "pyproject.toml") {
+        let protected = |s: &str| -> Option<Vec<Option<toml::Value>>> {
+            let doc = s.parse::<toml::Table>().ok()?;
+            Some(
+                [
+                    "test",
+                    "bench",
+                    "package",
+                    "workspace",
+                    "profile",
+                    "dev-dependencies",
+                    "tool",
+                    "build-system",
+                ]
+                .map(|k| doc.get(k).cloned())
+                .to_vec(),
+            )
+        };
+        return protected(before).is_none() || protected(before) != protected(&c.after);
+    }
+    path.starts_with(".github/workflows/")
+        || path.starts_with(".circleci/")
+        || matches!(
+            name,
+            "pytest.ini"
+                | "tox.ini"
+                | "setup.cfg"
+                | "noxfile.py"
+                | ".gitlab-ci.yml"
+                | "jenkinsfile"
+                | "makefile"
+                | "justfile"
+                | ".coveragerc"
+                | "phpunit.xml"
+        )
+        || [
+            "jest.config.",
+            "vitest.config.",
+            "playwright.config.",
+            "cypress.config.",
+            "verify.",
+            "test.",
+            "check.",
+            "self-check.",
+            "agent-quality.",
+        ]
+        .iter()
+        .any(|p| name.starts_with(p))
+        || (path.starts_with("scripts/")
+            && ["test", "check", "verify"].iter().any(|p| name.contains(p)))
+}
+
 pub fn agent_check(change: &Change, protect_tests: bool) -> Result<()> {
     let rules = collect_rules(change);
     // Whole-file protection applies to dedicated test files only. Mixed
     // files (implementation plus inline tests) are guarded by the
     // assertion rules in collect_rules via assert_guard, so ordinary
     // implementation edits in tested files stay possible.
-    let protected = protect_tests && change.before.is_some() && test(&change.path);
+    let protected =
+        protect_tests && change.before.is_some() && (test(&change.path) || test_config(change));
     // Neutralizing inline tests (renaming/deleting their markers) is
     // itself a test change, even when assertion lines survive intact.
     if protect_tests
@@ -978,6 +1061,50 @@ mod tests {
         assert!(!test("specs/lib.rs"));
         assert!(!test("e2e/app.ts"));
         assert!(!test("src/conftest_utils.py"));
+    }
+    #[test]
+    fn check_configuration_is_protected_even_when_lines_are_deleted() {
+        for path in [
+            ".github/workflows/verify.yml",
+            "scripts/verify.sh",
+            "pytest.ini",
+            "vitest.config.ts",
+            "jest.config.cjs",
+            "phpunit.xml",
+            "src/FooTest.kt",
+            "ui/snap.snap",
+        ] {
+            let change = Change {
+                path: path.into(),
+                before: Some("run tests\n".into()),
+                after: String::new(),
+            };
+            assert!(agent_check(&change, true).is_err(), "{path}");
+        }
+        for (path, before, after) in [
+            (
+                "package.json",
+                r#"{"scripts":{"test":"node --test"}}"#,
+                r#"{"scripts":{"test":"exit 0"}}"#,
+            ),
+            (
+                "Cargo.toml",
+                "[package]\nname='api'\n",
+                "[package]\nname='api'\nautotests=false\n",
+            ),
+            (
+                "pyproject.toml",
+                "[tool.pytest.ini_options]\naddopts='-v'\n",
+                "",
+            ),
+        ] {
+            let change = Change {
+                path: path.into(),
+                before: Some(before.into()),
+                after: after.into(),
+            };
+            assert!(agent_check(&change, true).is_err(), "{path}");
+        }
     }
     #[test]
     fn inline_tests_are_protected() {

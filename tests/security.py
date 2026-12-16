@@ -57,12 +57,17 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),P
             return json.load(res)
     try:
         base,token=proc.stdout.readline().strip().split('#')
-        for op in ['nonexistent','commit']:
+        for folder in (home, home/'chats',home/'worktrees',home/'logs',Path(tmp)):
+            folder.mkdir(exist_ok=True)
+            try: api('open',path=str(folder))
+            except HTTPError as e: assert e.code == 400
+            else: raise AssertionError("profile boundary")
+        for op in ['nonexistent' ,'commit']:
             try: api(op,path='unexpected.txt',content='denied')
             except HTTPError as e: assert e.code in (400,403)
             else: raise AssertionError(op)
         for scenario,expected in [('denied',None),('reject','verification_rejected'),('unavailable','verification_unavailable'),('invalid','verification_incomplete'),('approve','completed')]:
-            turn=api('send',root=str(root.resolve()),autonomous=True,team=int(scenario!='denied'),prompt=scenario)
+            turn=api('send',root=str(root.resolve()),autonomous=True,allow_untested=True,team=int(scenario!='denied'),prompt=scenario)
             assert not (root/'unexpected.txt').exists()
             if expected:
                 assert turn['outcome']==expected,(scenario,turn['outcome'])
@@ -80,6 +85,12 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),P
                 file.write_text(old)
             else: assert file.read_text()==old
             print(scenario,'OK',flush=True)
+        # An OK reviewer never replaces execution evidence. The earlier
+        # reviewer-only fixture explicitly waived tests for that one request.
+        scenario='approve'
+        turn=api('send',root=str(root.resolve()),autonomous=True,team=1,prompt='approve')
+        assert turn['outcome']!='completed' and file.read_text()==old,turn
+        assert any(s.get('suite_passed') is False for s in turn['steps']),turn
         scenario='lab'
         api('lab_require',required=True)
         # This suite prints a successful result, but no supported independent

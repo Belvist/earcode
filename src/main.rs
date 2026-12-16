@@ -10,6 +10,7 @@ mod protocol;
 mod quality;
 mod runs;
 mod service;
+mod stop_intent;
 mod transaction;
 mod update;
 mod vault;
@@ -29,10 +30,11 @@ use model::Settings;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::VecDeque,
     env, fs,
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::{Mutex as AsyncMutex, oneshot};
 use uuid::Uuid;
@@ -56,6 +58,8 @@ struct Preferences {
     cloud_confirmed: Option<String>,
     providers: Vec<SavedProvider>,
     settings: Settings,
+    #[serde(skip)]
+    connection_epoch: u64,
     recent: Vec<PathBuf>,
 }
 impl Preferences {
@@ -74,9 +78,10 @@ struct Shared {
     runs: Mutex<runs::Registry>,
     parent: Option<std::sync::Weak<Shared>>,
     job_id: String,
+    stop_intent: Option<stop_intent::StopIntent>,
     review: Mutex<Option<agent::Review>>,
     inbox: Mutex<Option<agent::Inbox>>,
-    lab_cancel: Mutex<Option<oneshot::Sender<()>>>,
+    lab_cancel: Mutex<Option<LabCancellation>>,
     cancel: Mutex<Option<(String, oneshot::Sender<()>)>>,
 }
 impl std::ops::Deref for Shared {
@@ -104,8 +109,90 @@ struct Core {
     driver: AsyncMutex<()>,
     bridge: Mutex<Option<bridge::Grant>>,
     browser: Arc<browser::Browser>,
+    browser_receipts: Mutex<BrowserReceipts>,
+    sessions: Mutex<browser::Sessions>,
 }
 type App = Arc<Shared>;
+#[derive(Default)]
+struct BrowserReceipts(VecDeque<BrowserReceipt>);
+
+struct BrowserReceipt {
+    token: Uuid,
+    scope: String,
+    project: PathBuf,
+    private: bool,
+    expires: Instant,
+}
+
+impl BrowserReceipts {
+    const MAX: usize = 16;
+    const TTL: Duration = Duration::from_secs(600);
+
+    fn issue(
+        &mut self,
+        scope: &str,
+        expected_document: &str,
+        project: PathBuf,
+        private: bool,
+        now: Instant,
+    ) -> Option<String> {
+        if expected_document.is_empty()
+            || agent::public_browser_document(scope).as_deref() != Some(expected_document)
+        {
+            return None;
+        }
+        self.0.retain(|r| r.expires > now);
+        if self.0.len() >= Self::MAX {
+            self.0.pop_front();
+        }
+        let token = Uuid::new_v4();
+        self.0.push_back(BrowserReceipt {
+            token,
+            scope: scope.into(),
+            project,
+            private,
+            expires: now + Self::TTL,
+        });
+        Some(token.to_string())
+    }
+
+    fn take(
+        &mut self,
+        raw: &str,
+        project: &std::path::Path,
+        private: bool,
+        now: Instant,
+    ) -> Option<String> {
+        self.0.retain(|r| r.expires > now);
+        let token = Uuid::parse_str(raw).ok()?;
+        let index = self.0.iter().position(|r| r.token == token)?;
+        let r = self.0.remove(index)?;
+        (r.project == project && r.private == private).then_some(r.scope)
+    }
+}
+
+struct LabCancellation {
+    review: Option<String>,
+    request_id: Option<String>,
+    sender: Option<oneshot::Sender<()>>,
+}
+
+fn lab_request_id(v: &Value) -> Result<Option<&str>> {
+    if v["lab_run_id"].is_null() {
+        return Ok(None);
+    }
+    let id = v["lab_run_id"].as_str().context("Invalid Lab run ID")?;
+    ensure!(
+        !id.is_empty()
+            && id.len() <= 128
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')),
+        "Invalid Lab run ID",
+    );
+    Ok(Some(id))
+}
+
 /// Release the slot on cancellation, request disconnect and errors too.
 struct LabLease(App);
 impl Drop for LabLease {
@@ -119,9 +206,17 @@ impl Shared {
         Project::new(root, self.home.join("chats"))
     }
     fn update(&self, change: impl FnOnce(&mut Preferences)) -> Result<()> {
+        self.update_if(|next| {
+            change(next);
+            true
+        })
+    }
+    fn update_if(&self, change: impl FnOnce(&mut Preferences) -> bool) -> Result<()> {
         let mut prefs = self.prefs.lock().unwrap();
         let mut next = prefs.clone();
-        change(&mut next);
+        if !change(&mut next) {
+            return Ok(());
+        }
         let bytes = serde_json::to_vec_pretty(&next)?;
         ensure!(bytes.len() <= 1_048_576, "Profile size limit exceeded");
         workspace::atomic_write(&self.home.join("preferences.json"), &bytes)?;
@@ -146,15 +241,21 @@ impl Shared {
         }
         Ok(())
     }
-    fn select(&self, root: PathBuf) -> Result<()> {
+    fn canonical_project_root(&self, root: PathBuf) -> Result<PathBuf> {
         let root = root.canonicalize().context("Не удалось открыть папку")?;
         ensure!(
             root.is_dir()
                 && root.parent().is_some()
-                && root != self.home
-                && !workspace::profile_dir(&root),
+                && workspace::project_boundary(&root, &self.home),
             "Выберите папку проекта"
         );
+        Ok(root)
+    }
+    fn select(&self, root: PathBuf) -> Result<()> {
+        let root = self.canonical_project_root(root)?;
+        self.persist_project(root)
+    }
+    fn persist_project(&self, root: PathBuf) -> Result<()> {
         self.update(|p| {
             p.recent.retain(|x| *x != root && x.exists());
             p.recent.insert(0, root);
@@ -168,6 +269,14 @@ impl Shared {
         } else {
             workspace::index(&project.root).await?
         };
+        self.snapshot_project(&project, files, project.list()?)
+    }
+    fn snapshot_project(
+        &self,
+        project: &Project,
+        files: Vec<String>,
+        chats: Vec<Value>,
+    ) -> Result<Value> {
         let prefs = self.prefs.lock().unwrap();
         ensure!(
             prefs.recent.first() == Some(&project.root),
@@ -175,7 +284,7 @@ impl Shared {
         );
         Ok(
             json!({"version":env!("CARGO_PKG_VERSION"),"root":project.root,"files":files,"settings":prefs.settings,"recent":prefs.recent,
-            "chats":project.list()?,"driver":model::launcher().is_some()}),
+            "chats":chats,"driver":model::launcher().is_some()}),
         )
     }
 }
@@ -315,11 +424,34 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
     }
     let browser = match &peer {
         Some(device) => device.browser.clone(),
+        None if matches!(op, "browser" | "frames" | "send")
+            && (v["browser_chat"].is_string() || (op == "send" && v["background"] == true)) =>
+        {
+            let id = v["id"].as_str().unwrap_or("");
+            let key = if op == "send" && !id.is_empty() {
+                id.to_owned()
+            } else if let Some(key) = v["browser_chat"].as_str() {
+                ensure!(
+                    op != "send" || key.is_empty() || key.starts_with("draft:"),
+                    "Invalid draft browser"
+                );
+                key.to_owned()
+            } else {
+                format!("draft:{}", Uuid::new_v4())
+            };
+            Some(app.sessions.lock().unwrap().get(&key)?)
+        }
         None => Some(app.browser.clone()),
     };
     let value = match op {
         "runs" if peer.is_none() => app.runs.lock().unwrap().listing(),
-        "watch" if peer.is_none() => return app.runs.lock().unwrap().watch(param(&v, "id")?),
+        "watch" if peer.is_none() => {
+            return app
+                .runs
+                .lock()
+                .unwrap()
+                .watch(param(&v, "id")?, v["turn_id"].as_str());
+        }
         "doctor" if peer.is_none() => product::diagnose(&app).await,
         "welcome" if peer.is_none() => {
             app.update(|p| p.onboarded = true)?;
@@ -335,6 +467,8 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                 session.take();
             }
             project.private = session.clone();
+            app.browser_receipts.lock().unwrap().0.clear();
+            *app.sessions.lock().unwrap() = Default::default();
             json!({"active":enable,"chats":project.list()?})
         }
         "lab_info" if peer.is_none() => {
@@ -360,18 +494,28 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             json!(true)
         }
         "lab_stop" if peer.is_none() => {
-            if let Some(sender) = app.lab_cancel.lock().unwrap().as_mut() {
-                let cancel = std::mem::replace(sender, oneshot::channel().0);
-                let _ = cancel.send(());
-            }
-            json!(true)
+            let review = v["id"].as_str().filter(|id| !id.is_empty());
+            let request_id = lab_request_id(&v)?;
+            let mut slot = app.lab_cancel.lock().unwrap();
+            let sender = slot
+                .as_mut()
+                .filter(|active| {
+                    active.review.as_deref() == review && active.request_id.as_deref() == request_id
+                })
+                .and_then(|active| active.sender.take());
+            // Keep the matching lease until its request actually unwinds.
+            json!(sender.is_some_and(|sender| sender.send(()).is_ok()))
         }
         "lab_prepare" | "lab_pull" if peer.is_none() => {
             let _guard = idle()?;
             let runtime = param(&v, "runtime")?;
             let ticket = v["ticket"].as_str().unwrap_or("");
             let (tx, rx) = oneshot::channel();
-            *app.lab_cancel.lock().unwrap() = Some(tx);
+            *app.lab_cancel.lock().unwrap() = Some(LabCancellation {
+                review: None,
+                request_id: None,
+                sender: Some(tx),
+            });
             let _lease = LabLease(app.clone());
             tokio::select! {
                 _=rx=>bail!("Остановлено"),
@@ -380,9 +524,24 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
         }
         "lab_run" if peer.is_none() => {
             let id = v["id"].as_str().unwrap_or("");
+            let request_id = lab_request_id(&v)?;
             let _guard = if id.is_empty() { Some(idle()?) } else { None };
-            let change = if id.is_empty() {
-                None
+            let cmd = param(&v, "command")?;
+            let runtime = param(&v, "runtime")?;
+            let sample = id.is_empty() && v["sample"] == true;
+            let claim_lab = || -> Result<oneshot::Receiver<()>> {
+                let mut slot = app.lab_cancel.lock().unwrap();
+                ensure!(slot.is_none(), "Lab is busy");
+                let (tx, rx) = oneshot::channel();
+                *slot = Some(LabCancellation {
+                    review: (!id.is_empty()).then(|| id.to_owned()),
+                    request_id: request_id.map(str::to_owned),
+                    sender: Some(tx),
+                });
+                Ok(rx)
+            };
+            let (change, lifetime, rx) = if id.is_empty() {
+                (None, None, claim_lab()?)
             } else {
                 ensure!(
                     app.cancel
@@ -392,28 +551,36 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                         .is_some_and(|(actor, _)| actor.is_empty()),
                     "Invalid review"
                 );
-                Some(
-                    app.review
-                        .lock()
-                        .unwrap()
-                        .as_ref()
-                        .filter(|r| r.id == id)
-                        .and_then(|r| r.change.clone())
-                        .context("No matching pending change")?,
+                let pending = app.review.lock().unwrap();
+                let review = pending
+                    .as_ref()
+                    .filter(|r| r.id == id)
+                    .context("No matching pending change")?;
+                let change = review
+                    .change
+                    .clone()
+                    .context("No matching pending change")?;
+                // Match the decision endpoint's review → Lab lock order:
+                // once this review is validated it cannot be approved before
+                // this comparison claims its lease.
+                (
+                    Some(change),
+                    Some(review.lifetime.subscribe()),
+                    claim_lab()?,
                 )
             };
-            let cmd = param(&v, "command")?;
-            let runtime = param(&v, "runtime")?;
-            let sample = id.is_empty() && v["sample"] == true;
-            let (tx, rx) = oneshot::channel();
-            {
-                let mut pending = app.lab_cancel.lock().unwrap();
-                ensure!(pending.is_none(), "Lab is busy");
-                *pending = Some(tx);
-            }
             let _lease = LabLease(app.clone());
+            let review_ended = async move {
+                if let Some(mut lifetime) = lifetime {
+                    let _ = lifetime.changed().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
             let result = tokio::select! {
+                biased;
                 _=rx=>Err(anyhow::anyhow!("Остановлено")),
+                _=review_ended=>Err(anyhow::anyhow!("Остановлено: проверка больше не активна")),
                 r=async{ if sample {lab::sample().await} else {lab::run(&project.root,runtime,cmd,change).await} }=>r
             };
             let mut result = result?;
@@ -501,13 +668,36 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
         "open" => {
             ensure!(peer.is_none(), "Only available on the host");
             let _lock = idle()?;
-            devices::shutdown(&app);
-            app.bridge.lock().unwrap().take();
-            app.browser.reset().await;
-            app.select(PathBuf::from(param(&v, "path")?))?;
-            crate::transaction::recover_transactions(&app.project());
-            app.temporary.lock().unwrap().take();
-            app.snapshot(v["deferFiles"] == true).await?
+            let root = app.canonical_project_root(PathBuf::from(param(&v, "path")?))?;
+            let target = Project::new(root.clone(), app.home.join("chats"));
+            let files = if v["deferFiles"] == true {
+                // Even the deferred path must be readable before committing.
+                fs::read_dir(&root).context("Не удалось открыть папку")?;
+                Vec::new()
+            } else {
+                workspace::index(&root).await?
+            };
+            let chats = target.list()?;
+            app.browser
+                .reset_after(|| {
+                    ensure!(
+                        app.canonical_project_root(root.clone())? == root,
+                        "Проект изменился"
+                    );
+                    app.persist_project(root.clone())?;
+                    // Revoke old-project authority only after persistence succeeds.
+                    devices::shutdown(&app);
+                    app.bridge.lock().unwrap().take();
+                    app.browser_receipts.lock().unwrap().0.clear();
+                    *app.sessions.lock().unwrap() = Default::default();
+                    app.temporary.lock().unwrap().take();
+                    Ok(())
+                })
+                .await?;
+            crate::transaction::recover_transactions(&target);
+            // Recovery can update chat history; a second listing failure does
+            // not turn a committed selection into an apparent failed switch.
+            app.snapshot_project(&target, files, target.list().unwrap_or(chats))?
         }
         "files" => {
             let files = workspace::index(&project.root).await?;
@@ -620,8 +810,9 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                 .find(|p| p.endpoint == endpoint && p.remember)
                 .context("Provider changed")?;
             row.session = Some(key.clone());
-            if prefs.settings.endpoint == endpoint {
+            if prefs.settings.endpoint == endpoint && prefs.settings.key.as_ref() != Some(&key) {
                 prefs.settings.key = Some(key);
+                prefs.connection_epoch = prefs.connection_epoch.wrapping_add(1);
             }
             json!({"has_key":prefs.settings.key.is_some(),"providers":prefs.public_providers()})
         }
@@ -630,13 +821,13 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             let inbox = inbox
                 .as_mut()
                 .context("This task is no longer accepting updates")?;
-            let receipt = inbox.push(&v)?;
+            let receipt = inbox.push(&v);
             if inbox.pending()
                 && let Some(review) = app.review.lock().unwrap().take()
             {
                 let _ = review.response.send(agent::Decision::Superseded);
             }
-            receipt
+            receipt?
         }
         "settings" | "restore_settings" => {
             ensure!(peer.is_none(), "Only available on the host");
@@ -677,12 +868,14 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             // a previously saved key. Only Forget removes an existing key.
             let save_key = v["forget_key"] != true && v["remember_key"] == true;
             let remember = v["forget_key"] != true && (stored || save_key);
-            if save_key && (!stored || v.get("api_key").is_some()) {
+            let vault_warning = if save_key && (!stored || v.get("api_key").is_some()) {
                 let key = s.key.as_deref().context("Enter a key before saving it")?;
-                vault::write(&app.home, &s.endpoint, Some(key))?;
+                vault::write(&app.home, &s.endpoint, Some(key))?
             } else if stored && !remember {
-                vault::write(&app.home, &s.endpoint, None)?;
-            }
+                vault::write(&app.home, &s.endpoint, None)?
+            } else {
+                None
+            };
             app.update(|p| {
                 if serde_json::to_value(&p.settings).ok() != serde_json::to_value(&s).ok() {
                     let mut previous = p.settings.clone();
@@ -690,6 +883,7 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                     p.previous_settings = Some(previous);
                 }
                 p.settings = s.clone();
+                p.connection_epoch = p.connection_epoch.wrapping_add(1);
                 p.providers.retain(|e| e.endpoint != s.endpoint);
                 p.providers.push(SavedProvider {
                     endpoint: s.endpoint.clone(),
@@ -708,10 +902,30 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             let prefs = app.prefs.lock().unwrap();
             let mut response = json!(s);
             response["profile"] = json!({"providers":prefs.public_providers(),"has_key":s.key.is_some(),"previous_settings":prefs.previous_settings});
+            if let Some(warning) = vault_warning {
+                log_line(&app.home, &warning);
+                response["profile"]["vault_warning"] = json!(warning);
+            }
             response
         }
         "status" => {
-            let mut s = cfg.clone();
+            let ambient = peer.is_none()
+                && [
+                    "endpoint",
+                    "model",
+                    "api_key",
+                    "forget_key",
+                    "remember_key",
+                    "mode",
+                ]
+                .iter()
+                .all(|field| v.get(field).is_none());
+            let (mut s, epoch) = if ambient {
+                let prefs = app.prefs.lock().unwrap();
+                (prefs.settings.clone(), Some(prefs.connection_epoch))
+            } else {
+                (cfg.clone(), None)
+            };
             if peer.is_none()
                 && let Some(url) = v["endpoint"].as_str()
             {
@@ -732,19 +946,27 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                         .find(|m| m.id == s.model)
                         .and_then(|m| m.context);
                     let ctx = s.active_context(&app.client).await.or(provider_ctx);
-                    if peer.is_none()
-                        && app.prefs.lock().unwrap().settings.context_auto
-                        && let Some(c) = ctx
-                    {
+                    if let (Some(c), Some(epoch)) = (ctx, epoch) {
                         let target = c.clamp(1024, 2_097_152);
-                        if target != app.prefs.lock().unwrap().settings.context_limit {
-                            let _ = app.update(|p| {
-                                p.settings.context_limit = target;
-                                if p.settings.max_tokens >= target {
-                                    p.settings.max_tokens = (target / 2).clamp(256, 16384);
-                                }
-                            });
-                        }
+                        let _ = app.update_if(|p| {
+                            let active = &mut p.settings;
+                            // A Settings preview must not change another provider's budgets,
+                            // including when Settings changed while discovery was in flight.
+                            if p.connection_epoch != epoch
+                                || !active.context_auto
+                                || active.endpoint != s.endpoint
+                                || active.model != s.model
+                                || active.key != s.key
+                                || active.context_limit == target
+                            {
+                                return false;
+                            }
+                            active.context_limit = target;
+                            if active.max_tokens >= target {
+                                active.max_tokens = (target / 2).clamp(256, 16384);
+                            }
+                            true
+                        });
                     }
                     let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
                     json!({"online":true,"models":ids,"model_info":models,"context":ctx})
@@ -801,10 +1023,50 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                 .into_response());
         }
         "browser" => {
-            let view = browser
-                .context("Доступ к браузеру отключён")?
-                .human(&app.host, &v)
-                .await?;
+            let driver = browser.context("Доступ к браузеру отключён")?;
+            let view = if v["action"] == "task_scope" {
+                ensure!(peer.is_none(), "Only available on the host");
+                let expected = v["document"].as_str().filter(|s| !s.is_empty());
+                let prior_private = app.temporary.lock().unwrap().clone();
+                let scoped = driver.request(&app.host, "scope", &json!({})).await?;
+                let receipt =
+                    scoped["scope"]
+                        .as_str()
+                        .zip(expected)
+                        .and_then(|(scope, expected)| {
+                            if app.project().root != project.root {
+                                return None;
+                            }
+                            let temporary = app.temporary.lock().unwrap();
+                            let same_session = match (&*temporary, &prior_private) {
+                                (Some(current), Some(prior)) => Arc::ptr_eq(current, prior),
+                                (None, None) => true,
+                                _ => false,
+                            };
+                            if !same_session {
+                                return None;
+                            }
+                            app.browser_receipts.lock().unwrap().issue(
+                                scope,
+                                expected,
+                                project.root.clone(),
+                                prior_private.is_some(),
+                                Instant::now(),
+                            )
+                        });
+                json!({"scope":receipt})
+            } else {
+                driver
+                    .human(&app.host, &v, || {
+                        ensure!(
+                            peer.as_ref().is_none_or(|p| devices::valid(&app, p))
+                                && project.root == app.project().root,
+                            "Сеанс завершён"
+                        );
+                        Ok(())
+                    })
+                    .await?
+            };
             ensure!(
                 peer.as_ref().is_none_or(|p| devices::valid(&app, p))
                     && project.root == app.project().root,
@@ -830,8 +1092,10 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                 peer.is_none() || cancel.as_ref().is_some_and(|(id, _)| id == &actor),
                 "Другой сеанс"
             );
-            if let Some((_, tx)) = cancel.take() {
-                let _ = tx.send(());
+            if stop_intent::request_stop(&mut cancel, app.stop_intent.as_ref())? {
+                // End the review now, not when the agent finishes unwinding.
+                // The comparison's own lease stays held until its future exits.
+                app.review.lock().unwrap().take();
             }
             json!(true)
         }
@@ -880,6 +1144,18 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
         }
         "send" => {
             *app.user_active.lock().unwrap() = std::time::Instant::now();
+            let public_receipt = if peer.is_none() && v["browser"] == true {
+                v["browser_scope"].as_str().and_then(|receipt| {
+                    app.browser_receipts.lock().unwrap().take(
+                        receipt,
+                        &project.root,
+                        project.private.is_some(),
+                        Instant::now(),
+                    )
+                })
+            } else {
+                None
+            };
             let background = peer.is_none()
                 && v["background"] == true
                 && project.private.is_none()
@@ -927,15 +1203,26 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                     "Autonomy requires the owner device, agent mode and a confirmed endpoint"
                 );
                 cfg.autonomous = true;
+                cfg.allow_untested = v["allow_untested"] == true;
                 cfg.protect_tests = true;
             }
             if cfg.mode == "agent" {
-                if v["browser"] == true
-                    && cfg.autonomous
+                if peer.is_none()
+                    && v["browser"] == true
                     && let Some(b) = &browser
                 {
                     cfg.web_scope = b.request(&app.host, "scope", &json!({})).await?["scope"]
                         .as_str()
+                        .filter(|scope| {
+                            agent::browser_scope_for_task(
+                                scope,
+                                public_receipt.as_deref().or_else(|| {
+                                    // Invalid receipts must not become a legacy local grant.
+                                    (!v["browser_scope"].is_null()).then_some("")
+                                }),
+                                cfg.autonomous,
+                            )
+                        })
                         .map(str::to_owned);
                 }
                 // The browser driver is shared app state: agent-mode
@@ -948,6 +1235,10 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             ensure!(
                 request.team == 0 || peer.is_none(),
                 "Reviewers are local only"
+            );
+            ensure!(
+                background || request.after_turn.is_none(),
+                "Dependencies require an owner Agent task"
             );
             if background {
                 return runs::start(&app, project, cfg, request, sharing);
@@ -1056,7 +1347,7 @@ async fn start() -> Result<(String, bool)> {
         .open(home.join(".session.lock"))?;
     profile
         .try_lock()
-        .context("EARAI is already using this profile. Open its existing window.")?;
+        .context("EarCode is already using this profile. Open its existing window.")?;
     let (mut prefs, recovered) = product::load(&home)?;
     prefs.settings.check()?;
     let exe = env::current_exe()?;
@@ -1067,7 +1358,12 @@ async fn start() -> Result<(String, bool)> {
     let previous = prefs
         .recent
         .iter()
-        .find(|p| p.is_dir() && p.parent().is_some() && !workspace::profile_dir(p))
+        .find(|p| {
+            p.is_dir()
+                && p.parent().is_some()
+                && p.canonicalize()
+                    .is_ok_and(|r| workspace::project_boundary(&r, &home))
+        })
         .cloned();
     let welcome = !explicit
         && (recovered
@@ -1086,6 +1382,7 @@ async fn start() -> Result<(String, bool)> {
     );
     let app = Arc::new(Shared {
         job_id: String::new(),
+        stop_intent: None,
         parent: None,
         runs: Mutex::default(),
         review: Mutex::default(),
@@ -1116,6 +1413,8 @@ async fn start() -> Result<(String, bool)> {
             driver: AsyncMutex::default(),
             bridge: Mutex::default(),
             browser: Arc::default(),
+            browser_receipts: Mutex::default(),
+            sessions: Mutex::default(),
         }),
     });
     app.select(root)?;
@@ -1164,10 +1463,13 @@ async fn start() -> Result<(String, bool)> {
 struct ResumeJob {
     root: PathBuf,
     chat_id: String,
+    turn_id: String,
+    steer_lineage: Option<String>,
+    endpoint: String,
+    model: String,
     prompt: String,
     files: Vec<String>,
     autonomous: bool,
-    long_task: bool,
 }
 
 fn scan_resumable(app: &App) -> Vec<ResumeJob> {
@@ -1184,24 +1486,39 @@ fn scan_resumable(app: &App) -> Vec<ResumeJob> {
                 continue;
             };
             let Ok(saved) = project.get(id) else { continue };
+            if !saved.turns.last().is_some_and(|turn| {
+                turn.resumable_for(&prefs.settings)
+                    && !stop_intent::StopIntent::suppresses_resume(&project, id, &turn.turn_id)
+            }) {
+                continue;
+            }
             let chat = saved.public();
             let Some(turn) = chat["turns"].as_array().and_then(|t| t.last()) else {
                 continue;
             };
-            if !turn["outcome"].is_null() || turn["mode"].as_str() != Some("agent") {
-                continue;
-            }
-            if turn["detached"] != true
-                || turn["provider"] != prefs.settings.endpoint
-                || turn["model"] != prefs.settings.model
-                || turn["resume_count"].as_u64().unwrap_or(0) >= 3
+            let lineage = turn["steer_lineage"].as_str();
+            let original = lineage
+                .and_then(|id| {
+                    chat["turns"]
+                        .as_array()?
+                        .iter()
+                        .find(|t| t["turn_id"] == id)
+                })
+                .unwrap_or(turn);
+            let steps = turn["steps"].as_array().cloned().unwrap_or_default();
+            // A legacy snapshot has no accepted-message journal. Do not
+            // auto-run with an ambiguous instruction or silently drop a
+            // possible owner restriction; the stored turn remains reviewable.
+            if lineage.is_none()
+                && steps
+                    .iter()
+                    .any(|step| step["kind"] == "instruction" && step["state"] != "ok")
             {
                 continue;
             }
-            let steps = turn["steps"].as_array().cloned().unwrap_or_default();
             let followups: Vec<String> = steps
                 .iter()
-                .filter(|s| s["kind"] == "instruction")
+                .filter(|s| lineage.is_none() && s["kind"] == "instruction")
                 .filter_map(|s| s["result"].as_str().map(str::to_owned))
                 .collect();
             let autonomous = turn["autonomous"] == true;
@@ -1219,7 +1536,7 @@ fn scan_resumable(app: &App) -> Vec<ResumeJob> {
                 .join("\n");
             let prompt = format!(
                 "Продолжи задачу, прерванную перезапуском приложения. Сначала проверь текущее состояние файлов и незавершённые шаги.\n\nИсходный запрос:\n{}\n\nУточнения пользователя:\n{}\n\nПоследние шаги:\n{}",
-                turn["prompt"].as_str().unwrap_or(""),
+                original["prompt"].as_str().unwrap_or(""),
                 if followups.is_empty() {
                     "—".to_string()
                 } else {
@@ -1234,6 +1551,10 @@ fn scan_resumable(app: &App) -> Vec<ResumeJob> {
             let job = ResumeJob {
                 root: root.clone(),
                 chat_id: chat["id"].as_str().unwrap_or_default().to_string(),
+                turn_id: turn["turn_id"].as_str().unwrap_or_default().to_owned(),
+                steer_lineage: lineage.map(str::to_owned),
+                endpoint: prefs.settings.endpoint.clone(),
+                model: prefs.settings.model.clone(),
                 prompt,
                 files: turn["files"]
                     .as_array()
@@ -1244,7 +1565,6 @@ fn scan_resumable(app: &App) -> Vec<ResumeJob> {
                     })
                     .unwrap_or_default(),
                 autonomous,
-                long_task: false,
             };
             jobs.push(job);
             if jobs.len() == 3 {
@@ -1255,29 +1575,30 @@ fn scan_resumable(app: &App) -> Vec<ResumeJob> {
     jobs
 }
 
-fn resume_turn(app: App, job: ResumeJob) -> Result<()> {
+fn resume_turn(app: App, job: ResumeJob) -> Result<Option<runs::Completion>> {
     let project = Project::new(job.root.clone(), app.home.join("chats"));
     let mut cfg = app.prefs.lock().unwrap().settings.clone();
-    ensure!(
-        !cfg.cloud()
-            || (cfg.key.is_some()
-                && app.prefs.lock().unwrap().cloud_confirmed.as_deref()
-                    == Some(cfg.endpoint.as_str())),
-        "Reconnect the provider before resuming"
-    );
+    if cfg.endpoint != job.endpoint || cfg.model != job.model {
+        return Err(runs::StartDeferred("Project or provider changed").into());
+    }
+    if cfg.cloud()
+        && (cfg.key.is_none()
+            || app.prefs.lock().unwrap().cloud_confirmed.as_deref() != Some(cfg.endpoint.as_str()))
+    {
+        return Err(runs::StartDeferred("Reconnect the provider before resuming").into());
+    }
     cfg.mode = "agent".into();
     cfg.allow_shell = cfg.permit_commands;
-    cfg.long_task = job.long_task;
     cfg.memory &= !cfg.cloud();
     cfg.autonomous = job.autonomous;
     cfg.protect_tests |= job.autonomous;
-    cfg.browser = Some(app.browser.clone());
+    cfg.browser = Some(app.sessions.lock().unwrap().get(&job.chat_id)?);
     cfg.show_project_file = true;
     let previous = project.get(&job.chat_id)?;
     let last = previous.turns.last().context("Missing interrupted turn")?;
-    if !matches!(last.outcome.as_deref(), None | Some("rolled_back")) {
+    if last.turn_id != job.turn_id || !last.resumable_for(&cfg) {
         // Recovery may have finalized a committed transaction since the scan.
-        return Ok(());
+        return Ok(None);
     }
     let count = last.resume_count;
     let request: agent::Request = serde_json::from_value(json!({
@@ -1288,8 +1609,10 @@ fn resume_turn(app: App, job: ResumeJob) -> Result<()> {
     }))?;
     let mut request = request;
     request.resume_count = count + 1;
-    let _response = runs::start(&app, project, cfg, request, false)?;
-    Ok(())
+    request.steer_lineage = job.steer_lineage;
+    let (_response, completion) =
+        runs::start_tracked(&app, project, cfg, request, false, Some(&job.turn_id))?;
+    Ok(Some(completion))
 }
 
 impl Shared {
@@ -1352,6 +1675,40 @@ fn install_log(home: &std::path::Path) {
     log_line(home, "startup");
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum BackgroundOutcome {
+    Completed,
+    Stopped,
+    Failed,
+}
+
+fn background_outcome(turn: &Value) -> BackgroundOutcome {
+    match (turn["outcome"].as_str(), turn["error"].as_str()) {
+        (Some("completed"), _) => BackgroundOutcome::Completed,
+        (Some("failed" | "partial"), Some("Остановлено")) => BackgroundOutcome::Stopped,
+        _ => BackgroundOutcome::Failed,
+    }
+}
+
+fn record_background_outcome(app: &App, outcome: BackgroundOutcome) -> Result<()> {
+    log_line(&app.home, &format!("background turn: {outcome:?}"));
+    let pause = {
+        let mut streak = app.bg_failures.lock().unwrap();
+        match outcome {
+            BackgroundOutcome::Completed => *streak = 0,
+            BackgroundOutcome::Stopped => {}
+            BackgroundOutcome::Failed => *streak = streak.saturating_add(1),
+        }
+        outcome == BackgroundOutcome::Failed && *streak >= 3
+    };
+    if pause {
+        app.update(|p| p.settings.background_work = false)?;
+        *app.bg_failures.lock().unwrap() = 0;
+        log_line(&app.home, "background paused after three failed turns");
+    }
+    Ok(())
+}
+
 async fn background_cycle(app: App) -> Result<()> {
     let (enabled, confirmed) = {
         let prefs = app.prefs.lock().unwrap();
@@ -1389,22 +1746,25 @@ async fn background_cycle(app: App) -> Result<()> {
     // Interrupted user work outranks self-improvement: resume it first.
     if let Some(job) = scan_resumable(&app).into_iter().next() {
         drop(_guard);
-        let result = resume_turn(app.clone(), job);
-        log_line(&app.home, &format!("background resume: {result:?}"));
-        if result.is_err() {
-            let failures = {
-                let mut f = app.bg_failures.lock().unwrap();
-                *f += 1;
-                *f
-            };
-            if failures >= 3 {
-                let _ = app.update(|p| p.settings.background_work = false);
-                *app.bg_failures.lock().unwrap() = 0;
+        let completion = match resume_turn(app.clone(), job) {
+            Ok(Some(completion)) => completion,
+            Ok(None) => return Ok(()),
+            Err(error) if error.is::<runs::StartDeferred>() => {
+                log_line(&app.home, &format!("background resume deferred: {error}"));
+                return Ok(());
             }
-        } else {
-            *app.bg_failures.lock().unwrap() = 0;
-        }
-        return result;
+            Err(error) => {
+                record_background_outcome(&app, BackgroundOutcome::Failed)?;
+                return Err(error);
+            }
+        };
+        // The receipt belongs to this launch, not its chat or UI observer.
+        let terminal = completion.await.ok().flatten();
+        let outcome = terminal
+            .as_ref()
+            .map(background_outcome)
+            .unwrap_or(BackgroundOutcome::Failed);
+        return record_background_outcome(&app, outcome);
     }
     let project = app.project();
     let chats = project.list().unwrap_or_default();
@@ -1421,14 +1781,29 @@ async fn background_cycle(app: App) -> Result<()> {
     let mut cfg = app.prefs.lock().unwrap().settings.clone();
     cfg.mode = "agent".into();
     cfg.autonomous = true;
+    cfg.allow_shell = cfg.permit_commands;
     cfg.protect_tests = true;
     let request: agent::Request = serde_json::from_value(json!({
         "id": chat_id,
         "prompt": "Фоновая проверка проекта. Проверь состояние: git status, при необходимости doctor, прочитай ключевые файлы и последние изменения. Найди одно конкретное улучшение или баг с доказательствами, исправь минимально и проверь тестами. Если всё в порядке — коротко напиши, что именно проверено, и заверши. Не меняй архитектуру, публичные интерфейсы и настройки без необходимости. Не трогай секреты, ключи и файлы вне проекта.",
         "files": [],
     }))?;
-    let (tx, mut rx) = tokio::sync::mpsc::channel(512);
-    tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<String, std::convert::Infallible>>(512);
+    let terminal = tokio::spawn(async move {
+        let mut outcome = None;
+        while let Some(Ok(line)) = rx.recv().await {
+            if let Ok(event) = serde_json::from_str::<Value>(&line)
+                && event["event"] == "end"
+                && let Some(turn) = event["chat"]["turns"]
+                    .as_array()
+                    .and_then(|turns| turns.last())
+            {
+                // The agent emits end only after the turn has been saved.
+                outcome = Some(background_outcome(turn));
+            }
+        }
+        outcome
+    });
     let (stop, signal) = oneshot::channel();
     *app.cancel.lock().unwrap() = Some((String::new(), stop));
     let stop_signal = async move {
@@ -1436,22 +1811,14 @@ async fn background_cycle(app: App) -> Result<()> {
     };
     let result = agent::run(app.clone(), project, cfg, request, tx, stop_signal).await;
     app.cancel.lock().unwrap().take();
-    log_line(&app.home, &format!("background cycle: {result:?}"));
-    if result.is_err() {
-        let failures = {
-            let mut f = app.bg_failures.lock().unwrap();
-            *f += 1;
-            *f
-        };
-        if failures >= 3 {
-            let _ = app.update(|p| p.settings.background_work = false);
-            *app.bg_failures.lock().unwrap() = 0;
-        }
-    } else {
-        *app.bg_failures.lock().unwrap() = 0;
-    }
+    let terminal = terminal.await.ok().flatten();
+    let outcome = match &result {
+        Ok(()) => terminal.unwrap_or(BackgroundOutcome::Failed),
+        Err(_) => BackgroundOutcome::Failed,
+    };
+    record_background_outcome(&app, outcome)?;
     drop(_guard);
-    result.map(|_| ())
+    result
 }
 
 fn main() -> Result<()> {
@@ -1519,10 +1886,70 @@ fn main() -> Result<()> {
     }
     println!("{url}");
     eprintln!(
-        "Warning: the URL above contains a secret token. Anyone with this link can open EARAI \u{2014} do not share it."
+        "Warning: the URL above contains a secret token. Anyone with this link can open EarCode \u{2014} do not share it."
     );
     if background {
         return Ok(());
     }
     rt.block_on(std::future::pending())
+}
+
+#[cfg(test)]
+mod browser_receipt_tests {
+    use super::*;
+
+    #[test]
+    fn browser_receipt_is_single_use_expiring_and_bound_to_scope_context() {
+        let mut tickets = BrowserReceipts::default();
+        let now = Instant::now();
+        let project = PathBuf::from("/fixture");
+        let scope = r#"[1,"https://example.org","fixture-document"]"#;
+        assert!(
+            tickets
+                .issue(scope, "old-document", project.clone(), false, now)
+                .is_none()
+        );
+        assert!(
+            tickets
+                .issue(
+                    r#"[1,"http://localhost:8000"]"#,
+                    "",
+                    project.clone(),
+                    false,
+                    now
+                )
+                .is_none()
+        );
+        let first = tickets
+            .issue(scope, "fixture-document", project.clone(), false, now)
+            .unwrap();
+        assert_eq!(
+            tickets.take(&first, &project, false, now).as_deref(),
+            Some(scope)
+        );
+        assert!(tickets.take(&first, &project, false, now).is_none());
+        let wrong_context = tickets
+            .issue(scope, "fixture-document", project.clone(), false, now)
+            .unwrap();
+        assert!(tickets.take(&wrong_context, &project, true, now).is_none());
+        assert!(tickets.take(&wrong_context, &project, false, now).is_none());
+        let expired = tickets
+            .issue(scope, "fixture-document", project.clone(), false, now)
+            .unwrap();
+        assert!(
+            tickets
+                .take(&expired, &project, false, now + BrowserReceipts::TTL)
+                .is_none()
+        );
+        let oldest = tickets
+            .issue(scope, "fixture-document", project.clone(), false, now)
+            .unwrap();
+        for _ in 0..BrowserReceipts::MAX {
+            tickets
+                .issue(scope, "fixture-document", project.clone(), false, now)
+                .unwrap();
+        }
+        assert_eq!(tickets.0.len(), BrowserReceipts::MAX);
+        assert!(tickets.take(&oldest, &project, false, now).is_none());
+    }
 }

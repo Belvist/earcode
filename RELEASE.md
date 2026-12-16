@@ -1,4 +1,6 @@
-# EARAI 0.3.0-rc.12 · 15 декабря 2026
+[RC.23 upgrade and verification notes](docs/RC23.md) · The release workflow requires the tagged revision to be on main and pass Verify plus macOS package acceptance. Earlier measurements below refer to their original builds.
+
+# EarCode 0.3.0-rc.12 · 15 декабря 2026
 
 **Предварительный выпуск для тестирования.** Приложение для Apple Silicon требует macOS 13.5 или новее. Подпись локальная, без Developer ID и нотариализации. Gatekeeper может заблокировать открытие. Если macOS отклоняет файл, используйте сборку из проверенных исходников. Для Linux подготовлен сервер с веб-интерфейсом. Модели и Docker в образ не входят.
 
@@ -18,7 +20,7 @@
 
 ## За пять минут
 
-1. Сохраните изменения и закройте старые окна EARAI перед использованием общего профиля. Для отдельной копии на машине разработки откройте `EARAI-Preview.command` рядом с собранным приложением. Она хранит данные в `~/Library/Application Support/EARAI Preview 3` и открывает главное окно приложения.
+1. Сохраните изменения и закройте старые окна EarCode перед использованием общего профиля. Для отдельной копии на машине разработки откройте `EARAI-Preview.command` рядом с собранным приложением. Она хранит данные в `~/Library/Application Support/EARAI Preview 3` и открывает главное окно приложения.
 2. Откройте Playground. У функции в `cart.py` ошибка в расчёте скидки. Выберите **Попробовать лабораторию** для автономного примера в Docker. Пример работает на временных файлах. Открытый проект он не меняет.
 3. Подключите работающий сервер модели через **⌘, → Модели**. Комбинация **⌘4** открывает проверку текущего проекта. Включите требование пройденных тестов и попросите агента исправить расчёт без изменения тестов. При проверке двух копий ожидайте падение до правки и два успешных теста после неё. Примените правку и проверьте откат в панели изменений.
 4. Нажмите номер версии внизу окна. Здесь собраны диагностика, временный чат, лаборатория, рецензенты, память, интеграции и настройки. Подробности в [руководстве](README.md), [English guide](README.en.md) и [описании лаборатории](LAB.md).
@@ -38,7 +40,7 @@
 | Модель и история | Временный локальный HTTP-сервер проверил ключи, запрос подтверждения облака, план, работу рецензентов, локальный API, сжатие, удаление памяти и суммарный расход. Сериализованный массив сообщений одной тестовой истории уменьшился с 13 036 до 6 358 байт. Значение зависит от истории и токенизатора |
 | Лаборатория | Реальные Docker-запуски Python, Node.js и Rust, отмена, ненулевой выход и сравнение двух копий. С тестовым сервером модели проверен запрет применения через API и интерфейс, повторная правка и применение после проверки. На отдельных отчётах проверен отказ при пропусках или уменьшении набора |
 | Устройства | WebKit и Chromium на macOS, Firefox на Linux ARM64. Ширина 320–1920 px, HTTPS на loopback, три уровня доступа, отпечаток, отзыв, новый код после отзыва, отключение сети. Физических устройств в этом прогоне нет |
-| Пакеты | Из окна Lab запрошена подготовка Python-пакета. Сменившийся манифест отклонён. Проверены импорт idna, модуль Node.js и сборка EARAI с 16 тестами в контейнерах без внешней сети. При одновременной нагрузке от Qwen и сборки x86-64 один повторный запуск Rust завершился кодом 137. Повторно все 16 тестов прошли после разгрузки. Лимит времени Lab составляет 120 секунд на копию |
+| Пакеты | Из окна Lab запрошена подготовка Python-пакета. Сменившийся манифест отклонён. Проверены импорт idna, модуль Node.js и сборка EarCode с 16 тестами в контейнерах без внешней сети. При одновременной нагрузке от Qwen и сборки x86-64 один повторный запуск Rust завершился кодом 137. Повторно все 16 тестов прошли после разгрузки. Лимит времени Lab составляет 120 секунд на копию |
 | Зависимости | `npm audit` и `cargo audit` не сообщили об известных уязвимостях в проверенных зависимостях. Проверено 270 зависимостей Cargo по базе с 1 641 записью. Это не аудит исходного кода, браузера или образов Docker |
 | Linux | В изолированной среде ARM64 проверены работа редактора, доступ, HTTPS-сопряжение и отказ в выполнении команды при отсутствии Docker. Для x86-64 в эмуляции проверены запуск сервера из архива и контроль доступа. Проверка с установленным Docker и встроенным Chromium выполнена на Mac |
 
@@ -97,10 +99,10 @@ npm ci
 
 ## Update channels
 
-EARAI has two distribution channels, selected by the version suffix:
+EarCode has two distribution channels, selected by the version suffix:
 
 - **Beta** (`0.3.0-rcN`): prerelease builds such as the app packaged from this repository. The in-app updater considers newer prerelease and stable releases.
-- **Main/stable** (`0.3.0`): the build shipped to users from stable GitHub releases. Its updater only considers stable (non-prerelease) releases.
+- **Main/stable** (`0.3.1`): the build shipped to users from stable GitHub releases. Its updater only considers stable (non-prerelease) releases.
 
 The header update pill appears only when a newer release exists in your channel; an update installs only after an explicit click (the pill, or Settings → Updates) — checks never download or replace anything by themselves, and local development packaging never touches an installed stable app. Developers can force a channel with `EARAI_UPDATE_CHANNEL=beta|stable` or suppress update checks with `EARAI_DISABLE_UPDATE_CHECK=1` (explicit installs from Settings remain possible).
 

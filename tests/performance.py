@@ -15,9 +15,10 @@ class Site(BaseHTTPRequestHandler):
     def log_message(self, *args):pass
 
 with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),Site) as site:
+    (Path(tmp)/'project').mkdir()
     threading.Thread(target=site.serve_forever,daemon=True).start()
-    (Path(tmp)/'demo.js').write_text('let app = 1')
-    child=subprocess.Popen([os.getenv('EARAI_EXE','target/release/earai'),'--web',tmp],
+    (Path(tmp)/'project'/'demo.js').write_text('let app = 1')
+    child=subprocess.Popen([os.getenv('EARAI_EXE','target/release/earai'),'--web',tmp+'/project'],
         env={**os.environ,'EARAI_HOME':tmp+'/.data'},stdout=subprocess.PIPE,text=True)
     try:
         with sync_playwright() as pw:

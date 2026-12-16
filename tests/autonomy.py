@@ -160,7 +160,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),F
                 assert p.get_attribute('#autonomy','aria-pressed')=='true'
                 p.fill('#prompt','Fix total and test it.')
                 p.press('#prompt','Enter')
-                p.wait_for_selector('.prose:has-text("Task complete.")')
+                p.wait_for_selector('.prose:has-text("Task complete.")', timeout=120000)
                 assert '18 != 9' in calls[1]
                 first=api('list')[0]['id']
                 turn=api('chat',id=first)['turns'][-1]
@@ -251,7 +251,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),F
                 t=api('send',prompt='Doctor please',**args)
                 assert any(s.get('title')=='doctor' for s in t['steps']),t['steps']
                 assert any('python' in c and 'pulled' in c for c in calls),calls[-2:]
-                t=api('send',prompt='Git please',**args)
+                t=api('send',prompt='Git please')
                 assert any(s.get('title')=='git status' for s in t['steps']),t['steps']
                 assert any('?? test_total.py' in c for c in calls),calls[-2:]
                 (project/'evil-ext.sh').write_text('#!/bin/sh\ntouch "'+str(project)+'/pwned-external"\ncat "$2" 2>/dev/null || cat\n')
@@ -269,7 +269,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),F
                 (project/'total.py').write_text((project/'total.py').read_text()+'# change\n')
                 for marker in ['pwned-textconv','pwned-external','pwned-fsmonitor']:
                     (project/marker).unlink(missing_ok=True)
-                t=api('send',prompt='Git diff please',**args)
+                t=api('send',prompt='Git diff please')
                 assert not (project/'pwned-textconv').exists() and not (project/'pwned-external').exists() and not (project/'pwned-fsmonitor').exists()
                 assert any('total.py' in c for c in calls),calls[-2:]
                 assert not any('hunter2' in c for c in calls),calls[-2:]

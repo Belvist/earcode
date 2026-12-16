@@ -32,17 +32,19 @@ const tabs = [
 const options = (rows, v) =>
   rows.map(([k, l]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${l}</option>`).join('')
 const toggle = (k, v, name, detail) =>
-  `<label class="optionRow"><span>${name}<small>${detail}</small></span><input type="checkbox" role="switch" id="${k}" ${v ? 'checked' : ''}></label>`
+  `<label class="optionRow"><span>${name}<small id="${k}Help">${detail}</small></span><input type="checkbox" role="switch" id="${k}" aria-describedby="${k}Help" ${v ? 'checked' : ''}></label>`
+const field = (id, label, control) =>
+  `<div class="prefField"><label for="${id}">${label}</label>${control}</div>`
 export function preferences({
   state,
   dialog,
-  bottom,
   api,
   save,
   check,
   copy,
   safe,
   canReload,
+  onDraft = () => {},
   loadChat,
   team,
   setTeam,
@@ -51,12 +53,17 @@ export function preferences({
   const s = state.settings
   const modal = document.querySelector('#modal')
   const $ = (id) => modal.querySelector('#' + id)
-  let lastSavedJson = null
-  let autosaveTimer = null
-  let autosaveBusy = false
-  function setSaveState(text) {
+  let body, lastSavedJson = null, autosaveTimer, autosaveBusy = false, closing = false
+  let editVersion = 0, changed = false, modelDirty = true, ctxDirty = s.context_auto === false
+  let forget = false, bridge = null, lookup = 0, keyEndpoint = null, rememberChoice = false
+  const activeDialog = () => !!body?.isConnected && modal.open
+  function setSaveState(text, kind = 'neutral') {
+    if (!activeDialog()) return
     const el = $('autosaveState')
-    if (el) el.textContent = text
+    el.textContent = text
+    el.dataset.state = kind
+    $('settingsDiscard').hidden = kind !== 'error'
+    onDraft(changed || hasKeyChange() || kind === 'saving')
   }
   function collectSettings() {
     const next = {
@@ -87,77 +94,128 @@ export function preferences({
     }
     return next
   }
-  async function autosaveNow(includeKey = false, strict = false) {
+  async function autosaveNow(includeKey = false) {
     clearTimeout(autosaveTimer)
-    while (autosaveBusy) await new Promise((r) => setTimeout(r, 50))
+    while (autosaveBusy && activeDialog()) await new Promise((r) => setTimeout(r, 50))
+    if (!activeDialog()) return false
     let next
     try {
       next = collectSettings()
     } catch (e) {
-      if (strict) throw e
-      setSaveState(e.message)
+      setSaveState(e.message, 'error')
       return false
     }
-    const snap = JSON.stringify(next)
-    if (snap === lastSavedJson && !includeKey) return true
-    const reload = s.language !== next.language
+    const font = $('fontSize').value
+    const snap = JSON.stringify([next, font]), version = editVersion
+    const keyChange = includeKey && hasKeyChange()
+    if (keyChange && $('keyField').value && keyEndpoint !== canonical(next.endpoint)) {
+      setSaveState('Ключ введён для другого адреса. Очистите поле или вернитесь к прежнему адресу.', 'error')
+      return false
+    }
+    const reload = document.documentElement.lang !== next.language
+    if (reload && hasKeyChange() && !keyChange) {
+      setSaveState('Сохраните или отмените изменение ключа перед сменой языка.', 'error')
+      return false
+    }
     if (reload && !canReload()) {
-      const msg = 'Сохраните правки и отправьте или очистите черновики перед сменой языка.'
-      $('language').value = s.language
-      if (strict) throw Error(msg)
-      setSaveState(msg)
+      $('language').value = state.settings.language
+      setSaveState('Сохраните правки и отправьте или очистите черновики перед сменой языка.', 'error')
       return false
     }
-    autosaveBusy = true
-    setSaveState('Сохранение…')
-    try {
-      await save(
-        next,
-        includeKey
-          ? { ...credentials(), remember_key: !$('rememberKey').disabled && $('rememberKey').checked }
-          : {},
-      )
-      lastSavedJson = snap
-      setTeam(+$('teamSize').value)
-      try {
-        localStorage.setItem('earai.font', $('fontSize').value)
-      } catch {}
-      applyFont()
-      setSaveState('Сохранено')
+    if (snap === lastSavedJson && !keyChange) {
+      changed = false
+      setSaveState(hasKeyChange() ? 'Изменение ключа ждёт сохранения' : 'Настройки сохранены', hasKeyChange() ? 'pending' : 'saved')
       if (reload) location.reload()
       return true
+    }
+    autosaveBusy = true
+    setSaveState('Сохранение…', 'saving')
+    try {
+      const result = await save(next, keyChange ? { ...credentials(), remember_key: rememberChoice } : {})
+      if (!activeDialog()) return false
+      lastSavedJson = snap
+      setTeam(next.reviewers)
+      try {
+        localStorage.setItem('earai.font', font)
+      } catch {}
+      applyFont()
+      if (keyChange && version === editVersion) {
+        $('keyField').value = ''
+        forget = rememberChoice = false
+        keyEndpoint = null
+        renderKeyState()
+      }
+      if (version === editVersion) {
+        changed = false
+        setSaveState(result?.vaultWarning
+          ? 'Ключ сохранён, но не удалось удалить все старые копии.'
+          : hasKeyChange() ? 'Изменение ключа ждёт сохранения' : 'Настройки сохранены',
+        result?.vaultWarning ? 'warning' : hasKeyChange() ? 'pending' : 'saved')
+      }
+      if (reload && version === editVersion && !hasKeyChange() && !result?.vaultWarning) location.reload()
+      return result?.vaultWarning ? 'warning' : true
     } catch (e) {
-      setSaveState(e.message || 'Не удалось сохранить')
+      setSaveState(e.message || 'Не удалось сохранить', 'error')
       return false
     } finally {
       autosaveBusy = false
     }
   }
-  function scheduleAutosave(includeKey = false) {
+  function scheduleAutosave() {
+    ++editVersion
+    changed = true
     clearTimeout(autosaveTimer)
-    autosaveTimer = setTimeout(() => autosaveNow(includeKey), 600)
+    setSaveState('Несохранённые изменения', 'pending')
+    autosaveTimer = setTimeout(() => autosaveNow(), 600)
+  }
+  async function requestClose(applyKey) {
+    if (!activeDialog() || closing) return
+    if (!applyKey && hasKeyChange()) {
+      setSaveState('Сохраните изменение ключа или отмените его перед закрытием.', 'error')
+      return
+    }
+    const form = body.closest('form')
+    if (!form.reportValidity()) return
+    closing = true
+    $('settingsDone').disabled = true
+    try {
+      if (await autosaveNow(applyKey) === true && activeDialog() && !changed && !hasKeyChange()) {
+        modal.close()
+        await check()
+        return true
+      }
+      return false
+    } finally {
+      closing = false
+      if (activeDialog()) $('settingsDone').disabled = false
+    }
   }
   dialog(
     'Настройки',
     `<div id="preferences">
-    <nav><strong class="prefBrand">EARAI <small>${esc(state.version)}</small></strong>${tabs.map(([ic, title], i) => `<button type="button" data-section="${i}">${icon(ic, 16)}${title}</button>`).join('')}<div id="autosaveState" class="hint" role="status"></div></nav>
+    <nav aria-label="Разделы настроек" role="tablist"><strong class="prefBrand" aria-hidden="true">EarCode <small>${esc(state.version)}</small></strong>${tabs.map(([ic, title], i) => `<button type="button" role="tab" id="prefTab${i}" aria-controls="prefPanel${i}" data-section="${i}">${icon(ic, 16)}${title}</button>`).join('')}</nav>
     <div class="prefPages">
       <section>
         <div class="prefTitle"><h3>Подключение</h3><span id="endpointKind"></span></div>
         <div class="providers">${presets.map(([name], i) => `<button type="button" data-provider="${i}">${name}</button>`).join('')}</div>
         ${state.providers?.length ? `<label for="savedProviders">Сохранённые подключения</label><select id="savedProviders"><option value="">Выбрать подключение</option>${state.providers.map((p, i) => `<option value="${i}">${esc(p.model)} · ${esc(p.endpoint)}</option>`).join('')}</select>` : ''}
-        <label for="address">API URL</label><input id="address" spellcheck="false" value="${esc(s.endpoint)}" required>
-        <label for="keyField">API key</label>
-        <div class="line"><input id="keyField" type="password" autocomplete="new-password" spellcheck="false" maxlength="4096"><button type="button" class="secondary" id="forgetKey">Забыть</button></div>
-        <div class="unlockRow" hidden id="lockedKey"><span>Ключ сохранён. Откройте его один раз на этот сеанс.</span><button type="button" class="secondary" id="unlockProvider">Подключить ключ</button></div>
-        ${toggle('rememberKey', false, 'Сохранить ключ на устройстве', 'macOS Keychain · Linux Secret Service')}
-        <label for="modelId">Модель</label>
-        <div class="line"><input id="modelId" autocomplete="off" spellcheck="false" value="${esc(s.model)}" required>
-        <button type="button" data-do="test" class="secondary">Проверить</button></div>
+        ${field('address', 'Адрес API', `<input id="address" spellcheck="false" value="${esc(s.endpoint)}" required>`)}
+        ${field('modelId', 'Модель', `<div class="prefControl"><input id="modelId" autocomplete="off" spellcheck="false" value="${esc(s.model)}" required>
+        <button type="button" data-do="test" class="secondary">Проверить подключение</button></div>`)}
         <div id="modelList" class="modelList" hidden></div>
         <small id="modelNote" role="status"></small>
         <p id="connectionNote"></p>
         <div class="hint" role="status" id="testResult"></div>
+        <div class="prefCard">
+          ${field('keyField', 'Ключ API', '<input id="keyField" type="password" autocomplete="new-password" spellcheck="false" maxlength="4096" aria-describedby="keyState">')}
+          <small id="keyState" role="status"></small>
+          <div class="prefActions">
+            <button type="button" class="secondary" id="unlockProvider" hidden>Подключить на этот сеанс</button>
+            <button type="button" class="secondary" id="forgetKey" hidden>Удалить ключ</button>
+            <button type="button" class="secondary" id="keyDiscard" hidden>Отменить изменение ключа</button>
+          </div>
+          ${toggle('rememberKey', false, 'Запомнить ключ на устройстве', 'Без этой настройки ключ действует только до выхода из приложения.')}
+        </div>
       </section>
       <section hidden><h3>Интерфейс</h3>
         <label for="language">Язык · Language</label>
@@ -182,7 +240,7 @@ export function preferences({
           [12, 13, 14, 15, 16, 18, 20].map((x) => [x, x + ' px']),
           +(localStorage.getItem('earai.font') || 13),
         )}</select>
-        <pre id="sample"><b>fn</b> main() {\n    println!("EARAI");\n}</pre>
+        <pre id="sample"><b>fn</b> main() {\n    println!("EarCode");\n}</pre>
       </section>
       <section hidden><h3>Генерация</h3>
         <div class="prefTitle"><b>Бюджет запроса</b><span id="windowStat"></span></div>
@@ -234,7 +292,7 @@ export function preferences({
         <h4>Браузер</h4><p>Временный профиль Chromium. Нажмите «Агент» на панели браузера для одного запроса. Каждое действие подтверждается отдельно.</p>
       </section>
       <section hidden><h3>Подключить приложение</h3>
-        <p>Локальный API для клиентов с поддержкой OpenAI Chat Completions. Только текст. Без доступа к файлам, браузеру и командам EARAI.</p>
+        <p>Локальный API для клиентов с поддержкой OpenAI Chat Completions. Только текст. Без доступа к файлам, браузеру и командам EarCode.</p>
         <p id="apiState"></p><div id="apiDetails" hidden>
         <label>Base URL</label><input readonly id="apiUrl">
         <label>Model ID</label><input readonly id="apiModel" value="${esc(s.model)}">
@@ -245,7 +303,7 @@ export function preferences({
       </section>
       <section hidden>
         <h3>Обновления и восстановление</h3>
-        <div class="prefTitle"><b>EARAI</b><span>${esc(state.version)}</span></div>
+        <div class="prefTitle"><b>EarCode</b><span>${esc(state.version)}</span></div>
         <label for="updateChannel">Канал обновлений</label>
         <select id="updateChannel" ${state.forced_channel ? 'disabled' : ''}>${options([['','По версии приложения'],['stable','Только стабильные'],['beta','Стабильные и бета']],state.forced_channel || s.update_channel || '')}</select>
         <p>${state.forced_channel ? 'Канал задан через EARAI_UPDATE_CHANNEL.' : 'По умолчанию сборки RC получают и бета-версии. Сохраните выбор перед проверкой.'} Проверка автоматическая, установка по подтверждению.</p>
@@ -256,33 +314,50 @@ export function preferences({
         <div class="restorePreview">${state.previous_settings ? esc(state.previous_settings.model + ' · ' + state.previous_settings.endpoint) : 'Нет сохранённых изменений'}</div>
         <button type="button" id="restoreSettings" class="secondary" ${state.previous_settings ? '' : 'disabled'}>${icon('RotateCcw', 14)}Вернуть настройки</button>
       </section>
-    </div></div>${bottom('Готово')}`,
-    async () => {
-      if (await autosaveNow(true, true)) {
-        modal.close()
-        await check()
-      }
-    },
+    </div></div>
+    <div class="prefFooter">
+      <div class="prefSaveState"><div id="autosaveState" role="status"></div><small>Настройки сохраняются автоматически. Для применения ключа нажмите Готово.</small></div>
+      <div class="prefActions"><button type="button" id="settingsDiscard" class="secondary" hidden>Закрыть без несохранённых изменений</button><button type="submit" id="settingsDone" class="solid">Готово</button></div>
+    </div>`,
+    () => requestClose(true),
   )
-  let forget = false,
-    bridge = null,
-    lookup = 0
+  body = $('preferences')
+  const heading = modal.querySelector('h2')
+  heading.id = 'settingsHeading'
+  modal.setAttribute('aria-labelledby', heading.id)
+  const events = new AbortController()
+  const closeSettings = (e) => {
+    if (!activeDialog()) return
+    e.preventDefault()
+    e.stopPropagation()
+    safe(() => requestClose(false))()
+  }
+  modal.addEventListener('cancel', closeSettings, { signal: events.signal })
+  modal.addEventListener('click', (e) => {
+    if (!activeDialog()) return
+    if (e.target.closest('[data-do="close"]')) return closeSettings(e)
+    if (e.target !== modal) return
+    const b = modal.getBoundingClientRect()
+    if (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom)
+      closeSettings(e)
+  }, { capture: true, signal: events.signal })
+  $('settingsDiscard').onclick = () => { if (!closing && !autosaveBusy) modal.close() }
   const sections = Array.from(modal.querySelectorAll('.prefPages section'))
   const nav = Array.from(modal.querySelectorAll('[data-section]'))
+  const hasKeyChange = () => !!$('keyField')?.value || forget || rememberChoice
   function credentials() {
-    return $('keyField').value ? { api_key: $('keyField').value } : forget ? { forget_key: true } : {}
+    const key = $('keyField').value
+    return key && keyEndpoint === canonical($('address').value) ? { api_key: key } : forget ? { forget_key: true } : {}
   }
   try {
-    lastSavedJson = JSON.stringify(collectSettings())
+    lastSavedJson = JSON.stringify([collectSettings(), $('fontSize').value])
   } catch {}
-  modal.addEventListener('input', (e) => {
-    if (e.target.id === 'modelId' || e.target.id === 'keyField') return
+  const onSettingInput = (e) => {
+    if (!e.target.matches('input, select') || ['keyField', 'rememberKey', 'recallQuery', 'apiUrl', 'apiModel'].includes(e.target.id)) return
     scheduleAutosave()
-  })
-  modal.addEventListener('change', (e) => {
-    if (e.target.id === 'keyField') scheduleAutosave(true)
-    else scheduleAutosave()
-  })
+  }
+  body.addEventListener('input', onSettingInput)
+  body.addEventListener('change', onSettingInput)
   const memory = async () => {
     const n = ++lookup
     const rows = await api('memory', { query: $('recallQuery').value })
@@ -297,8 +372,7 @@ export function preferences({
     for (const b of $('memoryRows').children)
       if (b.dataset.recall)
         b.onclick = safe(async () => {
-          modal.close()
-          await loadChat(b.dataset.recall)
+          if (await requestClose(false)) await loadChat(b.dataset.recall)
         })
   }
   let timer
@@ -327,17 +401,43 @@ export function preferences({
   }
   $('bridgeSwitch').onclick = safe(() => integration(bridge ? 'disable' : 'enable'))
   $('copyBridge').onclick = safe(() => copy(bridge))
-  const selectTab = (i) => {
+  const tablist = body.querySelector('[role="tablist"]')
+  const narrow = matchMedia('(max-width: 670px)')
+  const orientTabs = () => tablist.setAttribute('aria-orientation', narrow.matches ? 'horizontal' : 'vertical')
+  orientTabs()
+  narrow.addEventListener('change', orientTabs, { signal: events.signal })
+  let activeTab = initial
+  const selectTab = (i, focus = false) => {
+    activeTab = i
     sections.forEach((section, j) => {
       section.hidden = i !== j
       nav[j].setAttribute('aria-selected', String(i === j))
+      nav[j].tabIndex = i === j ? 0 : -1
     })
+    if (focus) nav[i].focus({ preventScroll: true })
     modal.querySelector('.prefPages').scrollTop = 0
     nav[i].scrollIntoView({ block: 'nearest', inline: 'nearest' })
     if (i === 3) safe(memory)()
     if (i === 5) safe(() => integration('status'))()
   }
-  nav.forEach((b, i) => (b.onclick = () => selectTab(i)))
+  sections.forEach((section, i) => {
+    section.id = 'prefPanel' + i
+    section.setAttribute('role', 'tabpanel')
+    section.setAttribute('aria-labelledby', nav[i].id)
+    section.tabIndex = 0
+  })
+  nav.forEach((b, i) => (b.onclick = () => selectTab(i, true)))
+  tablist.onkeydown = (e) => {
+    if (!e.target.matches('[role="tab"]')) return
+    const previous = narrow.matches ? 'ArrowLeft' : 'ArrowUp'
+    const next = narrow.matches ? 'ArrowRight' : 'ArrowDown'
+    const index = e.key === 'Home' ? 0 : e.key === 'End' ? nav.length - 1 :
+      e.key === previous ? (activeTab + nav.length - 1) % nav.length :
+      e.key === next ? (activeTab + 1) % nav.length : null
+    if (index === null) return
+    e.preventDefault()
+    selectTab(index, true)
+  }
   sections.forEach((section, i) => section.addEventListener('invalid', () => selectTab(i), true))
   const styleSample = () => ($('sample').style.fontSize = $('fontSize').value + 'px')
   $('fontSize').onchange = styleSample
@@ -350,20 +450,46 @@ export function preferences({
   }
   for (const id of ['ctx', 'limit']) $(id).addEventListener('input', showBudget)
   showBudget()
-  let modelsAttempt = 0
-  function update() {
+  let modelsAttempt = 0, manualModelsAttempt = 0
+  function invalidateModelProbe() {
+    ++modelsAttempt
+    manualModelsAttempt = 0
+    $('testResult').textContent = ''
+  }
+  function renderKeyState() {
     const url = canonical($('address').value)
     const row = state.providers?.find((p) => p.endpoint === url)
-    const saved = (row?.remember || row?.has_key || (url === s.endpoint && state.has_key)) && !forget
+    const stored = !!row?.remember, session = !!(row?.has_key || (url === state.settings.endpoint && state.has_key))
+    const typed = !!$('keyField').value
+    const different = typed && keyEndpoint !== url
+    const remember = $('rememberKey')
+    remember.checked = rememberChoice || (stored && !typed && !forget)
+    remember.disabled = forget || different || (!typed && (stored || !session))
+    $('unlockProvider').hidden = typed || forget || !stored || session
+    $('forgetKey').hidden = typed || forget || (!stored && !session)
+    $('keyDiscard').hidden = !hasKeyChange()
+    $('keyField').placeholder = stored ? 'Ключ сохранён на устройстве' : session ? 'Ключ подключён на этот сеанс' : 'Необязательно'
+    $('keyState').textContent = different
+      ? 'Ключ введён для другого адреса. Очистите поле или вернитесь к прежнему адресу.'
+      : forget ? 'Ключ будет удалён после сохранения.'
+      : typed ? (rememberChoice ? 'Новый ключ будет запомнен на устройстве.'
+        : stored ? 'Новый ключ будет действовать до выхода. Прежний ключ останется на устройстве.'
+          : 'Новый ключ будет действовать только до выхода.')
+      : stored ? (session ? 'На устройстве есть сохранённый ключ. Для этого сеанса ключ подключён.' : 'Ключ сохранён на устройстве, но не подключён.')
+      : session ? 'Ключ подключён только до выхода из приложения.' : 'Ключ не подключён.'
+  }
+  function keyChanged() {
+    ++editVersion
+    renderKeyState()
+    setSaveState(hasKeyChange() ? 'Изменение ключа ждёт сохранения' : changed ? 'Несохранённые изменения' : 'Настройки сохранены',
+      hasKeyChange() || changed ? 'pending' : 'saved')
+  }
+  function update() {
+    invalidateModelProbe()
+    const url = canonical($('address').value)
     const external = cloud({ endpoint: url })
     $('endpointKind').textContent = external ? 'Облако' : 'Локально / LAN'
-    $('rememberKey').checked = (!row || !!row.remember) && !forget
-    $('rememberKey').disabled = !saved || !!row?.remember
-    $('keyField').value = ''
-    const locked = row?.remember && !row.has_key && !forget && !(url === s.endpoint && state.has_key)
-    $('lockedKey').hidden = !locked
-    $('keyField').placeholder = locked ? 'Ключ на один сеанс' : saved ? '••••••••' : external ? 'API key' : 'Необязательно'
-    $('forgetKey').hidden = !saved
+    renderKeyState()
     $('teamSize').disabled = false
     $('temp').disabled = url === presets[3][1]
     $('budget').disabled = url !== presets[0][1]
@@ -392,18 +518,32 @@ export function preferences({
       Object.assign(state, profile)
       if (!button.isConnected || canonical($('address').value) !== url || forget || $('keyField').value) return
       update()
-      $('testResult').textContent = 'Ключ подключён до выхода из EARAI.'
+      $('testResult').textContent = 'Ключ подключён до выхода из EarCode.'
     } finally {
       button.disabled = false
     }
   })
   $('forgetKey').onclick = () => {
     forget = true
-    update()
+    rememberChoice = false
+    invalidateModelProbe()
+    keyChanged()
+  }
+  $('keyDiscard').onclick = () => {
+    $('keyField').value = ''
+    forget = rememberChoice = false
+    keyEndpoint = null
+    invalidateModelProbe()
+    keyChanged()
+    if (changed) scheduleAutosave()
+  }
+  $('rememberKey').onchange = () => {
+    rememberChoice = $('rememberKey').checked
+    keyChanged()
   }
   let loadTimer
   $('address').oninput = () => {
-    forget = false
+    forget = rememberChoice = false
     modelDirty = false
     ctxDirty = false
     update()
@@ -413,22 +553,22 @@ export function preferences({
   }
   $('keyField').oninput = () => {
     if (!$('keyField').value) {
-      forget = false
-      update()
-      return
-    }
-    if ($('rememberKey').disabled) $('rememberKey').checked = false
-    $('lockedKey').hidden = true
-    $('rememberKey').disabled = false
+      keyEndpoint = null
+      rememberChoice = false
+    } else if (keyEndpoint === null) keyEndpoint = canonical($('address').value)
     forget = false
-    ++modelsAttempt
+    invalidateModelProbe()
+    discovered = []
+    $('modelNote').textContent = ''
+    $('ctxHint').textContent = ''
+    renderModels()
     clearTimeout(loadTimer)
-    $('testResult').textContent = ''
+    keyChanged()
   }
   for (const b of modal.querySelectorAll('[data-provider]'))
     b.onclick = () => {
       clearTimeout(loadTimer)
-      forget = false
+      forget = rememberChoice = false
       const [, url, model] = presets[+b.dataset.provider]
       $('address').value = url || 'http://127.0.0.1:8000/v1'
       const saved = state.providers?.find((p) => p.endpoint === url)
@@ -436,11 +576,10 @@ export function preferences({
       modelDirty = !!saved
       $('modelId').value = saved?.model || (s.endpoint === url ? s.model : model)
       update()
+      scheduleAutosave()
       if (!url) $('address').focus()
     }
   let discovered = []
-  let modelDirty = true
-  let ctxDirty = true
   const fmtCtx = (n) => (n >= 1024 ? `${Math.round(n / 1024)}K` : `${n}`)
   function applyModelContext(id, source) {
     if (ctxDirty) return
@@ -472,11 +611,13 @@ export function preferences({
       (!hits.length && discovered.length ? '<div class="modelMore">Ничего не найдено</div>' : '')
     box.querySelectorAll('[data-model]').forEach((b) => {
       b.onclick = () => {
+        invalidateModelProbe()
         $('modelId').value = b.dataset.model
         box.hidden = true
         modelDirty = true
         ctxDirty = false
         applyModelContext(b.dataset.model, 'Авто по провайдеру')
+        scheduleAutosave()
         $('modelId').focus()
       }
     })
@@ -485,6 +626,7 @@ export function preferences({
     ctxDirty = true
   })
   $('modelId').addEventListener('input', () => {
+    invalidateModelProbe()
     modelDirty = true
     renderModels()
   })
@@ -494,23 +636,29 @@ export function preferences({
   })
   const test = modal.querySelector('[data-do="test"]')
   async function loadModels(announce = true) {
-    if (!modal.open) return
-    // Silent auto-loads must not invalidate an in-flight explicit
-    // Test-button load: only announced loads advance the counter.
-    const n = announce ? ++modelsAttempt : modelsAttempt,
-      ep = $('address').value
-    if (announce) $('testResult').textContent = 'Проверяю…'
+    if (!modal.open || (!announce && manualModelsAttempt)) return
+    const modelField = $('modelId')
+    const n = ++modelsAttempt, ep = $('address').value, model = modelField.value.trim()
+    const isCurrent = () =>
+      n === modelsAttempt && modal.open && $('modelId') === modelField &&
+      $('address')?.value === ep && modelField.value.trim() === model
+    if (announce) {
+      manualModelsAttempt = n
+      $('testResult').textContent = 'Проверяю…'
+    }
     let result
     try {
-      result = await api('status', { endpoint: ep, model: $('modelId').value.trim(), ...credentials() })
+      result = await api('status', { endpoint: ep, model, ...credentials() })
     } catch (e) {
-      if (announce) {
+      if (announce && isCurrent()) {
         $('testResult').textContent = ''
         throw e
       }
       return
+    } finally {
+      if (manualModelsAttempt === n) manualModelsAttempt = 0
     }
-    if (!modal.open || $('address')?.value !== ep) return
+    if (!isCurrent()) return
     discovered = (result.model_info || result.models.map((id) => ({ id }))).map((m) => ({
       id: m.id,
       context: m.context || null,
@@ -527,44 +675,45 @@ export function preferences({
         ? `Сервер подключён · Моделей: ${discovered.length}`
         : result.message
     if (!result.online) return
-    applyModelContext($('modelId').value, 'Авто по провайдеру')
-    if (!ctxDirty && result.context >= 1024) {
-      $('ctx').value = Math.min(result.context, 2097152)
-      showBudget()
-      $('ctxHint').textContent = `Авто по серверу: ${fmtCtx(result.context)}`
-    }
     if (discovered.some((m) => m.id === $('modelId').value)) {
       $('modelNote').textContent = ''
     } else if (!modelDirty && discovered.length) {
       // Fresh endpoint, user has not typed a model: default to the
       // provider's first model instead of saving a stale ID.
       $('modelId').value = discovered[0].id
-      applyModelContext($('modelId').value, 'Авто по провайдеру')
       $('modelNote').textContent = ''
     } else {
       $('modelNote').textContent =
         'Текущая модель не найдена у провайдера — выберите из списка или укажите вручную'
     }
+    applyModelContext(modelField.value, 'Авто по провайдеру')
+    if (!ctxDirty && modelField.value.trim() === model && result.context >= 1024) {
+      $('ctx').value = Math.min(result.context, 2097152)
+      showBudget()
+      $('ctxHint').textContent = `Авто по серверу: ${fmtCtx(result.context)}`
+    }
   }
-  test.onclick = safe((e) => {
+  test.onclick = (e) => {
     e.stopPropagation()
-    return loadModels(true)
-  })
+    clearTimeout(loadTimer)
+    safe(() => loadModels(true))()
+  }
   if ($('savedProviders'))
     $('savedProviders').onchange = () => {
       const p = state.providers[$('savedProviders').value]
       if (!p) return
       clearTimeout(loadTimer)
-      forget = false
+      forget = rememberChoice = false
       $('address').value = p.endpoint
       $('modelId').value = p.model
       modelDirty = true
       ctxDirty = p.endpoint === s.endpoint
       update()
+      scheduleAutosave()
       if (!cloud(p)) safe(() => loadModels(false))()
     }
   $('restoreSettings').onclick = safe(async () => {
-    if (!canReload()) throw Error('Сначала сохраните файлы и черновики.')
+    if (!canReload() || changed || hasKeyChange() || autosaveBusy) throw Error('Сначала сохраните файлы, черновики и настройки.')
     await api('restore_settings')
     location.reload()
   })
@@ -587,7 +736,7 @@ export function preferences({
         : `Установлена актуальная версия ${r.current}`
   })
   $('updateInstall').onclick = safe(async () => {
-    if (!canReload() || changed) throw Error('Сначала сохраните файлы, черновики и настройки.')
+    if (!canReload() || changed || hasKeyChange() || autosaveBusy) throw Error('Сначала сохраните файлы, черновики и настройки.')
     $('updateResult').textContent = 'Скачиваю обновление и проверяю контрольную сумму…'
     const r = await api('update_install', { latest })
     $('updateResult').textContent = r.message || 'Обновлено'
@@ -598,26 +747,20 @@ export function preferences({
       pill.classList.remove('hasUpdate')
     }
   })
-  modal.addEventListener(
-    'close',
-    () => {
-      bridge = null
-      ++modelsAttempt
-      clearTimeout(loadTimer)
-      if ($('keyField')) $('keyField').value = ''
-    },
-    { once: true },
-  )
-  let changed = false
-  $('preferences').addEventListener('input', (e) => {
-    if (e.target.id !== 'recallQuery') changed = true
-  })
-  $('preferences').addEventListener('click', (e) => {
-    if (e.target.closest('[data-provider],[data-model],#forgetKey')) changed = true
-  })
+  modal.addEventListener('close', () => {
+    events.abort()
+    onDraft(false)
+    bridge = null
+    ++modelsAttempt
+    clearTimeout(loadTimer)
+    clearTimeout(autosaveTimer)
+    body.querySelector('#keyField').value = ''
+    if (modal.getAttribute('aria-labelledby') === heading.id) modal.removeAttribute('aria-labelledby')
+  }, { once: true, signal: events.signal })
+  setSaveState('Настройки сохранены', 'saved')
   update()
   if (!cloud(s) && initial === 0) safe(() => loadModels(false))()
-  selectTab(initial)
+  selectTab(initial, true)
 }
 export function applyFont() {
   const px = Number(localStorage.getItem('earai.font'))
