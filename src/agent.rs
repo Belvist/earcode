@@ -1643,10 +1643,18 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
             .unwrap_or("");
         let mut step = json!({"id":call.id,"kind":kind,"title":title,"state":"ok","permissions":call.permission.as_ref().ok()});
         let reading = matches!(kind, "read" | "list" | "search");
-        let repeated = reading && recent_reads.repeated(action, pass as usize, &messages[base..]);
-        let outcome = if repeated {
-            Err(anyhow::anyhow!(
-                "Already read this range. Use prior results, choose a different range or finish with a summary."
+        let cached_read = if reading {
+            recent_reads
+                .repeated(action, pass as usize, &messages[base..])
+                .then(|| recent_reads.cached(action))
+                .flatten()
+        } else {
+            None
+        };
+        let outcome = if let Some(cached) = &cached_read {
+            Ok((
+                format!("{cached}\n[cached — already read this range]"),
+                None,
             ))
         } else {
             perform(
@@ -1671,7 +1679,11 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
                 reads_since_write = 0;
             }
             if reading {
-                recent_reads.record(action, pass as usize);
+                recent_reads.record(
+                    action,
+                    pass as usize,
+                    outcome.as_ref().ok().map(|(t, _)| t.as_str()).unwrap_or(""),
+                );
             }
         }
         if matches!(kind, "write" | "edit") && outcome.is_ok() {
@@ -1735,7 +1747,7 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
             json!(result)
         };
         if step["state"] == "ok"
-            && !repeated
+            && cached_read.is_none()
             && seen == 0
             && matches!(
                 kind,

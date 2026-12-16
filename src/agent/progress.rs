@@ -73,7 +73,7 @@ pub(super) fn checkpoint(steps: &[Value]) -> String {
 /// Remember a read only while its complete observation is still in context.
 /// Sequence numbers count appended pairs, including repairs and verifier feedback.
 #[derive(Default)]
-pub(super) struct Reads(BTreeMap<String, usize>);
+pub(super) struct Reads(BTreeMap<String, (usize, String)>);
 
 impl Reads {
     pub(super) fn clear(&mut self) {
@@ -81,7 +81,7 @@ impl Reads {
     }
 
     pub(super) fn repeated(&self, action: &Value, pass: usize, retained: &[Value]) -> bool {
-        let Some(index) = self.0.get(&action.to_string()) else {
+        let Some(&(index, _)) = self.0.get(&action.to_string()) else {
             return false;
         };
         let offset = (pass - index) * 2;
@@ -93,8 +93,15 @@ impl Reads {
             .is_some_and(|s| !s.contains("[truncated untrusted data]") && !s.ends_with('…'))
     }
 
-    pub(super) fn record(&mut self, action: &Value, pass: usize) {
-        self.0.insert(action.to_string(), pass);
+    pub(super) fn cached(&self, action: &Value) -> Option<String> {
+        self.0
+            .get(&action.to_string())
+            .map(|(_, body)| body.clone())
+    }
+
+    pub(super) fn record(&mut self, action: &Value, pass: usize, content: &str) {
+        self.0
+            .insert(action.to_string(), (pass, clip(content, 3500).to_string()));
     }
 }
 
@@ -218,7 +225,7 @@ mod tests {
             json!({}),
             json!({}),
         ];
-        reads.record(&action, 0);
+        reads.record(&action, 0, "body");
         assert!(reads.repeated(&action, 2, &pairs));
         assert!(!reads.repeated(&action, 2, &pairs[2..]));
         pairs[1]["content"] = json!("body…");
