@@ -19,7 +19,7 @@ fi
 export EARAI_EXE="${EARAI_EXE:-$PWD/target/release/earai}"
 suites=("$@")
 if [[ ${#suites[@]} -eq 0 ]]; then
-  suites=(commits access devices autonomy fault_injection security reliability long_tasks steering)
+  suites=(commits access devices autonomy fault_injection security reliability long_tasks steering background)
 fi
 for t in "${suites[@]}"; do
   echo "== tests/$t.py"
