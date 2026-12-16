@@ -121,6 +121,7 @@
           </div>
           <div class="ownerOnly" id="taskTools">
             <button data-do="reviewers"><i data-icon="UsersRound"></i><span>Agents</span><b id="teamCount"></b></button>
+            <button id="linkTasks" data-do="linkTasks" title="Share notes between new tasks in this project" aria-pressed="false" data-icon="MessageSquare"></button>
             <button data-do="recall"><i data-icon="History"></i>Memory</button>
           </div>
           <div id="tree" class="scroll"></div>
@@ -207,12 +208,13 @@
               <button data-do="history" title="Chat history" data-icon="History"></button>
               <button data-do="new" id="new" title="New chat (⌘N)" data-icon="SquarePen"></button>
             </div>
+            <nav id="runTabs" hidden aria-label="Active tasks"></nav>
             <div id="conversation" class="empty">
               <button type="button" id="privateNote" data-do="private" hidden>Temporary session · End</button>
               <div id="messages" class="scroll"></div>
               <div id="composeWrap">
                 <div id="pendingInstruction" role="status" hidden></div>
-                <div id="taskStatus" hidden></div>
+                <details id="taskStatus" hidden><summary></summary><div class="taskBody scroll"></div></details>
                 <div id="composer">
                   <button id="showThread" data-do="panel" title="Expand chat (⌘I)">
                     <span class="mark"></span>

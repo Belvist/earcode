@@ -12,7 +12,7 @@ pub const CLOUD: [&str; 3] = [
     "https://openrouter.ai/api/v1",
 ];
 fn default_background_work() -> bool {
-    true
+    false
 }
 
 fn default_auto_resume() -> bool {
@@ -72,7 +72,7 @@ impl Default for Settings {
             reasoning: 32,
             effort: "off".into(),
             auto_resume: true,
-            background_work: true,
+            background_work: false,
             temperature: 0.2,
             theme: "dark".into(),
             language: "ru".into(),
@@ -123,6 +123,9 @@ fn private_host(host: &str) -> bool {
 #[derive(Default)]
 pub struct TurnProtocol {
     reduced: bool,
+    pub linked: bool,
+    pub commentary: Option<String>,
+    pub analysis: Option<crate::agent::Events>,
 }
 
 fn reduce_payload(payload: &mut Value) {
@@ -132,6 +135,7 @@ fn reduce_payload(payload: &mut Value) {
             "reasoning_budget_tokens",
             "tools",
             "tool_choice",
+            "parallel_tool_calls",
             "reasoning",
             "reasoning_effort",
         ] {
@@ -397,7 +401,16 @@ impl Settings {
         // text-protocol driver endpoint. A server that rejects `tools`
         // gets one retry with the compact JSON protocol, not a failure.
         let schema = (!protocol.reduced && allow_tools && self.endpoint != LOCAL)
-            .then(|| tool_schema(!self.cloud(), self.show_project_file));
+            .then(|| {
+                let mut schema=tool_schema(!self.cloud(), self.show_project_file);
+                if protocol.linked {
+                    schema.as_array_mut().unwrap().push(json!({"type":"function","function":{
+                        "name":"share","description":"Queue a brief note to other linked active project agents. No secrets.",
+                        "parameters":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false}
+                    }}));
+                }
+                schema
+            });
         let native_tools = schema.as_ref().is_some_and(|tools| {
             let cost = (tools.to_string().len() as u64).div_ceil(3);
             cost + u64::from(output) + 64 <= remaining
@@ -405,6 +418,7 @@ impl Settings {
         if native_tools {
             payload["tools"] = schema.unwrap();
             payload["tool_choice"] = json!("auto");
+            payload["parallel_tool_calls"] = json!(false);
         }
         if protocol.reduced {
             reduce_payload(&mut payload);
@@ -429,9 +443,30 @@ impl Settings {
             let response = match sent {
                 Ok(r) => r,
                 Err(e) => {
-                    if attempt < 2 && (e.is_connect() || e.is_timeout()) {
+                    // Local model servers restart/swaps take minutes:
+                    // loopback endpoints get a long retry budget instead
+                    // of killing the turn on first refusal.
+                    let local = Url::parse(&self.endpoint).ok().is_some_and(|u| {
+                        u.host_str().is_some_and(|name| {
+                            name == "localhost"
+                                || name
+                                    .trim_matches(['[', ']'])
+                                    .parse::<std::net::IpAddr>()
+                                    .is_ok_and(|ip| ip.is_loopback())
+                        })
+                    });
+                    let budget = if local { 8 } else { 2 };
+                    if attempt < budget && (e.is_connect() || e.is_timeout()) {
                         attempt += 1;
-                        tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
+                        let delays = [2u64, 5, 10, 20, 40, 60, 60, 60];
+                        let delay = delays[(attempt.min(8) - 1) as usize];
+                        if let Some(tx) = &protocol.analysis {
+                            crate::agent::emit(
+                                tx,
+                                json!({"event":"retry","reason":"connect","delay":delay,"attempt":attempt,"budget":budget}),
+                            );
+                        }
+                        tokio::time::sleep(Duration::from_secs(delay)).await;
                         continue;
                     }
                     return Err(e).context("Нет связи с моделью. Проверьте сервер в настройках.");
@@ -481,6 +516,7 @@ impl Settings {
             ..Default::default()
         };
         let mut received = 0usize;
+        let mut last_analysis = None;
         while let Some(chunk) = match response.chunk().await {
             Ok(Some(chunk)) => Some(chunk),
             Ok(None) => None,
@@ -507,7 +543,18 @@ impl Settings {
         } {
             received += chunk.len();
             ensure!(received <= 12 * 1024 * 1024, "Model response too large");
-            if stream.push(&chunk, &mut update)? {
+            let done = stream.push(&chunk, &mut update)?;
+            if let Some(tx) = &protocol.analysis
+                && (done
+                    || last_analysis.is_none_or(|t: std::time::Instant| {
+                        t.elapsed() >= Duration::from_millis(150)
+                    }))
+                && let Some(note) = stream.analysis_text()
+            {
+                crate::agent::emit(tx, json!({"event":"analysis","text":note}));
+                last_analysis = Some(std::time::Instant::now());
+            }
+            if done {
                 break;
             }
         }
@@ -538,9 +585,30 @@ impl Settings {
             return Err(OutputLimit(usage).into());
         }
         let reported = stream.reported.take();
-        Ok((stream.finish()?, usage, reported))
+        let has_tools = !stream.tools.is_empty();
+        let visible_text = visible(&stream.text).trim();
+        let empty = visible_text.is_empty();
+        protocol.commentary = (has_tools && !empty && stream.ended && !stream.truncated)
+            .then(|| crate::workspace::clip(visible_text, 1600).to_string());
+        match stream.finish() {
+            Ok(text) => Ok((text, usage, reported)),
+            Err(_) if allow_tools && (has_tools || empty) => {
+                protocol.reduced = true;
+                Err(InvalidProposal(usage).into())
+            }
+            Err(e) => Err(e),
+        }
     }
 }
+
+#[derive(Debug)]
+pub struct InvalidProposal(pub Usage);
+impl std::fmt::Display for InvalidProposal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Model returned an empty or invalid tool response. No action ran.")
+    }
+}
+impl std::error::Error for InvalidProposal {}
 
 /// OpenAI-style function schema mirroring the compact JSON tool kinds,
 /// so servers with native tool calling can return structured calls
@@ -1155,6 +1223,7 @@ impl std::error::Error for OutputLimit {}
 
 #[derive(Default)]
 struct Decoder {
+    analysis: String,
     reported: Option<String>,
     usage: Option<Usage>,
     buf: Vec<u8>,
@@ -1166,6 +1235,18 @@ struct Decoder {
     tools_enabled: bool,
 }
 impl Decoder {
+    // Provider-supplied display data only. Never parse as tools or persist in chat history.
+    fn analysis_text(&self) -> Option<&str> {
+        let body = self
+            .text
+            .trim_start()
+            .strip_prefix("<think>")
+            .map(|t| t.split("</think>").next().unwrap_or(""))
+            .unwrap_or(&self.analysis);
+        let body = body.trim();
+        (!body.is_empty())
+            .then(|| &body[body.ceil_char_boundary(body.len().saturating_sub(8192))..])
+    }
     // Decode after complete records arrive. A TCP chunk can split a UTF-8 character.
     fn push(&mut self, bytes: &[u8], update: &mut impl FnMut(&str)) -> Result<bool> {
         self.buf.extend_from_slice(bytes);
@@ -1220,6 +1301,16 @@ impl Decoder {
                 })
             }
             let choice = &data["choices"][0];
+            if let Some(note) = choice["delta"]["reasoning_content"]
+                .as_str()
+                .or_else(|| choice["delta"]["reasoning_summary"].as_str())
+            {
+                self.analysis.push_str(note);
+                if self.analysis.len() > 8192 {
+                    self.analysis
+                        .drain(..self.analysis.ceil_char_boundary(self.analysis.len() - 8192));
+                }
+            }
             if choice["finish_reason"].is_string() || choice["message"].is_object() {
                 self.ended = true;
             }
@@ -1241,10 +1332,10 @@ impl Decoder {
                     .filter(|a| !a.is_empty())
                     .or_else(|| choice["message"]["tool_calls"].as_array());
                 if let Some(calls) = source {
-                    for call in calls {
+                    for (slot, call) in calls.iter().enumerate() {
                         let entry = self
                             .tools
-                            .entry(call["index"].as_u64().unwrap_or(0) as usize)
+                            .entry(call["index"].as_u64().map_or(slot, |index| index as usize))
                             .or_default();
                         if let Some(name) = call["function"]["name"].as_str() {
                             // Fragments append; cumulative snapshots

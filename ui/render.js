@@ -398,6 +398,8 @@ export const modes = {
   chat: ['MessageSquare', 'Чат', 'Отвечает без доступа к проекту'],
 }
 const actions = {
+  share: ['MessageSquare', 'Заметка отправлена'],
+  peer: ['MessageSquare', 'Другой агент'],
   specialist: ['Cpu', 'Рецензент'],
   consult: ['MessageSquare', 'Консультация'],
   verifier: ['ShieldCheck', 'Проверка'],
@@ -435,6 +437,7 @@ function helperResult(s) {
   return `<pre>${esc(text)}</pre>`
 }
 export function stepCard(s) {
+  if (s.kind === 'progress') return `<div class="progressNote">${esc(s.result)}</div>`
   if (s.kind === 'instruction')
     return `<div class="user followup"><div><small>${s.state === 'skipped' ? 'Не передано модели' : 'Уточнение задачи'}</small>${esc(s.result)}</div></div>`
   if (s.kind === 'delegate' || s.kind === 'await_delegate') {
@@ -455,8 +458,6 @@ export function stepCard(s) {
   }
   if (s.state === 'skipped')
     return `<div class="step"><small>Пропущено после уточнения · ${esc(s.title)}</small></div>`
-  if (s.kind === 'plan' && s.items)
-    return `<details class="step taskPlan" open><summary>${icon('ListChecks', 16)}<span>План работы</span><small>${esc(s.title)}</small></summary>${s.items.map((title, i) => `<div class="planItem ${i < s.done ? 'done' : ''}">${i < s.done ? icon('Check', 15) : i + 1} <span>${esc(title)}</span></div>`).join('')}</details>`
   const [ic, title] = Object.hasOwn(actions, s.kind) ? actions[s.kind] : ['File', 'Действие']
   const state = s.blocked
     ? 'Заблокировано'

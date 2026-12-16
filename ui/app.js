@@ -7,6 +7,7 @@ let updateProbedAt = 0
 let updateTag = ''
 let updateProbing = false
 let team = 0
+let liveView = null, activeJobs = [], shareNext = false, jobRequest = 0
 applyFont()
 import { studio } from './studio.js'
 import { symbolRow } from './navigator.js'
@@ -79,6 +80,12 @@ const safe =
       .then(() => fn(...args))
       .catch((e) => error(e.message))
 async function api(op, args = {}, stream = false, signal) {
+  const target = liveView?.background && ['review','stop','steer','lab_run','lab_stop'].includes(op) ? liveView : null
+  // Never send an unscoped Stop while another chat is starting.
+  if (op === 'stop' && target && !target.turn) {
+    target.stopRequested = true
+    return
+  }
   const timeout = remote && op === 'access' ? new AbortController() : null
   const timer = timeout && setTimeout(() => timeout.abort(), 6000)
   const res = await fetch('/api/' + op, {
@@ -87,6 +94,8 @@ async function api(op, args = {}, stream = false, signal) {
     method: 'POST',
     headers: { 'X-EARAI': token, 'Content-Type': 'application/json' },
     body: JSON.stringify({
+      run_turn: target?.turn,
+      run_chat: target?.id,
       root: state.root || undefined,
       private: state.private === true,
       session: remote ? state.session : undefined,
@@ -293,6 +302,11 @@ function renderControls() {
   status.title = connection.online ? state.settings.endpoint : connection.message || 'Настройки подключения'
   for (const id of ['#mode', '#model', '#new', '#project', '#plus', '#effortQuick'])
     $(id).disabled = busy || driverBusy
+  if (liveView?.background && liveView.id) $('#new').disabled = false
+  const share = $('#linkTasks')
+  share.hidden = remote || state.private || mode !== 'agent'
+  share.disabled = !!busy
+  share.setAttribute('aria-pressed', String(liveView?.sharing ?? shareNext))
   $('#send').disabled = driverBusy
   if (remote) $('#model').disabled = $('#project').disabled = true
 }
@@ -397,17 +411,24 @@ function renderChats() {
   $('#find span').textContent = nameOf(state.root) || 'Поиск в проекте'
   $('#crumb').textContent = chat?.title || 'Новый чат'
   $('#crumb').title = chat && !remote ? 'Действия с чатом' : 'История чатов'
+  const tabs = $('#runTabs')
+  tabs.hidden = !activeJobs.some(r => r.id !== chat?.id) || remote || !!state.private
+  tabs.innerHTML = tabs.hidden ? '' : activeJobs.map(r => {
+    const status = r.review ? 'Ждёт ответа' : 'В работе'
+    return `<button data-do="chat" data-value="${esc(r.id)}" aria-current="${chat?.id === r.id}" title="${status} · ${esc(r.title)}">${icon(r.review ? 'MessageSquare' : 'LoaderCircle',13,r.review ? '' : 'spin')}<span class="truncate">${esc(r.title)}</span>${r.review ? '<b>!</b>' : ''}</button>`
+  }).join('')
   $('#history').hidden = !state.chats.length
   $('#chats').innerHTML = state.chats
     .slice(0, 6)
     .map((c) => {
       const time = c.updated ? new Date(c.updated) : null
-      const label = time
+      const job = activeJobs.find((r) => r.id === c.id)
+      const label = job ? (job.review ? 'Ответ' : 'В работе') : time
         ? time.toDateString() === new Date().toDateString()
           ? time.toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' })
           : time.toLocaleDateString('ru', { day: 'numeric', month: 'short' })
         : ''
-      return `<div class="row" role="button" tabindex="0" data-do="chat" data-value="${esc(c.id)}">${icon('MessageSquare', 15)}<span title="${esc(c.title)}">${esc(c.title)}</span><time>${esc(label)}</time>${remote ? '' : btn('chatMenu', 'Ellipsis', 'Действия', c.id)}</div>`
+      return `<div class="row" role="button" tabindex="0" data-do="chat" data-value="${esc(c.id)}">${job ? icon(job.review ? 'CircleDot' : 'LoaderCircle',15,job.review ? '' : 'spin') : icon('MessageSquare', 15)}<span title="${esc(c.title)}">${esc(c.title)}</span><time>${esc(label)}</time>${remote ? '' : btn('chatMenu', 'Ellipsis', 'Действия', c.id)}</div>`
     })
     .join('')
 }
@@ -717,12 +738,13 @@ function setPrompt(text) {
 const pendingPrompts = new Map()
 let chatRequest = 0
 function switchChat(next) {
-  taskStatus()
   const key = chat?.id || ''
   if (input.value || attachments.length)
     pendingPrompts.set(key, { text: input.value, files: attachments.slice() })
   else pendingPrompts.delete(key)
   chat = next
+  $('#taskStatus').open = false
+  taskStatus()
   const draft = pendingPrompts.get(chat?.id || '')
   attachments = draft?.files || []
   showChat()
@@ -732,20 +754,56 @@ function switchChat(next) {
   setPrompt(draft?.text || '')
   if (!drawer.hidden && !currentFile) changes()
 }
+function leaveRun() {
+  const view = liveView
+  if (!view?.background || !view.id) return idle()
+  liveView = activeTurn = null
+  view.reader?.cancel().catch(() => {})
+  busy = false
+  web.clearReview()
+  renderControls()
+}
 function newChat() {
-  idle()
+  leaveRun()
   ++chatRequest
   switchChat(null)
 }
+async function refreshJobs() {
+  if (remote || state.private) return []
+  const n = ++jobRequest
+  const jobs = await api('runs')
+  if (n !== jobRequest || state.private) return activeJobs
+  if (JSON.stringify(activeJobs) !== JSON.stringify(jobs)) {
+    activeJobs = jobs
+    const ids = new Set(jobs.map(r => r.id))
+    state.chats = [...jobs.map(r => state.chats.find(c => c.id === r.id) || r),
+      ...state.chats.filter(c => !ids.has(c.id))]
+    renderChats()
+  }
+  return jobs
+}
 async function loadChat(id) {
-  idle()
   if (!id) return newChat()
+  if (!liveView?.background || !liveView.id) idle()
   const req = ++chatRequest
+  const jobs = await refreshJobs()
   const next = await api('chat', { id })
-  if (req === chatRequest && !busy && !switchingProject) switchChat(next)
+  if (req !== chatRequest || switchingProject) return
+  leaveRun()
+  const job = jobs.find(r => r.id === id)
+  const turn = next.turns.at(-1)
+  if (job && turn && !turn.outcome) {
+    next.turns.pop()
+    switchChat(next)
+    return runView({ prompt: turn.prompt, source: turn, sharing: job.sharing })
+  }
+  switchChat(next)
 }
 const lastSaves = new Map()
 function init(data) {
+  ++jobRequest
+  activeJobs = []
+  shareNext = false
   lastSaves.clear()
   web.resetView()
   autonomous = false
@@ -1171,7 +1229,7 @@ function quote() {
   showChat()
   setPrompt(input.value + (input.value ? '\n' : '') + block)
 }
-function changes(foreground = false) {
+function changes(foreground = false, turnIndex = -1) {
   if (saving || switchingProject) return
   ++readID
   unmount()
@@ -1182,9 +1240,12 @@ function changes(foreground = false) {
   }
   drawer.hidden = false
   $('#changeButton').classList.add('active')
-  const edits = chat?.turns.flatMap((t) => t.steps.filter((s) => s.diff)) || []
+  const turns = turnIndex >= 0 ? [chat.turns[turnIndex]] : chat?.turns || []
+  const edits = turns.flatMap(editsOf)
+  const reverted = turns.flatMap(t => t.steps.filter(s => s.diff && s.state === 'undone'))
   drawer.innerHTML = `<div class="tabBar"><div id="tabs"></div>${btn('search', 'Plus', 'Быстрый переход (⌘K)')}</div>
-    <div class="changes scroll">${edits.length ? [...edits].reverse().map(stepCard).join('') : '<div class="empty-note">В этом чате пока нет правок.</div>'}</div>`
+    <div class="changes scroll">${edits.length || reverted.length ? [...edits].reverse().map(stepCard).join('') : '<div class="empty-note">В этом чате пока нет правок.</div>'}
+      ${reverted.length ? `<div class="activityFacts">Отменённые правки · ${reverted.length}</div>${reverted.reverse().map(stepCard).join('')}` : ''}</div>`
   renderTabs()
   renderFiles()
   fit()
@@ -1261,10 +1322,10 @@ function isAtEnd() {
   return messages.scrollHeight - messages.scrollTop - messages.clientHeight < 110
 }
 function proof(t) {
-  const lastWrite = t.steps.findLastIndex((s) => s.diff && s.state === 'ok')
+  const lastWrite = t.steps.findLastIndex(s => s.diff && s.state === 'ok' && !s.blocked)
   const preview = t.steps[lastWrite]?.lab?.after
   const lastCheck = t.steps.slice(lastWrite + 1).findLast((s) => s.evidence) || preview
-  const count = lastCheck?.evidence.passed
+  const count = lastCheck?.evidence?.passed
   const rows = []
   if (t.memory) rows.push('Записей из памяти · ' + t.memory)
   if (lastWrite >= 0 || lastCheck)
@@ -1297,7 +1358,7 @@ function renderMessages() {
     node.className = 'turn'
     node.innerHTML = `<div class="user"><div>${esc(t.prompt)}</div>${t.files.length ? `<div class="tags">${t.files.map((f) => `<button class="tag" data-do="file" data-value="${esc(f)}">${fileIcon(f)}<span class="truncate">${esc(nameOf(f))}</span></button>`).join('')}</div>` : ''}</div>
       <div class="byline line"><span class="mark"></span>EARAI<button data-do="responseInfo" data-value="${i}" title="Сведения о модели"><span class="truncate">${esc(modelName(t.reported_model || t.model))}</span>${icon('ChevronDown', 12)}</button></div>
-      <div class="steps">${stepHistory(t.steps)}</div>${proof(t)}
+      <div class="steps">${stepHistory(t.steps)}</div>${editLink(t)}${proof(t)}
       <div class="prose"></div><div class="progress"></div>
       ${t.error || interrupted ? `<div class="notice">${interrupted ? 'Задача прервана. Проверьте состояние файлов перед продолжением.' : esc(message(t.error))}${resume ? btn('resume', 'RotateCcw', 'Подготовить продолжение', i, 'Продолжить') : btn('retry', 'RotateCcw', 'Вернуть запрос в поле ввода', i, 'Повторить')}</div>` : ''}
       ${t.elapsed ? `<div class="turnActions line">${t.answer ? btn('copy', 'Copy', 'Скопировать ответ', i) : ''}${t.error ? '' : btn('retry', 'RotateCcw', 'Вернуть запрос в поле ввода', i)}<small>${(t.elapsed / 1000).toFixed(1)} с</small></div>` : ''}`
@@ -1334,45 +1395,102 @@ function timeline(steps) {
   stop()
   return rows
 }
-function stepHistory(events) {
-  const steps = timeline(events)
-  const parts = []
-  for (let i = 0; i < steps.length; ) {
-    const start = i
-    while (i < steps.length && steps[i].state === 'ok' && ['read', 'search', 'list'].includes(steps[i].kind)) i++
-    if (i === start) {
-      parts.push(stepCard(steps[i++]))
-      continue
-    }
-    const group = steps.slice(start, i)
-    const cards = group.map(stepCard).join('')
-    parts.push(group.length < 4 ? cards : `<details class="step scanGroup"><summary>${icon('ListTree',16)}<span>Изучение проекта</span><small>${group.length}</small></summary>${cards}</details>`)
+function observation(s) {
+  return s.state === 'ok' && !s.blocked && ['read','search','list','consult','specialist','git','doctor'].includes(s.kind)
+}
+function analysisGroup(group) {
+  return `<details class="analysisGroup"><summary>${icon('ListTree',15)}Анализ<small>${group.length}</small><span class="truncate">${esc(group.at(-1).title || '')}</span>${icon('ChevronDown',14)}</summary><div class="observations scroll">${group.map(stepCard).join('')}</div></details>`
+}
+function appendObservation(parent, step) {
+  const group = parent.lastElementChild
+  if (!group?.classList.contains('analysisGroup')) {
+    parent.insertAdjacentHTML('beforeend',analysisGroup([step]))
+    return
   }
+  const body = group.lastElementChild
+  body.insertAdjacentHTML('beforeend',stepCard(step))
+  group.querySelector('small').textContent = body.childElementCount
+  group.querySelector('.truncate').textContent = step.title || ''
+}
+function stepHistory(events) {
+  const parts = [], group = []
+  const flush = () => { if (group.length) parts.push(analysisGroup(group.splice(0))) }
+  for (const s of timeline(events)) {
+    if (s.kind === 'plan' && s.items) continue
+    if (observation(s)) group.push(s)
+    else {
+      flush()
+      parts.push(stepCard(s))
+    }
+  }
+  flush()
   return parts.join('')
+}
+function editsOf(turn) {
+  return turn.steps.filter(s => s.diff && s.state === 'ok' && !s.blocked && ['write','edit'].includes(s.kind))
+}
+function editLink(turn) {
+  const edits = editsOf(turn)
+  if (!edits.length) return ''
+  const count = new Set(edits.map(s => s.title)).size
+  const label = turn.autonomous && !turn.outcome ? 'В рабочей копии' : 'Изменения'
+  return `<button class="editLink" data-do="seeEdits" data-value="${chat.turns.indexOf(turn)}">${icon('FilePenLine',14)}${label} · ${count} ${icon('ChevronDown',13)}</button>`
 }
 function taskStatus(turn, pass) {
   const row = $('#taskStatus')
   const pending = $('#pendingInstruction')
   pending.hidden = !activeTurn?.pending.size
   pending.textContent = pending.hidden ? '' : 'Принято · на следующем шаге · ' + [...activeTurn.pending.values()].at(-1)
-  row.hidden = turn?.mode !== 'agent'
-  if (row.hidden) return
-  if (pass) turn.pass = pass
-  const plan = turn.steps.findLast((s) => s.items && s.kind === 'plan' && s.state === 'ok')
-  const title = plan?.items[plan.done] || 'Выполняю задачу'
+  const current = turn || chat?.turns.at(-1)
+  const steps = current?.steps || []
+  const recent = steps.slice(steps.findLastIndex(s => s.kind === 'instruction') + 1)
+  const plan = recent.findLast(s => s.items && s.kind === 'plan' && s.state === 'ok')
+  row.hidden = current?.mode !== 'agent' || (!turn && !plan)
+  if (row.hidden) { row.open = false; return }
+  if (pass) current.pass = pass
   const working = new Set()
-  for (const s of turn.steps) {
-    if (s.kind === 'instruction') working.clear()
+  for (const s of recent) {
     if (s.background) working.add(s.id)
     if (s.job_id) working.delete(s.job_id)
   }
-  $('#teamCount').textContent = String(team + 1 + working.size)
+  $('#teamCount').textContent = String(team + 1 + (turn ? working.size : 0))
   const counter = [
-    working.size && `Помощники · ${working.size}`,
+    turn && working.size && `Помощники · ${working.size}`,
     plan && `${plan.done}/${plan.items.length}`,
-    turn.pass && `Шаг ${turn.pass}`,
+    turn?.pass && `Шаг ${turn.pass}`,
   ].filter(Boolean).join(' · ')
-  row.innerHTML = `${icon(working.size ? 'UsersRound' : 'ListChecks',15)}<span class="truncate" title="${esc(title)}">${esc(title)}</span><small>${counter}</small>`
+  const latest = recent.findLast(s => !['plan','progress','peer'].includes(s.kind))
+  const title = !turn ? 'План работы' : plan?.items[plan.done] || latest?.title || 'План и действия'
+  row.firstElementChild.innerHTML = `${icon(working.size && turn ? 'UsersRound' : 'ListChecks',15)}<span class="truncate" title="${esc(title)}">${esc(title)}</span><small>${counter}</small>${icon('ChevronDown',14)}`
+  const items = plan?.items.map((item,i) => `<div class="planItem ${i < plan.done ? 'done' : i === plan.done ? 'next' : ''}">${i < plan.done ? icon('Check',14) : i+1}<span>${esc(item)}</span></div>`).join('')
+  const body = row.lastElementChild
+  const observations = recent.filter(observation)
+  const files = new Set(observations.filter(s => s.kind === 'read').map(s => s.title))
+  const runs = recent.filter(s => s.kind === 'run' && s.evidence)
+  const facts = [
+    observations.length && 'Анализ · ' + observations.length,
+    files.size && 'Файлов прочитано · ' + files.size,
+    runs.length && 'Команд выполнено · ' + runs.length,
+  ].filter(Boolean).join('  /  ')
+  body.classList.toggle('step', !!plan)
+  body.innerHTML = `<div class="goal">${esc(current.prompt)}</div>
+    ${items || ''}
+    ${facts ? `<div class="activityFacts">${esc(facts)}</div>` : !items ? '<small>Пока нет шагов плана</small>' : ''}
+    ${latest ? `<div class="lastAction">${latest.state === 'ok' ? icon('Check',14) : icon('CircleDot',14)}${esc(latest.title || latest.kind)}</div>` : ''}
+    ${editLink(current)}${proof(current)}`
+}
+function showAnalysis(text) {
+  if (last('.progress .waiting')) last('.progress').replaceChildren()
+  let box = last('.thinking')
+  if (!box) {
+    last('.progress').insertAdjacentHTML('beforebegin', `<details class="thinking"><summary>${icon('LoaderCircle',14)}Размышления модели ${icon('ChevronDown',14)}</summary><pre class="scroll" tabindex="0"></pre></details>`)
+    box = last('.thinking')
+    box.open = !!liveView?.expanded
+  }
+  const pre = box.lastElementChild
+  const follow = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 24
+  pre.textContent = text
+  if (follow) pre.scrollTop = pre.scrollHeight
 }
 function waiting(text) {
   waitingSince = Date.now()
@@ -1480,8 +1598,15 @@ async function send(confirmed = '', remember = false) {
       )
     return
   }
+  return runView({prompt, confirmed, remember, target, sharing: shareNext})
+}
+async function runView({prompt, confirmed, remember, target, source, sharing}) {
   ++chatRequest
-  pendingPrompts.delete(chat?.id || '')
+  const view = liveView = {
+    background: !remote && !state.private && state.settings.mode === 'agent',
+    id: source ? chat.id : '', sharing,
+  }
+  if (!source) pendingPrompts.delete(chat?.id || '')
   showChat()
   taskStatus()
   busy = 'send'
@@ -1489,7 +1614,8 @@ async function send(confirmed = '', remember = false) {
   closeMenu()
   const t = {
     prompt,
-    files: attachments,
+    files: source?.files || attachments,
+    autonomous: source?.autonomous ?? autonomous,
     model: state.settings.model,
     mode: state.settings.mode,
     steps: [],
@@ -1497,9 +1623,11 @@ async function send(confirmed = '', remember = false) {
   }
   if (!chat) chat = { id: '', title: 'Новый чат', turns: [] }
   chat.turns.push(t)
-  attachments = []
-  tags()
-  setPrompt('')
+  if (!source) {
+    attachments = []
+    tags()
+    setPrompt('')
+  }
   renderMessages()
   waiting('Отправляю запрос…')
   let finished = false,
@@ -1514,9 +1642,11 @@ async function send(confirmed = '', remember = false) {
     )
   }
   try {
-    const res = await api(
+    const res = source ? await api('watch', {id: chat.id}, true) : await api(
       'send',
       {
+        background: view.background,
+        sharing: view.background && sharing,
         id: chat.id,
         prompt,
         files: t.files,
@@ -1532,13 +1662,17 @@ async function send(confirmed = '', remember = false) {
     const reader = res.body.getReader(),
       decoder = new TextDecoder(),
       lastSeq = { v: 0 }
+    view.reader = reader
+    if (liveView !== view) return reader.cancel()
     while (true) {
       const { done, value } = await reader.read()
+      if (liveView !== view) return
       if (done) break
       partial += decoder.decode(value, { stream: true })
       const lines = partial.split('\n')
       partial = lines.pop()
       for (const line of lines) {
+        if (liveView !== view) return
         if (!line.trim()) continue
         const e = JSON.parse(line),
           stick = isAtEnd()
@@ -1549,8 +1683,11 @@ async function send(confirmed = '', remember = false) {
         switch (e.event) {
           case 'begin':
             if (remember && confirmed === target) state.cloudConfirmed = target
-            t.turn_id = e.turn_id
-            chat.id = e.id
+            view.turn = t.turn_id = e.turn_id
+            view.id = chat.id = e.id
+            if (view.stopRequested) safe(() => api('stop'))()
+            renderControls()
+            if (view.background) safe(refreshJobs)()
             chat.title = e.title
             state.chats = [
               { id: e.id, title: e.title, updated: Date.now() },
@@ -1574,6 +1711,8 @@ async function send(confirmed = '', remember = false) {
             t.answer = ''
             last('.prose').replaceChildren()
             waiting({
+              connect: `Повтор подключения · ${e.attempt}/${e.budget} · ${e.delay} с`,
+              'inspect-more': 'Сверяю задачу с результатами анализа…',
               stream: 'Связь прервалась. Повторяю запрос…',
               delegate: 'Собираю результаты помощников…',
               repeat: 'Пробую другой подход…',
@@ -1582,8 +1721,16 @@ async function send(confirmed = '', remember = false) {
               inspect: 'Проверяю файлы…',
             }[e.reason] || 'Уточняю формат действия…')
             break
+          case 'analysis':
+            showAnalysis(e.text)
+            break
           case 'thinking':
             if (e.pass) taskStatus(t, e.pass)
+            const thinking = last('.thinking')
+            if (thinking) {
+              view.expanded = thinking.open
+              thinking.remove()
+            }
             waiting('Модель думает…')
             break
           case 'text':
@@ -1598,6 +1745,7 @@ async function send(confirmed = '', remember = false) {
             if (!remote) {
               try {
                 await openFile(e.path)
+                if (liveView !== view) return
                 if (currentFile?.path === e.path) {
                   web.revealCode()
                   editor?.navigation.go(e.line)
@@ -1639,7 +1787,9 @@ async function send(confirmed = '', remember = false) {
             last('.prose').innerHTML = ''
             last('.progress').innerHTML = ''
             const steps = last('.steps')
-            if (e.step.kind === 'await_delegate' && e.step.job_id) {
+            if (e.step.kind === 'plan' && e.step.items) break
+            if (observation(e.step)) appendObservation(steps, e.step)
+            else if (e.step.kind === 'await_delegate' && e.step.job_id) {
               const node = steps.querySelector(`[data-helper="${CSS.escape(e.step.job_id)}"]`)
               const start = t.steps.find((s) => s.id === e.step.job_id)
               const card = stepCard({ ...e.step, task: start?.task })
@@ -1671,7 +1821,7 @@ async function send(confirmed = '', remember = false) {
     if (!finished && chat?.id) {
       try {
         const snap = await api('chat', { id: chat.id })
-        if (snapshotCurrent(snap)) {
+        if (liveView === view && snapshotCurrent(snap)) {
           chat = snap
           finished = true
         }
@@ -1679,11 +1829,12 @@ async function send(confirmed = '', remember = false) {
     }
     if (!finished) throw Error('Соединение прервано')
   } catch (e) {
+    if (liveView !== view) return
     let resynced = false
     if (chat?.id) {
       try {
         const snap = await api('chat', { id: chat.id })
-        if (snapshotCurrent(snap)) {
+        if (liveView === view && snapshotCurrent(snap)) {
           chat = snap
           resynced = true
         }
@@ -1691,14 +1842,19 @@ async function send(confirmed = '', remember = false) {
     }
     if (!resynced) t.error = e.message
   } finally {
-    web.clearReview()
-    activeTurn = null
-    busy = false
-    renderControls()
-    renderMessages()
-    renderChats()
-    safe(check)()
-    if (!drawer.hidden && !currentFile) changes()
+    if (liveView === view) {
+      liveView = null
+      $('#taskStatus').open = false
+      web.clearReview()
+      activeTurn = null
+      busy = false
+      renderControls()
+      renderMessages()
+      renderChats()
+      safe(check)()
+      if (view.background) safe(refreshJobs)()
+      if (!drawer.hidden && !currentFile) changes()
+    }
   }
 }
 function nextChatMenu(anchor, id) {
@@ -1822,6 +1978,12 @@ async function act(el) {
     }
     case 'guide':
       if (!remote) guide({ dialog, state })
+      return
+    case 'linkTasks':
+      idle()
+      shareNext = !shareNext
+      renderControls()
+      toast(shareNext ? 'Новые задачи смогут обмениваться заметками до закрытия сеанса' : 'Обмен для новых задач выключен')
       return
     case 'reviewers':
     case 'recall':
@@ -2004,6 +2166,8 @@ async function act(el) {
     case 'clearTerm':
       $('#termLog').textContent = ''
       return
+    case 'seeEdits':
+      return changes(true, Number(v))
     case 'changes':
       return !drawer.hidden && !currentFile ? returnToTab() : changes(true)
     case 'settings':
@@ -2531,6 +2695,18 @@ safe(async () => {
   const initial = await api('init', { deferFiles: true })
   web = createWeb(initial.browser)
   init(initial)
+  if (!remote) {
+    safe(async () => {
+      const req = chatRequest
+      const jobs = await refreshJobs()
+      if (jobs.length && req === chatRequest && !busy && !chat && !input.value && !launchLab)
+        await loadChat(jobs[0].id)
+    })()
+    setInterval(() => {
+      if (!document.hidden && !state.private && !switchingProject && (activeJobs.length || liveView?.background))
+        refreshJobs().catch(() => {})
+    }, 1600)
+  }
   if (launchLab && !remote) $('#labButton').click()
   else if (initial.welcome && !remote)
     introduction({

@@ -15,10 +15,8 @@ let browser,
   active,
   seq = 0,
   epoch = 0,
-  pending,
-  refs = [],
-  refPage,
-  refEpoch
+  pending
+const observations = new Map()
 let viewport = { width: 960, height: 720 }
 const clean = (s, n = 140) =>
   String(s || '')
@@ -525,14 +523,14 @@ function label(el) {
 }
 const selector =
   'a[href],button,input:not([type=hidden]),textarea,select,summary,[contenteditable=true],[role=button],[role=link],[role=tab],[role=checkbox],[role=menuitem],[role=switch]'
-async function clearRefs() {
-  const old = refs
-  refs = []
-  refPage = undefined
-  await Promise.all(old.map((r) => r.handle.dispose().catch(() => {})))
-}
-async function inspect() {
-  await clearRefs()
+// Element numbers belong to the task that saw them. Another agent's
+// read must neither rebind those numbers nor dispose an approved target.
+async function inspect(task) {
+  const expired = observations.get(task) || (observations.size >= 4 && observations.values().next().value)
+  if (expired) {
+    observations.delete(expired.task)
+    await Promise.all(expired.refs.map((r) => r.handle.dispose().catch(() => {})))
+  }
   const p = focused()
   const list = (await tabs()).map((t) => `${t.id === active ? '*' : ''}Tab ${t.id} ${t.title}`).join('\n')
   if (!p) return 'No tabs. Use open.'
@@ -553,8 +551,7 @@ async function inspect() {
       .slice(0, 65)
       .map((el) => nodes.indexOf(el)),
   )
-  refPage = p
-  refEpoch = epoch
+  const refEpoch = epoch
   const handles = await Promise.all(
     matched.map((i) =>
       p
@@ -575,7 +572,8 @@ async function inspect() {
       return { handle, meta }
     }),
   )
-  refs = items.filter(Boolean)
+  const refs = items.filter(Boolean)
+  observations.set(task, { task, refs, page: p, epoch: refEpoch })
   const body = await p.evaluate(() => {
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
     let text = '',
@@ -619,9 +617,11 @@ async function inspect() {
     .join('\n')
     .slice(0, 7500)
 }
+const previews = new Map()
 function describe(a) {
   const names = {
     read: 'Прочитать страницу',
+    find: 'Найти на странице',
     open: 'Перейти по адресу',
     new: 'Открыть вкладку',
     switch: 'Выбрать вкладку',
@@ -645,13 +645,18 @@ function describe(a) {
     check(p, 'Откройте страницу')
     if (['click', 'hover', 'fill', 'select'].includes(a.action)) {
       check(Number.isInteger(a.id) && a.id > 0)
-      ref = refs[a.id - 1]
-      check(ref && refPage === p && refEpoch === epoch, 'Страница изменилась. Сначала вызовите read.')
+      const seen = observations.get(a.task)
+      ref = seen?.refs[a.id - 1]
+      check(ref && seen.page === p && seen.epoch === epoch, 'Страница изменилась. Сначала вызовите read.')
       detail = `[${a.id}] ${clean(ref.meta.role)} ${clean(ref.meta.text)}`
       if (['fill', 'select'].includes(a.action)) {
         check(typeof a.text === 'string' && a.text.length <= 2000)
         detail += ' → ' + JSON.stringify(a.text)
       }
+    }
+    if (a.action === 'find') {
+      check(typeof a.text === 'string' && a.text.trim() && a.text.length <= 180)
+      detail = a.text
     }
     if (a.action === 'key') {
       check(
@@ -812,7 +817,8 @@ async function run(a, agent, ref) {
   if (!['read', 'frame', 'move', 'size'].includes(action)) epoch++
   if (agent) {
     if (focused() && action !== 'read') await focused().waitForTimeout(220)
-    return { text: await inspect() }
+    const status = action === 'find' ? (found ? 'Match found.\n' : 'No match.\n') : ''
+    return { text: status + (await inspect(a.task)) }
   }
   if (['move', 'scroll', 'type', 'key'].includes(action)) return { input: true }
   const tab = active
@@ -822,7 +828,7 @@ async function run(a, agent, ref) {
     return { patch: true, tab, ...image }
   lastTitles = Date.now()
   let target
-  if (pending?.ref && pending.epoch === epoch && refPage === p) {
+  if (pending?.ref && pending.epoch === epoch && observations.get(pending.a.task)?.page === p) {
     const m = await pending.ref.handle.evaluate(label).catch(() => null)
     if (m && !m.secret && m.w > 0 && m.h > 0 && m.text === pending.ref.meta.text) {
       target = { ticket: pending.ticket, action: pending.caption, x: m.x, y: m.y, w: m.w, h: m.h }
@@ -861,13 +867,24 @@ async function rpc({ kind, args }) {
     }
   }
   if (kind === 'preview') {
-    pending = describe(args)
-    const eligible = ['read', 'scroll', 'hover', 'click', 'fill', 'select'].includes(args.action)
+    // Translate common provider spellings before rendering the exact action for approval.
+    const a = { ...args }
+    if (a.action === 'navigate') a.action = 'open'
+    if (a.action === 'type' && a.id != null) a.action = 'fill'
+    if (a.action === 'switch') a.id ??= a.tab
+    if (/^[1-9][0-9]{0,5}$/.test(String(a.id))) a.id = Number(a.id)
+    if (a.action === 'find') a.text ??= a.query
+    if (a.action === 'select') a.text ??= a.value
+    pending = describe(a)
+    previews.set(pending.ticket, pending)
+    if (previews.size > 8) previews.delete(previews.keys().next().value)
+    const eligible = ['read', 'find', 'scroll', 'hover', 'click', 'fill', 'select'].includes(args.action)
     return { ticket: pending.ticket, details: pending.details, scope: eligible ? autoScope() : null }
   }
   if (kind === 'execute') {
-    const cmd = pending
-    pending = null
+    const cmd = previews.get(args.ticket)
+    previews.delete(args.ticket)
+    if (pending === cmd) pending = null
     check(cmd && cmd.ticket === args.ticket && cmd.epoch === epoch, 'Вкладка изменилась. Действие отменено.')
     await start()
     return run(cmd.a, true, cmd.ref)

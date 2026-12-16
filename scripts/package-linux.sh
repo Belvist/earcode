@@ -17,7 +17,7 @@ mkdir -p "$pw"
 cp -R node_modules/playwright-core/{lib,LICENSE,NOTICE,ThirdPartyNotices.txt,index.js,package.json,browsers.json} "$pw/"
 cp "$binary" README.md README.en.md LAB.md RELEASE.md THIRD_PARTY.txt RUST_NOTICES.txt "$stage/"
 mkdir -p "$stage/docs"
-cp docs/RC7.md docs/RC12.md docs/RC15.md "$stage/docs/"
+cp docs/RC7.md docs/RC12.md docs/RC15.md docs/RC19.md "$stage/docs/"
 archive="dist/EARAI-$version-linux-$arch.tar.gz"
 # Omit builder account names and macOS provenance attributes. GNU tar
 # otherwise logs a warning for each extracted entry during a Linux update.

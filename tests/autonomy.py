@@ -9,6 +9,8 @@ flaky=[0]
 lazy=[0]
 stream_tries=[0]
 parallel_started=[0]
+streak=[0]
+streak_on=[0]
 original="def total(a,b):\n    return a - b\n"
 suite="import unittest\nfrom total import total\nclass T(unittest.TestCase):\n    def test_add(self):self.assertEqual(total(6,3),9)\n"
 class FakeProvider(BaseHTTPRequestHandler):
@@ -31,7 +33,11 @@ class FakeProvider(BaseHTTPRequestHandler):
             return
         joined=" ".join(str(m.get("content","")) for m in messages)
         last_str=str(messages[-1]["content"])
-        if '"text":"Lazy please"' in last_str and lazy[0]==0:
+        if '"text":"Streak please"' in last_str or (streak_on[0] and last_str.startswith("Tool result (read)")):
+            streak_on[0]=1; streak[0]+=1
+            if streak[0]>=10: streak_on[0]=0
+            reply=json.dumps({"tool":"read","path":f"absent-{streak[0]%5}.txt"})
+        elif '"text":"Lazy please"' in last_str and lazy[0]==0:
             lazy[0]=1; reply="All done."
         elif lazy[0]==1 and 'Inspect the project with a single tool' in last_str:
             lazy[0]=2; reply='{"tool":"read","path":"total.py"}'
@@ -97,11 +103,12 @@ class FakeProvider(BaseHTTPRequestHandler):
             3:{"tool":"run","command":"python3 -m unittest"},
             4:"Task complete.",
             5:{"tool":"browser","action":"read"},
-            6:{"tool":"browser","action":"click","id":1},
-            7:"Browser complete.",
-            8:{"tool":"edit","path":"test_total.py","old":"6,3","new":"5,4"},
-            9:"Protected.",
-            10:{"tool":"run","command":"python3 -m unittest"},
+            6:{"tool":"browser","action":"find","query":"Change"},
+            7:{"tool":"browser","action":"click","id":"1"},
+            8:"Browser complete.",
+            9:{"tool":"edit","path":"test_total.py","old":"6,3","new":"5,4"},
+            10:"Protected.",
+            11:{"tool":"run","command":"python3 -m unittest"},
             }.get(step,"Done.")
             if not isinstance(reply,str):reply=json.dumps(reply)
         self.send_response(200)
@@ -193,11 +200,12 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),F
                 th.join(30)
                 assert not th.is_alive() and events[-1]['event']=='end',events[-3:]
                 t=events[-1]['chat']['turns'][-1]
-                assert len(t['steps'])==2,t['steps']
-                assert t['steps'][0].get('automatic') is True,t['steps']
-                assert not t['steps'][1].get('automatic'),t['steps']
+                assert len(t['steps'])==3,t['steps']
+                assert all(s.get('automatic') for s in t['steps'][:2]),t['steps']
+                assert 'Match found.' in calls[6],calls[6]
+                assert not t['steps'][2].get('automatic'),t['steps']
                 assert api('browser',action='frame')['tabs'][0]['title']=='Clicked'
-                assert 'Local result' in calls[6]
+                assert 'Local result' in calls[7]
                 t=api('send',prompt='Modify existing test',**args)
                 assert t['steps'][0]['state']=='error' and (project/'test_total.py').read_text()==suite
                 api('undo',id=first,step=turn['steps'][1]['id'])
@@ -295,6 +303,10 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),F
                 assert any(s['kind']=='await_delegate' for s in t['steps']),t['steps']
                 assert any('Subagent report' in str(s.get('result','')) for s in t['steps']),t['steps']
                 assert t['answer']=='Parallel done.',t
+                t=api('send',prompt='Streak please',**args)
+                assert t['outcome']=='incomplete',t
+                assert 'подряд' in t['error'],t['error']
+                assert streak[0]==10,streak
                 brow_body=json.dumps({'prompt':'Browser please',**args}).encode()
                 brow_req=urllib.request.Request(base+'api/send',data=brow_body,headers={'X-EARAI':token,'Content-Type':'application/json'})
                 brow_events=[];brow_review={}

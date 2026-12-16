@@ -84,4 +84,11 @@ and [threat model](THREAT_MODEL.md) for coverage and residual risks.
 
 ## 2026-12-15 rc.19: background continuity
 
-- A background cycle (Settings → Security, default on) wakes when the owner has been idle and no turn is running: interrupted turns resume first, otherwise one bounded self-check/improvement turn runs in its own chat. Three consecutive failures disable it automatically. Env overrides: EARAI_BG_IDLE_SECS / EARAI_BG_INTERVAL_SECS. Verified locally: cargo test, clippy/fmt, npm build, background/autonomy/reliability/steering/long_tasks/ui/beta suites.
+- A background cycle (Settings → Security, off by default in new profiles) wakes when the owner has been idle and no turn is running: interrupted turns resume first, otherwise one bounded self-check/improvement turn runs in its own chat. Three consecutive failures disable it automatically. Env overrides: EARAI_BG_IDLE_SECS / EARAI_BG_INTERVAL_SECS. Verified locally: cargo test, clippy/fmt, npm build, background/autonomy/reliability/steering/long_tasks/ui/beta suites.
+
+## 2026-12-16 rc.20: agent stall hardening
+
+- Error-streak stop raised 4→10 (legitimate debugging tries fail often); repeated-action window still catches true loops.
+- Loopback model servers get a long connect-retry budget (8 attempts, backed-off delays up to 257 seconds of backoff in total) instead of dying on first connection refusal while the local server restarts.
+- After 12 successful inspection steps, explicit requests to modify files get a scope reminder. A follow-up resets the counter. Read-only investigations receive no prompt to edit.
+- Incomplete turns are written to logs/app.log. Verified locally: cargo test, clippy/fmt, autonomy (incl. error-streak scenario)/beta/long_tasks/steering/reliability suites.

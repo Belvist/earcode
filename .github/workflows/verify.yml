@@ -86,7 +86,7 @@ jobs:
       - run: |
           export EARAI_EXE=$PWD/target/release/earai
           node tests/network.cjs
-          for t in access devices autonomy commits lab preview ui layout beta browser performance scroll clarity fault_injection security reliability long_tasks steering background; do
+          for t in access devices autonomy commits lab preview ui layout beta browser performance scroll clarity fault_injection security reliability long_tasks steering parallel_chats background; do
             echo "== tests/$t.py"
             python3 "tests/$t.py"
           done
