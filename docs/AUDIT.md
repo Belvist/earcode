@@ -75,3 +75,9 @@ and [threat model](THREAT_MODEL.md) for coverage and residual risks.
 ## 2026-12-15 rc.17 follow-up: large-project shadows
 
 - Shadow creation no longer fails on big projects: index/shadow limits raised (50000 files / 16 GiB with actionable messages), generated trees (Library/, Temp/, Logs/, obj/, bin/, node_modules/, target/, .next/, DerivedData/, Pods/, .gradle/, __pycache__/, venvs, root build/dist) are skipped even without .gitignore, and files stream-copy in chunks instead of whole-file buffers.
+
+## 2026-12-15 rc.18: auto-resume and lazy browser
+
+- Interrupted agent turns (outcomeless at shutdown) resume automatically after relaunch when auto_resume is on (default on, Settings toggle): original prompt, owner follow-ups and last steps are carried into the resumed turn; autonomous mode is restored only with a confirmed endpoint.
+- Agent-mode turns now always carry the shared browser driver, so the model can open the browser itself; without a UI-authorized web scope its actions still require owner approval.
+- Verified locally: cargo test, clippy/fmt, npm build, autonomy (incl. lazy-browser approval scenario)/beta/reliability/steering suites.

@@ -11,6 +11,10 @@ pub const CLOUD: [&str; 3] = [
     "https://generativelanguage.googleapis.com/v1beta/openai",
     "https://openrouter.ai/api/v1",
 ];
+fn default_auto_resume() -> bool {
+    true
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Settings {
@@ -21,6 +25,8 @@ pub struct Settings {
     pub reasoning: u32,
     #[serde(default)]
     pub effort: String,
+    #[serde(default = "default_auto_resume")]
+    pub auto_resume: bool,
     pub temperature: f32,
     pub theme: String,
     pub language: String,
@@ -59,6 +65,7 @@ impl Default for Settings {
             context_limit: 16384,
             reasoning: 32,
             effort: "off".into(),
+            auto_resume: true,
             temperature: 0.2,
             theme: "dark".into(),
             language: "ru".into(),

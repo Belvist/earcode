@@ -144,8 +144,41 @@ pub async fn diagnose(app: &App) -> Value {
     );
     probe.reset().await;
     let browser = browser.unwrap_or_else(|e| json!({"error":e.to_string()}));
+    let prefs = app.prefs.lock().unwrap().clone();
+    let project = app.project();
+    let mut errors = Vec::new();
+    if let Ok(chats) = project.list() {
+        for chat in chats.iter().take(5) {
+            if let Some(turn) = chat["turns"].as_array().and_then(|t| t.last())
+                && let Some(err) = turn["error"].as_str().filter(|e| !e.is_empty())
+            {
+                errors.push(json!({
+                    "chat": chat["id"].as_str().unwrap_or(""),
+                    "outcome": turn["outcome"].as_str().unwrap_or(""),
+                    "prompt": workspace::clip(turn["prompt"].as_str().unwrap_or(""), 160),
+                    "error": workspace::clip(err, 300),
+                }));
+            }
+        }
+    }
+    let pending_worktrees = fs::read_dir(project.data.join("worktrees"))
+        .map(|rd| rd.flatten().count())
+        .unwrap_or(0);
+    let log_tail = fs::read(crate::log_path(&app.home))
+        .map(|bytes| {
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let start = text.len().saturating_sub(8000);
+            let start = (start..text.len())
+                .find(|i| text.is_char_boundary(*i))
+                .unwrap_or(text.len());
+            text[start..].to_string()
+        })
+        .unwrap_or_default();
     json!({"browser":browser,"lab":lab,"arch":std::env::consts::ARCH,"os":std::env::consts::OS,
-        "version":env!("CARGO_PKG_VERSION"),"driver":crate::model::launcher().is_some()})
+        "version":env!("CARGO_PKG_VERSION"),"driver":crate::model::launcher().is_some(),
+        "settings": prefs.settings, "providers": prefs.providers,
+        "recent_errors": errors, "pending_worktrees": pending_worktrees,
+        "log_tail": log_tail})
 }
 #[cfg(test)]
 mod tests {

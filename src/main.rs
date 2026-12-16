@@ -879,14 +879,19 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                 cfg.autonomous = true;
                 cfg.protect_tests = true;
             }
-            if cfg.mode == "agent" && v["browser"] == true {
-                if cfg.autonomous
+            if cfg.mode == "agent" {
+                if v["browser"] == true
+                    && cfg.autonomous
                     && let Some(b) = &browser
                 {
                     cfg.web_scope = b.request(&app.host, "scope", &json!({})).await?["scope"]
                         .as_str()
                         .map(str::to_owned);
                 }
+                // The browser driver is shared app state: agent-mode
+                // turns may open it themselves. Without a UI-opened
+                // page there is no authorized web scope, so browser
+                // actions still ask the owner before running.
                 cfg.browser = browser;
             }
             let request: agent::Request = serde_json::from_value(v)?;
@@ -995,6 +1000,7 @@ async fn start() -> Result<(String, bool)> {
         let _ = fs::set_permissions(&home, fs::Permissions::from_mode(0o700));
     }
     let home = home.canonicalize()?;
+    install_log(&home);
     let profile = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -1056,6 +1062,7 @@ async fn start() -> Result<(String, bool)> {
         browser: Arc::default(),
     });
     app.select(root)?;
+    let resume_job = scan_resumable(&app);
     crate::transaction::recover_transactions(&app.project());
     let monitor = Arc::downgrade(&app);
     tokio::spawn(async move {
@@ -1065,6 +1072,7 @@ async fn start() -> Result<(String, bool)> {
             devices::maintain(&app);
         }
     });
+    let resume_app = app.clone();
     let router = surface()
         .route("/api/{op}", post(api))
         .route("/v1/models", get(bridge::models))
@@ -1076,7 +1084,177 @@ async fn start() -> Result<(String, bool)> {
             eprintln!("{e}")
         }
     });
+    if let Some(job) = resume_job {
+        let resumed_app = resume_app;
+        tokio::spawn(async move {
+            let _ = resume_turn(resumed_app, job).await;
+        });
+    }
     Ok((url, web))
+}
+
+struct ResumeJob {
+    root: PathBuf,
+    chat_id: String,
+    prompt: String,
+    files: Vec<String>,
+    autonomous: bool,
+    long_task: bool,
+}
+
+fn scan_resumable(app: &App) -> Option<ResumeJob> {
+    let prefs = app.prefs.lock().unwrap().clone();
+    if !prefs.settings.auto_resume {
+        return None;
+    }
+    let mut best: Option<(u64, ResumeJob)> = None;
+    for root in prefs.recent.iter().take(5) {
+        let project = Project::new(root.clone(), app.home.join("chats"));
+        let Ok(chats) = project.list() else { continue };
+        for chat in chats {
+            let Some(turn) = chat["turns"].as_array().and_then(|t| t.last()) else {
+                continue;
+            };
+            if !turn["outcome"].is_null() || turn["mode"].as_str() != Some("agent") {
+                continue;
+            }
+            let steps = turn["steps"].as_array().cloned().unwrap_or_default();
+            let followups: Vec<String> = steps
+                .iter()
+                .filter(|s| s["kind"] == "instruction")
+                .filter_map(|s| s["result"].as_str().map(str::to_owned))
+                .collect();
+            let autonomous = steps.iter().any(|s| s["automatic"] == true);
+            let steps_summary = steps
+                .iter()
+                .map(|s| {
+                    format!(
+                        "{}: {} ({})",
+                        s["kind"].as_str().unwrap_or("step"),
+                        s["title"].as_str().unwrap_or(""),
+                        s["state"].as_str().unwrap_or("")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let prompt = format!(
+                "Продолжи задачу, прерванную перезапуском приложения. Сначала проверь текущее состояние файлов и незавершённые шаги.\n\nИсходный запрос:\n{}\n\nУточнения пользователя:\n{}\n\nПоследние шаги:\n{}",
+                turn["prompt"].as_str().unwrap_or(""),
+                if followups.is_empty() {
+                    "—".to_string()
+                } else {
+                    followups.join("\n")
+                },
+                if steps_summary.is_empty() {
+                    "—".to_string()
+                } else {
+                    workspace::clip(&steps_summary, 2000).to_string()
+                }
+            );
+            let job = ResumeJob {
+                root: root.clone(),
+                chat_id: chat["id"].as_str().unwrap_or_default().to_string(),
+                prompt,
+                files: turn["files"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|f| f.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                autonomous,
+                long_task: !followups.is_empty(),
+            };
+            let when = chat["updated"].as_u64().unwrap_or(0);
+            if best.as_ref().is_none_or(|(at, _)| when >= *at) {
+                best = Some((when, job));
+            }
+        }
+    }
+    best.map(|(_, job)| job)
+}
+
+async fn resume_turn(app: App, job: ResumeJob) -> Result<()> {
+    let project = Project::new(job.root.clone(), app.home.join("chats"));
+    crate::transaction::recover_transactions(&project);
+    let mut cfg = app.prefs.lock().unwrap().settings.clone();
+    cfg.mode = "agent".into();
+    cfg.long_task = job.long_task;
+    if job.autonomous {
+        let confirmed = !cfg.cloud()
+            || app.prefs.lock().unwrap().cloud_confirmed.as_deref() == Some(cfg.endpoint.as_str());
+        if confirmed {
+            cfg.autonomous = true;
+            cfg.protect_tests = true;
+        }
+    }
+    let request: agent::Request = serde_json::from_value(json!({
+        "id": job.chat_id,
+        "prompt": job.prompt,
+        "files": job.files,
+    }))?;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(512);
+    tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    let (stop, signal) = oneshot::channel();
+    *app.cancel.lock().unwrap() = Some((String::new(), stop));
+    let stop_signal = async move {
+        let _ = signal.await;
+    };
+    let result = agent::run(app.clone(), project, cfg, request, tx, stop_signal).await;
+    app.cancel.lock().unwrap().take();
+    result.map(|_| ())
+}
+
+fn log_path(home: &std::path::Path) -> PathBuf {
+    home.join("logs").join("app.log")
+}
+
+fn log_line(home: &std::path::Path, msg: &str) {
+    if env::var("EARAI_LOG").ok().as_deref() == Some("0") {
+        return;
+    }
+    let path = log_path(home);
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+        use std::io::Write as _;
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(f, "[{secs}] {msg}");
+    }
+}
+
+fn install_log(home: &std::path::Path) {
+    if env::var("EARAI_LOG").ok().as_deref() == Some("0") {
+        return;
+    }
+    let path = log_path(home);
+    if let Ok(meta) = fs::metadata(&path)
+        && meta.len() > 1024 * 1024
+    {
+        let _ = fs::write(&path, []);
+    }
+    let hook_path = path.clone();
+    std::panic::set_hook(Box::new(move |info| {
+        let msg = format!("[panic] {info}");
+        eprintln!("{msg}");
+        if let Some(parent) = hook_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(mut f) = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&hook_path)
+        {
+            use std::io::Write as _;
+            let _ = writeln!(f, "{msg}");
+        }
+    }));
+    log_line(home, "startup");
 }
 
 fn main() -> Result<()> {
