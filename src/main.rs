@@ -970,6 +970,7 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                 if let Err(e) =
                     agent::run(app.clone(), project, cfg, request, tx.clone(), signal).await
                 {
+                    log_line(&app.home, &format!("run failed: {e}"));
                     agent::emit(&tx, json!({"event":"error","message":e.to_string()}));
                 }
                 app.cancel.lock().unwrap().take();

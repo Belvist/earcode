@@ -1216,7 +1216,6 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
 
     let mut repeats = 0;
     let mut recent_actions: Vec<String> = Vec::new();
-    let mut error_streak = 0u32;
     let mut reads_since_write = 0u32;
     let mut research_nudges = 0u32;
     let mut previous = String::new();
@@ -1268,7 +1267,6 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
             previous.clear();
             reads_since_write = 0;
             research_nudges = 0;
-            error_streak = 0;
             repairs = 0;
         }
         if pass > 0 || updated {
@@ -1381,7 +1379,6 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
             repairs = 0;
             reads_since_write = 0;
             research_nudges = 0;
-            error_streak = 0;
             continue;
         }
         // A parent cannot silently finish with outstanding results. Each
@@ -1646,10 +1643,18 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
             .unwrap_or("");
         let mut step = json!({"id":call.id,"kind":kind,"title":title,"state":"ok","permissions":call.permission.as_ref().ok()});
         let reading = matches!(kind, "read" | "list" | "search");
-        let repeated = reading && recent_reads.repeated(action, pass as usize, &messages[base..]);
-        let outcome = if repeated {
-            Err(anyhow::anyhow!(
-                "Already read this range. Use prior results, choose a different range or finish with a summary."
+        let cached_read = if reading {
+            recent_reads
+                .repeated(action, pass as usize, &messages[base..])
+                .then(|| recent_reads.cached(action))
+                .flatten()
+        } else {
+            None
+        };
+        let outcome = if let Some(cached) = &cached_read {
+            Ok((
+                format!("{cached}\n[cached — already read this range]"),
+                None,
             ))
         } else {
             perform(
@@ -1674,7 +1679,11 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
                 reads_since_write = 0;
             }
             if reading {
-                recent_reads.record(action, pass as usize);
+                recent_reads.record(
+                    action,
+                    pass as usize,
+                    outcome.as_ref().ok().map(|(t, _)| t.as_str()).unwrap_or(""),
+                );
             }
         }
         if matches!(kind, "write" | "edit") && outcome.is_ok() {
@@ -1738,7 +1747,7 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
             json!(result)
         };
         if step["state"] == "ok"
-            && !repeated
+            && cached_read.is_none()
             && seen == 0
             && matches!(
                 kind,
@@ -1752,17 +1761,9 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
         turn.steps.push(step.clone());
         emit(tx, json!({"event":"step","step":step}));
         project.save(chat)?;
-        if step["state"] == "error" {
-            error_streak += 1;
-        } else {
-            error_streak = 0;
-        }
-        if error_streak >= 10 {
-            chat.turns.last_mut().unwrap().error = format!(
-                "{error_streak} действий подряд завершились ошибкой без прогресса. Остановлено защитой от зацикливания; продолжите сообщением в чате."
-            );
-            return Ok(TaskOutcome::Incomplete);
-        }
+        // No error-count stop: consecutive failures are normal
+        // debugging. True loops are caught by the repeated-action
+        // window and identical-answer guards instead.
         if declined {
             chat.turns.last_mut().unwrap().answer =
                 "Действие отклонено. Выполнение остановлено.".into();

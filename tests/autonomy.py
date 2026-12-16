@@ -33,10 +33,15 @@ class FakeProvider(BaseHTTPRequestHandler):
             return
         joined=" ".join(str(m.get("content","")) for m in messages)
         last_str=str(messages[-1]["content"])
-        if '"text":"Streak please"' in last_str or (streak_on[0] and last_str.startswith("Tool result (read)")):
+        if '"text":"Streak please"' in last_str or streak_on[0]:
             streak_on[0]=1; streak[0]+=1
-            if streak[0]>=10: streak_on[0]=0
-            reply=json.dumps({"tool":"read","path":f"absent-{streak[0]%5}.txt"})
+            if streak[0]<=12:
+                reply=json.dumps({"tool":"read","path":f"absent-{streak[0]}.txt"})
+            elif streak[0]==13:
+                reply='{"tool":"read","path":"total.py"}'
+            else:
+                streak_on[0]=0
+                reply="Recovered."
         elif '"text":"Lazy please"' in last_str and lazy[0]==0:
             lazy[0]=1; reply="All done."
         elif lazy[0]==1 and 'Inspect the project with a single tool' in last_str:
@@ -304,9 +309,9 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),F
                 assert any('Subagent report' in str(s.get('result','')) for s in t['steps']),t['steps']
                 assert t['answer']=='Parallel done.',t
                 t=api('send',prompt='Streak please',**args)
-                assert t['outcome']=='incomplete',t
-                assert 'подряд' in t['error'],t['error']
-                assert streak[0]==10,streak
+                assert t['outcome']=='completed',t
+                assert t['answer']=='Recovered.',t
+                assert streak[0]==14,streak
                 brow_body=json.dumps({'prompt':'Browser please',**args}).encode()
                 brow_req=urllib.request.Request(base+'api/send',data=brow_body,headers={'X-EARAI':token,'Content-Type':'application/json'})
                 brow_events=[];brow_review={}

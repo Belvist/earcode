@@ -164,25 +164,27 @@ struct Snapshot {
 impl Snapshot {
     fn read(root: &Path, paths: Vec<String>, change: Option<&Change>) -> Result<Self> {
         ensure!(
-            paths.len() < 5000,
-            "Too many project files for an isolated snapshot"
+            paths.len() <= 50_000,
+            "Too many project files for an isolated snapshot ({})",
+            paths.len()
         );
         let mut files = vec![];
         let mut bytes = 0;
+        let mut skipped = 0usize;
         for p in paths {
             let f = workspace::open_file(root, &p)?;
             let meta = f.metadata()?;
-            ensure!(
-                meta.is_file() && meta.len() <= 8 * 1024 * 1024,
-                "File exceeds the lab limit of 8 MiB · {p}"
-            );
+            if !meta.is_file() || meta.len() > 8 * 1024 * 1024 {
+                skipped += 1;
+                continue;
+            }
             let mut data = Vec::new();
             f.take(8 * 1024 * 1024 + 1).read_to_end(&mut data)?;
+            if bytes + data.len() > 48 * 1024 * 1024 {
+                skipped += 1;
+                continue;
+            }
             bytes += data.len();
-            ensure!(
-                bytes <= 48 * 1024 * 1024 && data.len() <= 8 * 1024 * 1024,
-                "Snapshot exceeds the lab limit"
-            );
             #[cfg(unix)]
             let executable = {
                 use std::os::unix::fs::PermissionsExt;
@@ -201,6 +203,9 @@ impl Snapshot {
                 before == c.before.as_deref().map(str::as_bytes),
                 "File changed before comparison"
             );
+        }
+        if skipped > 0 {
+            eprintln!("lab snapshot: skipped {skipped} oversized files");
         }
         Ok(Self { files })
     }

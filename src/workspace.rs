@@ -387,7 +387,34 @@ fn contents(file: fs::File) -> Result<String> {
 }
 
 pub fn read(root: &Path, relative: &str) -> Result<String> {
-    contents(open_file(root, relative)?)
+    match open_file(root, relative) {
+        Ok(f) => contents(f),
+        Err(e) => {
+            let not_found = e
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound);
+            if !not_found {
+                return Err(e);
+            }
+            let base = Path::new(relative)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(relative);
+            let hints: Vec<String> = files(root)
+                .into_iter()
+                .filter(|f| f.rsplit('/').next() == Some(base))
+                .take(3)
+                .collect();
+            if hints.is_empty() {
+                Err(e).context(format!("Не удалось открыть файл {relative}"))
+            } else {
+                Err(e).context(format!(
+                    "Не удалось открыть файл {relative}; похожие пути: {}",
+                    hints.join(", ")
+                ))
+            }
+        }
+    }
 }
 
 pub fn search(root: &Path, index: &[String], query: &str) -> Result<String> {
