@@ -188,6 +188,7 @@ def main(waves, engine):
                 try:
                     page = browser.new_page(viewport={"width": 1360, "height": 836})
                     page.goto(url)
+                    page.click('button[data-surface=canvas]')
                     scenario(page, server, origin, waves)
                 finally:
                     browser.close()

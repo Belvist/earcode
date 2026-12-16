@@ -124,7 +124,9 @@ async function api(op, args = {}, stream = false, signal) {
 function idle() {
   if (busy || driverBusy) throw Error('Дождитесь завершения текущей операции')
 }
+const headerMenu = () => menuKind === 'project' ? $('#project') : menuKind === 'workspaceTools' ? $('#workspaceTools') : null
 function closeMenu() {
+  headerMenu()?.setAttribute('aria-expanded', 'false')
   popup.hidden = true
   menuKind = ''
 }
@@ -139,9 +141,13 @@ function menu(anchor, html, kind = '', width = '') {
     h = popup.offsetHeight
   popup.style.left = Math.max(8, Math.min(r.left, innerWidth - w - 10)) + 'px'
   popup.style.top = Math.max(8, r.bottom + h + 12 <= innerHeight ? r.bottom + 5 : r.top - h - 5) + 'px'
+  if (headerMenu() === anchor) {
+    anchor.setAttribute('aria-expanded', 'true')
+    popup.querySelector('button:not(:disabled)')?.focus()
+  }
 }
-function item(op, label, ic, val = '', desc = '', chosen = false) {
-  return `<button type="button" class="menuitem ${op === 'delete' ? 'danger' : ''}" data-do="${op}" data-value="${esc(val)}">${icon(ic, 16)}<span>${esc(label)}${desc ? `<small>${esc(desc)}</small>` : ''}</span>${chosen ? icon('Check', 15, 'tick') : ''}</button>`
+function item(op, label, ic, val = '', desc = '', chosen = false, id = '') {
+  return `<button type="button" class="menuitem ${op === 'delete' ? 'danger' : ''}" data-do="${op}" data-value="${esc(val)}"${id ? ` id="${esc(id)}"` : ''}>${icon(ic, 16)}<span>${esc(label)}${desc ? `<small>${esc(desc)}</small>` : ''}</span>${chosen ? icon('Check', 15, 'tick') : ''}</button>`
 }
 function dialog(title, html, onSubmit) {
   closeMenu()
@@ -304,8 +310,10 @@ function renderControls() {
   button.setAttribute('aria-label', button.title)
   const status = $('#status')
   status.className = driverBusy ? 'busy' : connection.online ? 'online' : ''
-  status.innerHTML = `${driverBusy || connection.online || !isQwen() ? '<span class="point"></span>' : icon('Play', 12)}${driverBusy ? 'Загрузка…' : connection.online ? (remote ? 'На связи' : cloud(state.settings) ? provider(state.settings) : 'Локально') : isQwen() ? 'Запустить Qwen' : 'Нет связи'}`
-  status.title = connection.online ? state.settings.endpoint : connection.message || 'Настройки подключения'
+  const statusLabel = driverBusy ? 'Загрузка…' : connection.online ? (remote ? 'На связи' : cloud(state.settings) ? provider(state.settings) : 'Локально') : isQwen() ? 'Запустить Qwen' : 'Нет связи'
+  status.innerHTML = `${driverBusy || connection.online || !isQwen() ? '<span class="point"></span>' : icon('Play', 12)}<span class="statusLabel">${esc(statusLabel)}</span>`
+  status.setAttribute('aria-label', 'Подключение модели' + ' · ' + statusLabel)
+  status.title = statusLabel + ' · ' + (connection.online ? state.settings.endpoint : connection.message || 'Настройки подключения')
   for (const id of ['#mode', '#model', '#new', '#project', '#plus', '#effortQuick'])
     $(id).disabled = busy || driverBusy
   if (liveView?.background && liveView.id) $('#new').disabled = false
@@ -314,7 +322,8 @@ function renderControls() {
   share.disabled = !!busy
   share.setAttribute('aria-pressed', String(liveView?.sharing ?? shareNext))
   $('#send').disabled = driverBusy
-  if (remote) $('#model').disabled = $('#project').disabled = true
+  if (remote) $('#model').disabled = true
+  if (remote || state.private) $('#project').disabled = true
 }
 let statusSequence = 0
 async function probeUpdate() {
@@ -416,9 +425,10 @@ function settings(initial = 0) {
   })
 }
 function renderChats() {
-  $('#project span').textContent = nameOf(state.root)
+  const projectName = nameOf(state.root)
+  $('#project .projectName').textContent = projectName
   $('#project').title = state.root
-  $('#find span').textContent = nameOf(state.root) || 'Поиск в проекте'
+  $('#project').setAttribute('aria-label', (remote ? 'Текущий проект' : 'Сменить проект') + ' · ' + projectName)
   $('#crumb').textContent = chat?.title || 'Новый чат'
   $('#crumb').title = chat && !remote ? 'Действия с чатом' : 'История чатов'
   const order = $('#startAfter'), selected = order.value
@@ -429,8 +439,8 @@ function renderChats() {
   const tabs = $('#runTabs')
   tabs.hidden = !activeJobs.some(r => r.id !== chat?.id) || remote || !!state.private
   tabs.innerHTML = tabs.hidden ? '' : activeJobs.map(r => {
-    const status = r.waiting ? 'В очереди' : r.review ? 'Ждёт ответа' : 'В работе'
-    return `<button data-do="chat" data-value="${esc(r.id)}" aria-current="${chat?.id === r.id}" title="${status} · ${esc(r.title)} ${esc((r.claims || []).join(", "))}">${icon(r.review ? 'MessageSquare' : 'LoaderCircle',13,r.review ? '' : 'spin')}<span class="truncate">${esc(r.title)}</span>${r.waiting ? status : r.review ? '<b>!</b>' : ''}</button>`
+    const status = r.waiting ? 'В очереди' : r.review ? 'Нужно решение' : 'В работе'
+    return `<button data-do="chat" data-value="${esc(r.id)}" aria-current="${chat?.id === r.id}" title="${status} · ${esc(r.title)} ${esc((r.claims || []).join(", "))}">${icon(r.review ? 'MessageSquare' : 'LoaderCircle',13,r.review ? '' : 'spin')}<span class="truncate">${esc(r.title)}</span>${r.review && !r.waiting ? `<b>${status}</b>` : `<small>${status}</small>`}</button>`
   }).join('')
   $('#history').hidden = !state.chats.length
   $('#chats').innerHTML = state.chats
@@ -438,7 +448,7 @@ function renderChats() {
     .map((c) => {
       const time = c.updated ? new Date(c.updated) : null
       const job = activeJobs.find((r) => r.id === c.id)
-      const label = job ? (job.review ? 'Ответ' : 'В работе') : time
+      const label = job ? (job.waiting ? 'В очереди' : job.review ? 'Нужно решение' : 'В работе') : time
         ? time.toDateString() === new Date().toDateString()
           ? time.toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' })
           : time.toLocaleDateString('ru', { day: 'numeric', month: 'short' })
@@ -883,7 +893,6 @@ function init(data) {
   $('#command').value = ''
   cmdHistory = []
   cmdIndex = 0
-  $('#termButton').classList.remove('active')
   $('#changeButton').classList.remove('active')
   chat = null
   input.value = ''
@@ -1014,12 +1023,27 @@ function panelLabel() {
   const toggle = $('#panelButton')
   toggle.title = text
   toggle.setAttribute('aria-label', text)
-  toggle.innerHTML = compact()
-    ? icon(code ? 'MessageSquare' : browser ? 'Globe' : 'CodeXml', 18) +
-      (code ? 'Чат' : browser ? 'Веб' : 'Код')
-    : icon('PanelRight')
-  toggle.classList.toggle('active', !compact() && !side.classList.contains('code-only'))
-  toggle.setAttribute('aria-expanded', String(compact() ? !code : !side.classList.contains('code-only')))
+  toggle.innerHTML = icon('MessageSquare', 16) + '<span>Чат</span>'
+  const visible = compact() ? !code : !side.classList.contains('code-only')
+  toggle.classList.toggle('active', visible)
+  toggle.setAttribute('aria-expanded', String(visible))
+}
+function updateReviewEntry() {
+  const pending = !!messages.querySelector('.progress .review')
+  $('#reviewNotice').hidden = !pending
+  const button = $('#changeButton')
+  button.querySelector('.reviewDot').hidden = !pending
+  button.querySelector('span').textContent = pending ? 'Проверка' : 'Изменения'
+  const label = pending ? 'Открыть действие на проверке' : 'Изменения в чате'
+  button.title = label
+  button.setAttribute('aria-label', label)
+}
+function jumpToReview() {
+  const card = messages.querySelector('.progress .review')
+  if (!card) return
+  showChat()
+  card.focus({ preventScroll: true })
+  card.scrollIntoView({ block: 'nearest' })
 }
 function showChat() {
   side.classList.remove('code-only')
@@ -1289,7 +1313,9 @@ function changes(foreground = false, turnIndex = -1) {
   const edits = turns.flatMap(editsOf)
   const reverted = turns.flatMap(t => t.steps.filter(s => s.diff && s.state === 'undone'))
   drawer.innerHTML = `<div class="tabBar"><div id="tabs"></div>${btn('search', 'Plus', 'Быстрый переход (⌘K)')}</div>
-    <div class="changes scroll">${edits.length || reverted.length ? [...edits].reverse().map(stepCard).join('') : '<div class="empty-note">В этом чате пока нет правок.</div>'}
+    <div class="changes scroll">
+      <div class="changesHeading"><h2>Изменения в чате</h2><button type="button" data-do="focus">${icon('MessageSquare',15)}К чату</button></div>
+      ${edits.length || reverted.length ? [...edits].reverse().map(stepCard).join('') : '<p class="empty-note">Здесь появятся применённые правки агента. Предложения на проверку приходят в чат.</p>'}
       ${reverted.length ? `<div class="activityFacts">Отменённые правки · ${reverted.length}</div>${reverted.reverse().map(stepCard).join('')}` : ''}</div>`
   renderTabs()
   renderFiles()
@@ -1314,11 +1340,16 @@ async function undo(step) {
   await updateChanged()
   toast('Правка отменена')
 }
+function showLab(id = '') {
+  if (remote) return
+  if (!id) idle()
+  const runScope = id && liveView?.background ? { run_chat: liveView.id, run_turn: liveView.turn } : {}
+  return openLab({ id, runScope, state, api, dialog, safe, saveSettings, modal })
+}
 function showTerminal() {
   if (remote) return
   const term = $('#terminal')
   term.hidden = !term.hidden
-  $('#termButton').classList.toggle('active', !term.hidden)
   if (term.hidden && drawer.hidden) showChat()
   if (!term.hidden) {
     web.revealCode()
@@ -1392,6 +1423,7 @@ function renderMessages() {
   const empty = !chat?.turns.length
   $('#conversation').classList.toggle('empty', empty)
   messages.innerHTML = ''
+  updateReviewEntry()
   if (empty) {
     fit()
     return
@@ -1541,12 +1573,14 @@ function waiting(text, provider = false) {
   waitingSince = Date.now()
   last('.progress').innerHTML =
     `<div class="line waiting">${icon('LoaderCircle', 15, 'spin')}<span${provider ? ' data-phase' : ''}>${esc(text)}</span> <small id="waitTime"></small></div>`
+  updateReviewEntry()
 }
 setInterval(() => {
   const sec = Math.floor((Date.now() - waitingSince) / 1000)
   const clock = $('#waitTime')
   if (clock && sec > 0) clock.textContent = sec + ' с'
-  if (driverBusy) $('#status').innerHTML = `<span class="point"></span> Загрузка · ${sec} с`
+  const modelStatus = $('#status .statusLabel')
+  if (driverBusy && modelStatus) modelStatus.textContent = `Загрузка · ${sec} с`
 }, 1000)
 function isSteerDraft(run, { text, version }) {
   return chat?.id === run.chat && chat.turns.at(-1)?.turn_id === run.turn.turn_id &&
@@ -1816,7 +1850,10 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
             waiting('Ожидаю ответа модели…', true)
             break
           case 'text':
-            last('.progress').innerHTML = ''
+            if (last('.progress').hasChildNodes()) {
+              last('.progress').replaceChildren()
+              updateReviewEntry()
+            }
             t.answer += e.delta
             if (performance.now() > nextPaint) {
               prose(last('.prose'), t.answer)
@@ -1839,6 +1876,7 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
             if (side.classList.contains('code-only')) showChat()
             last('.prose').innerHTML = ''
             last('.progress').innerHTML = reviewCard(e.step, remote)
+            updateReviewEntry()
             scrollEnd()
             break
           case 'checking':
@@ -1877,6 +1915,7 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
             t.answer = ''
             last('.prose').innerHTML = ''
             last('.progress').innerHTML = ''
+            updateReviewEntry()
             const steps = last('.steps')
             if (e.step.kind === 'plan' && e.step.items) break
             if (observation(e.step)) appendObservation(steps, e.step)
@@ -2065,13 +2104,17 @@ async function act(el) {
         current,
       )
     }
-    case 'lab': {
+    case 'workspaceTools':
       if (remote) return
-      const id = v || ''
-      if (!id) idle()
-      const runScope = id && liveView?.background ? { run_chat: liveView.id, run_turn: liveView.turn } : {}
-      return openLab({ id, runScope, state, api, dialog, safe, saveSettings, modal })
-    }
+      return menu(
+        el,
+        item('lab', 'Лаборатория', 'FlaskConical', '', '⌘4', false, 'labButton') +
+          item('terminal', $('#terminal').hidden ? 'Терминал' : 'Скрыть терминал', 'SquareTerminal', '', '⌘J', false, 'termButton') +
+          '<hr>' + item('doctor', 'Диагностика', 'ListChecks'),
+        'workspaceTools',
+      )
+    case 'lab':
+      return showLab(v)
     case 'guide':
       if (!remote) guide({ dialog, state })
       return
@@ -2197,13 +2240,15 @@ async function act(el) {
     case 'attach':
       return openSearch(true)
     case 'project':
-      return menu(
+      if (remote || state.private) return
+      menu(
         el,
         item('pick', 'Открыть папку…', 'FolderOpen') +
           '<hr><div class="menuhead">Недавние проекты</div>' +
           state.recent.map((p) => item('open', nameOf(p), 'Folder', p, p, p === state.root)).join(''),
         'project',
       )
+      return
     case 'pick':
       return pick()
     case 'open':
@@ -2270,7 +2315,10 @@ async function act(el) {
       return
     case 'seeEdits':
       return changes(true, Number(v))
+    case 'reviewJump':
+      return jumpToReview()
     case 'changes':
+      if (!$('#reviewNotice').hidden) return jumpToReview()
       return !drawer.hidden && !currentFile ? returnToTab() : changes(true)
     case 'settings':
       return settings()
@@ -2496,13 +2544,23 @@ document.addEventListener('keydown', (e) => {
       : e.key.toLowerCase()
   if (!popup.hidden && key === 'escape') {
     e.preventDefault()
+    const trigger = headerMenu()
     closeMenu()
+    trigger?.focus()
     return
   }
   if (modal.open) return
+  if (!popup.hidden && headerMenu() && popup.contains(e.target) && ['arrowup', 'arrowdown', 'home', 'end'].includes(key)) {
+    const items = [...popup.querySelectorAll('button:not(:disabled)')]
+    const at = items.indexOf(document.activeElement)
+    if (!items.length) return
+    e.preventDefault()
+    items[key === 'home' ? 0 : key === 'end' ? items.length - 1 : (at + (key === 'arrowup' ? -1 : 1) + items.length) % items.length]?.focus()
+    return
+  }
   if (!remote && (e.metaKey || e.ctrlKey) && key === '4') {
     e.preventDefault()
-    $('#labButton').click()
+    safe(showLab)()
     return
   }
   if (!remote && (e.metaKey || e.ctrlKey) && ['1', '2', '3'].includes(key)) {
@@ -2642,7 +2700,7 @@ document.addEventListener('earai:locked', () => {
   $('#modal').replaceChildren()
   $('#toast').hidden = true
   $('#toast').textContent = ''
-  $('#project span').textContent = ''
+  $('#project .projectName').textContent = ''
   $('#project').title = ''
   $('#crumb').textContent = ''
 
@@ -2830,7 +2888,7 @@ safe(async () => {
     document.addEventListener('visibilitychange', () => planInboxRefresh(0))
     planInboxRefresh()
   }
-  if (launchLab && !remote) $('#labButton').click()
+  if (launchLab && !remote) await showLab()
   else if (initial.welcome && !remote)
     introduction({
       state,
@@ -2841,7 +2899,7 @@ safe(async () => {
       settings,
       pick,
       lab: async () => {
-        await act($('#labButton'))
+        await showLab()
         const sample = $('#labSample')
         if (sample?.dataset.ready) sample.click()
         else toast('Лаборатория ещё не готова')

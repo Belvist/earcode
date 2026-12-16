@@ -68,6 +68,7 @@ with tempfile.TemporaryDirectory() as tmp:
             })()""")
             page.goto(url)
             page.wait_for_selector("#status.online")
+            page.click('button[data-surface=canvas]')
             page.fill("#launchUrl", "https://fixture.example/first")
             page.press("#launchUrl", "Enter")
             page.wait_for_selector('.webTab.showing:has-text("first")')

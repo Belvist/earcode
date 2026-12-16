@@ -78,6 +78,9 @@ with tempfile.TemporaryDirectory() as tmp:
                             assert phone.locator('body').evaluate('(el)=>el.scrollWidth<=window.innerWidth')
                         phone.set_viewport_size({'width':390,'height':844})
                     assert not phone.locator('#termButton').is_visible()
+                    assert not phone.locator('#workspaceTools').is_visible()
+                    assert phone.locator('#project').is_disabled()
+                    assert phone.locator('#panelButton').is_visible()
                     assert request('terminal',{'command':'echo blocked'}).status==403
                     assert request('browser',{'action':'frame'}).status==(200 if web else 403)
                     assert phone.locator('#surfaceMode').is_visible()==web

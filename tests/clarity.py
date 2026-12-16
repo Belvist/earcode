@@ -36,6 +36,7 @@ with tempfile.TemporaryDirectory() as tmp,ThreadingHTTPServer(('127.0.0.1',0),Si
             page.on('pageerror',lambda e:errors.append(e.message))
             page.goto(proc.stdout.readline().strip())
             page.set_default_timeout(9000)
+            page.click('button[data-surface=canvas]')
             page.fill('#launchUrl',f'http://127.0.0.1:{site.server_port}')
             page.press('#launchUrl','Enter')
             page.wait_for_selector('#livePage[src]')
