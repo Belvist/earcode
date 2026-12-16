@@ -508,6 +508,8 @@
   "Длинная задача · без лимита шагов": "Long task · no step limit",
   "Без лимита шагов · один запрос": "No step limit · one request",
   "В очереди": "Queued",
+  "Продолжать прерванные задачи после перезапуска": "Resume interrupted tasks after restart",
+  "Незавершённые задачи агента автоматически продолжаются после перезапуска приложения": "Unfinished agent tasks resume automatically after the app restarts",
   "Сохранение": "Saving",
   "Сохранено": "Saved",
   "Готово": "Done",

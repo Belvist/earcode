@@ -75,6 +75,7 @@ export function preferences({
       memory: $('projectMemory').checked,
       permit_commands: $('commands').checked,
       protect_tests: $('protectTests').checked,
+      auto_resume: $('autoResume')?.checked ?? s.auto_resume ?? true,
       runtime: $('runtime').value,
       reviewers: +$('teamSize').value,
     }
@@ -215,6 +216,7 @@ export function preferences({
       </section>
       <section hidden><h3>Безопасность</h3>
         ${toggle('protectTests', s.protect_tests, 'Защитить тесты', 'Файловые инструменты агента не меняют существующие тестовые файлы. Новые тесты можно добавлять отдельно.')}
+        ${toggle('autoResume', s.auto_resume ?? true, 'Продолжать прерванные задачи после перезапуска', 'Незавершённые задачи агента автоматически продолжаются после перезапуска приложения.')}
         ${toggle('commands', s.permit_commands, 'Команды агента', 'После подтверждения команда запускается в Docker на временной копии проекта без сети. Ручной терминал работает на компьютере.')}
         <label for="runtime">Среда агента</label><select id="runtime">${options(
           [

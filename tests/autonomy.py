@@ -67,6 +67,8 @@ class FakeProvider(BaseHTTPRequestHandler):
                 reply='{"tool":"edit","path":"total.py","old":"a - b","new":"a + b"}'
             else:
                 reply='{"tool":"read","path":"total.py"}'
+        elif '"text":"Browser please"' in last_str:
+            reply=json.dumps({"tool":"browser","action":"open","url":origin+"/demo"})
         elif "autonomous subagent" in joined and "missing.py" in joined:
             if "def total" in last_str:
                 reply="Missing confirmed. Found total.py instead."
@@ -293,6 +295,25 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),F
                 assert any(s['kind']=='await_delegate' for s in t['steps']),t['steps']
                 assert any('Subagent report' in str(s.get('result','')) for s in t['steps']),t['steps']
                 assert t['answer']=='Parallel done.',t
+                brow_body=json.dumps({'prompt':'Browser please',**args}).encode()
+                brow_req=urllib.request.Request(base+'api/send',data=brow_body,headers={'X-EARAI':token,'Content-Type':'application/json'})
+                brow_events=[];brow_review={}
+                def brow_thread():
+                    with urllib.request.urlopen(brow_req,timeout=90) as r:
+                        for line in r:
+                            if not line.strip():continue
+                            e=json.loads(line);brow_events.append(e)
+                            if e['event']=='review':brow_review['id']=e['step']['id']
+                brow_th=threading.Thread(target=brow_thread,daemon=True);brow_th.start()
+                for _ in range(200):
+                    if 'id' in brow_review:break
+                    brow_th.join(0.1)
+                assert 'id' in brow_review,brow_events[-3:]
+                api('review',id=brow_review['id'],approve=True)
+                brow_th.join(30)
+                assert not brow_th.is_alive() and brow_events[-1]['event']=='end',brow_events[-3:]
+                t=brow_events[-1]['chat']['turns'][-1]
+                assert any(s['kind']=='browser' for s in t['steps']),t['steps']
                 t=api('send',prompt='Impl please',**args)
                 assert any(s['kind']=='delegate' and 'Applied in disposable copy' in str(s.get('result','')) for s in t['steps']),t['steps']
                 assert 'a + b' in (project/'total.py').read_text()
