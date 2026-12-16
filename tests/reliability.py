@@ -129,7 +129,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
         requests.clear()
         api("settings", settings=a, api_key="FIXTURE_A")
         assert api("status")["online"] and calls[-1] == ("/a/models", "Bearer FIXTURE_A")
-        assert api("init")["settings"]["context_limit"] == 16384
+        assert api("init")["settings"]["context_limit"] == 65536
         assert api("status", endpoint=b["endpoint"])["manual"]
         assert calls[-1] == ("/b/models", None)
         api("settings", settings=b, api_key="FIXTURE_B")

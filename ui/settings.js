@@ -66,6 +66,7 @@ export function preferences({
       model: $('modelId').value.trim(),
       max_tokens: +$('limit').value,
       context_limit: +$('ctx').value,
+      context_auto: !ctxDirty,
       step_limit: s.step_limit || 32,
       reasoning: +$('budget').value,
       effort: ['off', 'low', 'medium', 'high', 'xhigh', 'max'].includes(s.effort) ? s.effort : 'off',
@@ -356,7 +357,7 @@ export function preferences({
     const saved = (row?.remember || row?.has_key || (url === s.endpoint && state.has_key)) && !forget
     const external = cloud({ endpoint: url })
     $('endpointKind').textContent = external ? 'Облако' : 'Локально / LAN'
-    $('rememberKey').checked = (row.is_none() || !!row?.remember) && !forget
+    $('rememberKey').checked = (!row || !!row.remember) && !forget
     $('rememberKey').disabled = !saved || !!row?.remember
     $('keyField').value = ''
     const locked = row?.remember && !row.has_key && !forget && !(url === s.endpoint && state.has_key)

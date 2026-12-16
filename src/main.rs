@@ -732,6 +732,20 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                         .find(|m| m.id == s.model)
                         .and_then(|m| m.context);
                     let ctx = s.active_context(&app.client).await.or(provider_ctx);
+                    if peer.is_none()
+                        && app.prefs.lock().unwrap().settings.context_auto
+                        && let Some(c) = ctx
+                    {
+                        let target = c.clamp(1024, 2_097_152);
+                        if target != app.prefs.lock().unwrap().settings.context_limit {
+                            let _ = app.update(|p| {
+                                p.settings.context_limit = target;
+                                if p.settings.max_tokens >= target {
+                                    p.settings.max_tokens = (target / 2).clamp(256, 16384);
+                                }
+                            });
+                        }
+                    }
                     let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
                     json!({"online":true,"models":ids,"model_info":models,"context":ctx})
                 }
