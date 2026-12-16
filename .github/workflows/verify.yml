@@ -105,7 +105,7 @@ jobs:
             EARAI_TEST_KEYRING=1 python3 tests/reliability.py
           '
           export EARAI_DOCKER_TESTS=1 EARAI_PROJECT_SWITCH_BROWSER=1
-          for t in runtime_contract candidate_git helper_stop helper_result background_failure steer_recovery resume_intent verifier_scope provider_context agent_acceptance_benchmark agent_timing settings_persistence run_multi_view preference_proposal trailing_tool_format resume_after_rollback project_switch browser_scope steering_switch review_switch show_file_switch lab_modal_scope settings_model_race settings_layout inbox_two_views browser_navigation_status browser_ui_scope review_lab_stop workspace_navigation; do
+          for t in runtime_contract candidate_git helper_stop helper_result background_failure steer_recovery resume_intent verifier_scope provider_context agent_acceptance_benchmark agent_timing settings_persistence run_multi_view preference_proposal trailing_tool_format resume_after_rollback project_switch browser_scope steering_switch review_switch show_file_switch lab_modal_scope settings_model_race settings_layout inbox_two_views browser_navigation_status browser_ui_scope review_lab_stop workspace_navigation task_lifecycle; do
             echo "== tests/$t.py"
             python3 "tests/$t.py"
           done

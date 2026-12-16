@@ -194,6 +194,11 @@
               <button type="button" id="privateNote" data-do="private" hidden>Temporary session · End</button>
               <div id="messages" class="scroll"></div>
               <div id="composeWrap">
+                <div id="taskLifecycle" hidden>
+                  <span class="taskLifecycleMark" aria-hidden="true"></span>
+                  <span id="taskLifecycleLabel" role="status" aria-atomic="true"></span>
+                  <button type="button" data-do="taskDetail" hidden>View details</button>
+                </div>
                 <div id="reviewNotice" role="status" hidden>
                   <span>Your decision is needed</span>
                   <button type="button" data-do="reviewJump">Review action</button>

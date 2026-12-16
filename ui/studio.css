@@ -2299,3 +2299,42 @@ header #find {
   #shell > header .headerActions { gap: 2px; }
   #shell > header #surfaceMode button { padding-inline: 6px; }
 }
+
+/* View-only task lifecycle: no percent estimates or extra run controls. */
+#taskLifecycle:not([hidden]) {
+  display: flex;
+  align-items: center;
+  min-height: 27px;
+  gap: 7px;
+  padding: 3px 7px 3px 9px;
+  margin: 0 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 12px;
+}
+.taskLifecycleMark {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  background: currentColor;
+  border-radius: 50%;
+}
+#taskLifecycle:is([data-phase='running'], [data-phase='completed']) .taskLifecycleMark { color: var(--green); }
+#taskLifecycle:is([data-phase='incomplete'], [data-phase='interrupted'], [data-phase='disconnected']) .taskLifecycleMark { color: var(--literal); }
+#taskLifecycleLabel { flex: 1; min-width: 0; color: var(--normal); }
+#taskLifecycle button {
+  font-size: 11px;
+  flex: none;
+  padding: 3px 6px;
+  background: var(--hover);
+}
+#taskLifecycle button:focus-visible, .taskNotice:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+}
+.continuationHint { display: block; margin: 4px 0 0; color: var(--muted); line-height: 1.45; }
+@media (max-width: 740px) {
+  #taskLifecycle button { min-height: 30px; }
+}

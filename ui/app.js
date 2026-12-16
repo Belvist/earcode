@@ -1,4 +1,5 @@
 import { message } from './messages.js'
+import { taskLifecycle } from './task-lifecycle.js'
 import { doctor, introduction } from './start.js'
 import { openLab, guide } from './lab.js'
 import { preferences, cloud, provider, applyFont, supportsEffort } from './settings.js'
@@ -260,6 +261,7 @@ function usageDetails() {
     <p>${usage ? (usage.estimated ? 'Приблизительная оценка текущего шага.' : 'Данные сервера за последний шаг.') : 'Счётчик обновится при запросе к модели.'} ${connection.context === total ? 'Размер окна получен от сервера.' : 'Размер окна указан в настройках.'}</p>
     </div>${remote ? '' : item('settings', 'Изменить лимиты', 'SlidersHorizontal')}`
 }
+const disconnectedTask = () => !busy && chat?.turns.at(-1)?.disconnected === true
 function renderControls() {
   const automation = $('#autonomy')
   $('#waiver').hidden = busy || !autonomous || remote || state.settings.mode !== 'agent' || !!state.private
@@ -306,7 +308,7 @@ function renderControls() {
   web.syncMode(mode)
   const button = $('#send')
   button.innerHTML = icon(busy ? 'Square' : 'ArrowUp')
-  button.title = busy ? 'Остановить (Esc)' : 'Отправить (Enter)'
+  button.title = busy ? 'Остановить (Esc)' : disconnectedTask() ? 'Сначала переподключитесь к задаче' : 'Отправить (Enter)'
   button.setAttribute('aria-label', button.title)
   const status = $('#status')
   status.className = driverBusy ? 'busy' : connection.online ? 'online' : ''
@@ -321,7 +323,7 @@ function renderControls() {
   share.hidden = remote || state.private || mode !== 'agent'
   share.disabled = !!busy
   share.setAttribute('aria-pressed', String(liveView?.sharing ?? shareNext))
-  $('#send').disabled = driverBusy
+  $('#send').disabled = driverBusy || disconnectedTask()
   if (remote) $('#model').disabled = true
   if (remote || state.private) $('#project').disabled = true
 }
@@ -433,7 +435,7 @@ function renderChats() {
   $('#crumb').title = chat && !remote ? 'Действия с чатом' : 'История чатов'
   const order = $('#startAfter'), selected = order.value
   const options = activeJobs.filter(j => j.id !== chat?.id && j.turn_id)
-  order.hidden = busy || remote || !!state.private || state.settings?.mode !== 'agent' || !options.length
+  order.hidden = busy || disconnectedTask() || remote || !!state.private || state.settings?.mode !== 'agent' || !options.length
   order.replaceChildren(new Option('Запустить сразу', ''), ...options.map(j => new Option('После задачи · ' + j.title, j.turn_id)))
   if (options.some(j => j.turn_id === selected)) order.value = selected
   const tabs = $('#runTabs')
@@ -748,7 +750,7 @@ function fit() {
   const live = activeTurn?.accepting
   $('#steer').hidden = !live || !input.value.trim()
   $('#steer').disabled = !!activeTurn?.session.sending || !!attachments.length
-  input.placeholder = live ? 'Уточнить текущую задачу…' : defaultPlaceholder
+  input.placeholder = live ? 'Уточнить текущую задачу…' : disconnectedTask() ? 'Черновик для задачи…' : defaultPlaceholder
   $('#composer').classList.toggle('hasText', !!input.value.trim() || !!busy)
   $('#shortcuts').hidden = !!input.value || !!attachments.length
   input.style.height = '0px'
@@ -779,7 +781,7 @@ function switchChat(next) {
   $('#withoutTests').checked = false
   chat = next
   $('#taskStatus').open = false
-  taskStatus()
+  renderControls()
   const draft = pendingPrompts.get(chat?.id || '')
   attachments = draft?.files || []
   showChat()
@@ -1030,6 +1032,13 @@ function panelLabel() {
 }
 function updateReviewEntry() {
   const pending = !!messages.querySelector('.progress .review')
+  const lifecycle = taskLifecycle(chat?.turns.at(-1), liveView, pending)
+  const status = $('#taskLifecycle')
+  const stateLabel = $('#taskLifecycleLabel')
+  status.hidden = !lifecycle?.label
+  status.dataset.phase = lifecycle?.phase || ''
+  if (stateLabel.textContent !== (lifecycle?.label || '')) stateLabel.textContent = lifecycle?.label || ''
+  status.querySelector('[data-do=taskDetail]').hidden = !lifecycle?.details
   $('#reviewNotice').hidden = !pending
   const button = $('#changeButton')
   button.querySelector('.reviewDot').hidden = !pending
@@ -1437,7 +1446,7 @@ function renderMessages() {
       <div class="byline line"><span class="mark"></span>EarCode<button data-do="responseInfo" data-value="${i}" title="Сведения о модели"><span class="truncate">${esc(modelName(t.reported_model || t.model))}</span>${icon('ChevronDown', 12)}</button></div>
       <div class="steps">${stepHistory(t.steps)}</div>${editLink(t)}${proof(t)}
       <div class="prose"></div><div class="progress"></div>
-      ${!busy && t.disconnected ? `<div class="notice" role="status">Связь потеряна. Задача может продолжаться.${btn('reconnectRun', 'RotateCcw', 'Переподключиться к задаче', i, 'Переподключиться')}</div>` : t.error || interrupted ? `<div class="notice">${interrupted ? 'Задача прервана. Проверьте состояние файлов перед продолжением.' : esc(message(t.error))}${resume ? btn('resume', 'RotateCcw', 'Подготовить продолжение', i, 'Продолжить') : btn('retry', 'RotateCcw', 'Вернуть запрос в поле ввода', i, 'Повторить')}</div>` : ''}
+      ${!busy && t.disconnected ? `<div class="notice taskNotice" tabindex="-1">Задача может ещё выполняться. Переподключение не отправит запрос заново.${btn('reconnectRun', 'RotateCcw', 'Переподключиться к задаче', i, 'Переподключиться')}</div>` : t.error || interrupted ? `<div class="notice taskNotice" tabindex="-1">${interrupted && !t.error ? 'Задача прервана. Проверьте состояние файлов перед продолжением.' : esc(message(t.error))}${resume ? btn('resume', 'RotateCcw', 'Подготовить продолжение', i, 'Подготовить продолжение') + '<small class="continuationHint">Черновик откроется в поле ввода. Задача не запустится сама.</small>' : btn('retry', 'RotateCcw', 'Вернуть запрос в поле ввода', i, 'Повторить')}</div>` : ''}
       ${t.elapsed ? `<div class="turnActions line">${t.answer ? btn('copy', 'Copy', 'Скопировать ответ', i) : ''}${t.error ? '' : btn('retry', 'RotateCcw', 'Вернуть запрос в поле ввода', i)}<small>${(t.elapsed / 1000).toFixed(1)} с</small></div>` : ''}`
     prose(
       node.querySelector('.prose'),
@@ -1625,6 +1634,7 @@ async function steer() {
   }
 }
 async function send(confirmed = '', remember = false) {
+  if (disconnectedTask()) return toast('Сначала переподключитесь к задаче')
   if (busy) {
     await api('stop')
     return
@@ -1707,6 +1717,8 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
   const view = liveView = {
     background: !!source || (!remote && !state.private && state.settings.mode === 'agent'),
     id: source ? chat.id : '', turn: source?.turn_id, sharing,
+    watchPending: !!source,
+    queued: !!(source?.waiting || afterTurn),
   }
   if (!source) pendingPrompts.delete(chat?.id || '')
   showChat()
@@ -1721,6 +1733,7 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
     model: source?.model ?? state.settings.model,
     mode: source?.mode ?? state.settings.mode,
     turn_id: source?.turn_id,
+    waiting: view.queued,
     steps: [],
     answer: '',
   }
@@ -1732,7 +1745,7 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
     setPrompt('')
   }
   renderMessages()
-  waiting('Отправляю запрос…')
+  waiting(source ? 'Открываю ход прежней задачи…' : 'Отправляю запрос…')
   let finished = false,
     partial = '',
     nextPaint = 0
@@ -1791,6 +1804,10 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
             $('#startAfter').value = ''
             view.turn = t.turn_id = e.turn_id
             view.id = chat.id = e.id
+            view.watchPending = false
+            if (t.mode === 'agent') {
+              waiting(view.queued ? 'Жду результат предыдущей задачи…' : 'Жду следующего шага…')
+            } else updateReviewEntry()
             if (view.stopRequested) safe(() => api('stop'))()
             renderControls()
             if (view.background) safe(refreshJobs)()
@@ -1841,6 +1858,7 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
             showAnalysis(e.text)
             break
           case 'thinking':
+            view.queued = t.waiting = false
             if (e.pass) taskStatus(t, e.pass)
             const thinking = last('.thinking')
             if (thinking) {
@@ -1893,6 +1911,7 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
             )
             break
           case 'step':
+            if (e.step.kind === 'dependency' && e.step.state === 'ok') view.queued = t.waiting = false
             if (!remote && e.step.kind === 'suggest_preference' && e.step.state === 'ok' &&
                 ['light', 'dark', 'system'].includes(e.step.theme_applied)) {
               state.settings.theme = e.step.theme_applied
@@ -2221,6 +2240,14 @@ async function act(el) {
       return newChat()
     case 'chat':
       return loadChat(v)
+    case 'taskDetail': {
+      const detail = messages.lastElementChild?.querySelector('.taskNotice')
+      if (!detail) return
+      showChat()
+      detail.focus({ preventScroll: true })
+      detail.scrollIntoView({ block: 'nearest' })
+      return
+    }
     case 'reconnectRun': {
       const t = chat?.turns.at(-1)
       if (busy || remote || state.private || !t?.disconnected || !t.turn_id || chat.turns.length - 1 !== +v) return

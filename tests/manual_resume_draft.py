@@ -100,6 +100,8 @@ with (tempfile.TemporaryDirectory() as tmp,
         latest = api("list")[0]["id"]
         turn = api("chat", id=latest)["turns"][-1]
         assert turn["outcome"] == "failed"
+        expect(page.locator('#taskLifecycle')).to_have_attribute('data-phase', 'stopped')
+        expect(page.locator('#taskLifecycleLabel')).to_have_text('Task stopped')
         steps = [(s["state"], s["result"]) for s in turn["steps"] if s["kind"] == "instruction"]
         assert steps == [("ok", delivered), ("skipped", skipped)], steps
         assert calls.empty()

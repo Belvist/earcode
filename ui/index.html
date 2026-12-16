@@ -194,6 +194,11 @@
               <button type="button" id="privateNote" data-do="private" hidden>Временный сеанс · Завершить</button>
               <div id="messages" class="scroll"></div>
               <div id="composeWrap">
+                <div id="taskLifecycle" hidden>
+                  <span class="taskLifecycleMark" aria-hidden="true"></span>
+                  <span id="taskLifecycleLabel" role="status" aria-atomic="true"></span>
+                  <button type="button" data-do="taskDetail" hidden>К деталям</button>
+                </div>
                 <div id="reviewNotice" role="status" hidden>
                   <span>Нужно ваше решение</span>
                   <button type="button" data-do="reviewJump">К действию</button>
