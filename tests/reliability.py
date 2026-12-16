@@ -218,7 +218,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             page.fill("#address", "https://192.168.1.10:8000/v1")
             assert page.is_enabled("#teamSize") and "LAN" in page.inner_text("#endpointKind")
             page.click("[data-provider='3']")
-            assert page.is_disabled("#teamSize")
+            assert page.is_enabled("#teamSize")
             for index in range(7):
                 page.click(f"[data-section='{index}']")
                 assert page.locator(".prefPages").evaluate("e=>e.scrollWidth<=e.clientWidth+1"), index
