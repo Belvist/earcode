@@ -93,5 +93,20 @@ export async function doctor({ state, api, dialog, modal, online, check }) {
  ${row('Браузер', b.ok ? 'Chromium ' + b.version + ' · Node ' + b.node + (b.bundled ? ' · Встроен' : '') : message(b.error || 'Браузер недоступен'), b.ok)}
  ${data.lab.images.map((i) => row(i.image, i.available ? 'Установлен' : message(i.reason), i.available)).join('')}
  <p>Docker нужен для тестов и команд агента. Код и чат доступны без него.</p>
- <div class="line bottom"><button class="secondary" type="button" data-do="doctor">Повторить</button><button type="button" class="solid" data-do="settings">Настройки</button></div>`
+ <div class="line bottom"><button type="button" class="secondary" id="diagDownload">Скачать отчёт</button><button class="secondary" type="button" data-do="doctor">Повторить</button><button type="button" class="solid" data-do="settings">Настройки</button></div>`
+  const dl = panel.querySelector('#diagDownload')
+  if (dl)
+    dl.onclick = async () => {
+      try {
+        const bundle = await api('doctor')
+        const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' })
+        const a = document.createElement('a')
+        a.href = URL.createObjectURL(blob)
+        a.download = 'earai-diagnostics.json'
+        a.click()
+        setTimeout(() => URL.revokeObjectURL(a.href), 4000)
+      } catch (e) {
+        panel.insertAdjacentHTML('beforeend', `<div class="notice">${esc(e.message)}</div>`)
+      }
+    }
 }

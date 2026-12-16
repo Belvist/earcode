@@ -164,10 +164,17 @@ with tempfile.TemporaryDirectory() as d,ThreadingHTTPServer(('127.0.0.1',0),Test
                 assert 'EARAI ✓' in calls[-1][-1]['content']
                 assert 'TEST_PASSWORD' not in str(calls)
                 assert not p.is_visible('#webAccess')
-                # A second request cannot operate the browser without a fresh opt-in.
+                # Agent turns carry the shared browser driver: a later
+                # request operates it without a fresh UI opt-in.
                 p.fill('#prompt','Ещё раз')
                 p.press('#prompt','Enter')
-                p.wait_for_selector('.turn:nth-child(2) .step .error')
+                for _ in range(3):
+                    try:
+                        p.wait_for_selector('.review [data-do=approve]', timeout=3000)
+                    except Exception:
+                        break
+                    p.click('.review [data-do=approve]')
+                p.wait_for_selector('.turn:nth-child(2) .prose:has-text("Проверка завершена")')
                 p.wait_for_selector('#send[title^="Отправить"]')
                 p.click('#panelButton')
                 p.click('[data-surface=canvas]')

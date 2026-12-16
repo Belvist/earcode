@@ -1000,6 +1000,7 @@ async fn start() -> Result<(String, bool)> {
         let _ = fs::set_permissions(&home, fs::Permissions::from_mode(0o700));
     }
     let home = home.canonicalize()?;
+    install_log(&home);
     let profile = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -1203,6 +1204,57 @@ async fn resume_turn(app: App, job: ResumeJob) -> Result<()> {
     let result = agent::run(app.clone(), project, cfg, request, tx, stop_signal).await;
     app.cancel.lock().unwrap().take();
     result.map(|_| ())
+}
+
+fn log_path(home: &std::path::Path) -> PathBuf {
+    home.join("logs").join("app.log")
+}
+
+fn log_line(home: &std::path::Path, msg: &str) {
+    if env::var("EARAI_LOG").ok().as_deref() == Some("0") {
+        return;
+    }
+    let path = log_path(home);
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+        use std::io::Write as _;
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(f, "[{secs}] {msg}");
+    }
+}
+
+fn install_log(home: &std::path::Path) {
+    if env::var("EARAI_LOG").ok().as_deref() == Some("0") {
+        return;
+    }
+    let path = log_path(home);
+    if let Ok(meta) = fs::metadata(&path)
+        && meta.len() > 1024 * 1024
+    {
+        let _ = fs::write(&path, []);
+    }
+    let hook_path = path.clone();
+    std::panic::set_hook(Box::new(move |info| {
+        let msg = format!("[panic] {info}");
+        eprintln!("{msg}");
+        if let Some(parent) = hook_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(mut f) = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&hook_path)
+        {
+            use std::io::Write as _;
+            let _ = writeln!(f, "{msg}");
+        }
+    }));
+    log_line(home, "startup");
 }
 
 fn main() -> Result<()> {
