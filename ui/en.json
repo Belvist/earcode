@@ -122,6 +122,8 @@
   "Провайдер получит текущий запрос, контекст чата, вложения и результаты инструментов. Возможна плата за использование": "The provider will receive the prompt, chat context, attachments and tool results. Usage charges may apply",
   "Отправляю запрос": "Sending",
   "Модель думает": "Thinking",
+  "Модель отвечает": "Receiving model response",
+  "Ожидаю ответа модели": "Waiting for model",
   "Работаю со страницей": "Working on the page",
   "Выполняю команду": "Running command",
   "Сохраняю файл": "Saving file",

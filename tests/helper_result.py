@@ -54,9 +54,8 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                            stdout=subprocess.PIPE, text=True)
     try:
         base, token = app.stdout.readline().strip().split("#", 1)
-        for inline in (True, False):
-            model.actions = iter([{"tool": "delegate", "role": "explore", "task": "Read the fixture",
-                                   "await": inline}])
+
+        def run():
             req = Request(base + "api/send", data=json.dumps(dict(
                 root=str(project), background=True, prompt="Inspect the fixture file.",
             )).encode(), headers={"X-EARAI": token, "Content-Type": "application/json"})
@@ -64,12 +63,30 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
                 events = [json.loads(line) for line in stream if line.strip()]
             assert events[-1]["event"] == "end", events[-1]
             turn = events[-1]["chat"]["turns"][-1]
+            return turn, events
+
+        for inline in (True, False):
+            model.actions = iter([{"tool": "delegate", "role": "explore", "task": "Read the fixture",
+                                   "await": inline}])
+            turn, events = run()
             kind = "delegate" if inline else "await_delegate"
             step, = [step for step in turn["steps"] if step["kind"] == kind]
             assert step["state"] == "error" and "Subagent failed:" in step["result"], step
             assert (step["prompt_tokens"], step["output_tokens"], step["tokens"]) == (23, 8, 31), step
             assert any(e["event"] == "step" and e["step"] == step for e in events)
             assert (project / "sample.txt").read_text() == "Fixture content.\n"
+        with urlopen(Request(base + "api/settings",
+                             data=json.dumps({"settings": {"endpoint": f"http://127.0.0.1:{model.server_port}/v1",
+                                                          "model": "fixture", "mode": "agent", "permit_commands": False}}).encode(),
+                             headers={"X-EARAI": token, "Content-Type": "application/json"}), timeout=5):
+            pass
+        for inline in (True, False):
+            model.actions = iter([{"tool": "delegate", "role": "implementation",
+                                   "task": "Inspect the fixture", "await": inline}])
+            turn, _ = run()
+            step, = [step for step in turn["steps"] if step["kind"] == "delegate"]
+            assert step["state"] == "error" and "Commands are disabled" in step["result"], step
+            assert not list(profile.glob("chats/*/worktrees/helper-*"))
     finally:
         app.terminate()
         try:
@@ -78,4 +95,4 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             app.kill()
             app.wait(timeout=5)
         model.shutdown()
-    print("Helper result PASS: inline and background provider failures are explicit, with usage")
+    print("Helper result PASS: inline and background provider failures, usage and disabled commands")

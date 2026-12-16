@@ -703,7 +703,7 @@ pub async fn run(
             turn.error = if cfg.autonomous {
                 "Проверка не завершена (см. шаг проверки); автономные изменения откачены".into()
             } else {
-                "Проверка не завершена (см. шаг проверки) (см. шаг проверки)".into()
+                "Проверка не завершена (см. шаг проверки)".into()
             };
         }
         Ok(TaskOutcome::FormatIncomplete) => {
@@ -1861,6 +1861,23 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
                 return Ok(TaskOutcome::VerificationRejected);
             }
             if cfg.mode == "agent" && trimmed.starts_with("BLOCKED:") {
+                // Some models report missing project access without trying
+                // even a read. Offer one diagnostic turn for a direct edit.
+                // Never manufacture a call, retry a denial or skip a question.
+                if pass == 0
+                    && cfg.autonomous
+                    && turn.steps.is_empty()
+                    && !files.is_empty()
+                    && !trimmed.contains('?')
+                    && progress::implementation(&turn.steps, &turn.prompt)
+                {
+                    inspected_nudge = true;
+                    messages.push(json!({"role":"assistant","content":clip(&answer, 900)}));
+                    messages.push(json!({"role":"user","content":r#"No project action has run. If your only blocker is missing file contents or assumed lack of workspace access, inspect the project with one read-only JSON tool such as {"tool":"list","path":"."}. If the blocker is real, requires permission or needs user input, repeat BLOCKED: with the reason. Respect the original scope."#}));
+                    turn.answer.clear();
+                    emit(tx, json!({"event":"retry","reason":"inspect"}));
+                    continue;
+                }
                 return Ok(TaskOutcome::Incomplete);
             }
             if cfg.mode == "agent"

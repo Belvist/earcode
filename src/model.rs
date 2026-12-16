@@ -228,6 +228,18 @@ impl Settings {
     pub fn qwen(&self) -> bool {
         self.endpoint == LOCAL && self.model == "qwen4-35b"
     }
+    fn apply_driver_options(&self, payload: &mut Value, output: u32) {
+        if !self.qwen() {
+            return;
+        }
+        // The bundled template can still generate a long preamble with a
+        // numeric budget of zero. Explicitly select its non-thinking mode.
+        if self.reasoning == 0 {
+            payload["reasoning_effort"] = json!("none");
+        }
+        payload["reasoning_budget_tokens"] = json!(self.reasoning.min(output / 2));
+        payload["stream_options"] = json!({"include_usage": true});
+    }
     pub fn cloud(&self) -> bool {
         CLOUD.contains(&self.endpoint.as_str())
     }
@@ -404,10 +416,7 @@ impl Settings {
         if self.endpoint == CLOUD[0] {
             payload = json!({"model":self.model,"messages":messages,"stream":true,"max_completion_tokens":output,"stream_options":{"include_usage":true}});
         }
-        if self.qwen() {
-            payload["reasoning_budget_tokens"] = json!(self.reasoning.min(output / 2));
-            payload["stream_options"] = json!({"include_usage":true});
-        }
+        self.apply_driver_options(&mut payload, output);
         if matches!(
             self.effort.as_str(),
             "low" | "medium" | "high" | "xhigh" | "max"
@@ -1641,6 +1650,28 @@ mod tests {
         assert_eq!(calls.load(Ordering::Relaxed), 2);
         server_task.abort();
         Ok(())
+    }
+
+    #[test]
+    fn explicit_no_thinking_is_local_and_optional() {
+        let mut cfg = Settings {
+            reasoning: 0,
+            ..Settings::default()
+        };
+        let mut body = json!({"model":cfg.model});
+        cfg.apply_driver_options(&mut body, 512);
+        assert_eq!(body["reasoning_effort"], "none");
+        reduce_payload(&mut body);
+        assert_eq!(body, json!({"model":cfg.model}));
+        cfg.reasoning = 24;
+        cfg.apply_driver_options(&mut body, 512);
+        assert!(body.get("reasoning_effort").is_none());
+        assert_eq!(body["reasoning_budget_tokens"], 24);
+        cfg.endpoint = CLOUD[0].to_string();
+        cfg.reasoning = 0;
+        let mut body = json!({});
+        cfg.apply_driver_options(&mut body, 512);
+        assert_eq!(body, json!({}));
     }
 
     #[test]

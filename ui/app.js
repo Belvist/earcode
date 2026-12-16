@@ -1537,10 +1537,10 @@ function showAnalysis(text) {
   pre.textContent = text
   if (follow) pre.scrollTop = pre.scrollHeight
 }
-function waiting(text) {
+function waiting(text, provider = false) {
   waitingSince = Date.now()
   last('.progress').innerHTML =
-    `<div class="line waiting">${icon('LoaderCircle', 15, 'spin')}${esc(text)} <small id="waitTime"></small></div>`
+    `<div class="line waiting">${icon('LoaderCircle', 15, 'spin')}<span${provider ? ' data-phase' : ''}>${esc(text)}</span> <small id="waitTime"></small></div>`
 }
 setInterval(() => {
   const sec = Math.floor((Date.now() - waitingSince) / 1000)
@@ -1797,6 +1797,12 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
               inspect: 'Проверяю файлы…',
             }[e.reason] || 'Уточняю формат действия…')
             break
+          case 'timing':
+            if (e.phase === 'provider_first_bytes' && last('.progress .waiting')) {
+              const label = last('.progress .waiting span[data-phase]')
+              if (label) label.textContent = 'Модель отвечает…'
+            }
+            break
           case 'analysis':
             showAnalysis(e.text)
             break
@@ -1807,7 +1813,7 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
               view.expanded = thinking.open
               thinking.remove()
             }
-            waiting('Модель думает…')
+            waiting('Ожидаю ответа модели…', true)
             break
           case 'text':
             last('.progress').innerHTML = ''
