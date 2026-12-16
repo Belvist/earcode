@@ -100,3 +100,9 @@ and [threat model](THREAT_MODEL.md) for coverage and residual risks.
 - Agent instructions require visual verification for UI changes (open result in browser, check target sizes, fix what is seen).
 - Tag-triggered release workflow publishes multi-platform builds (see .github/workflows/release.yml).
 - Verified locally: cargo test 100/100, clippy/fmt clean, autocomplete/autonomy/background/beta/reliability suites pass.
+
+## 2026-12-16 rc.21 follow-up: context follows provider, salvage sanitation, autosave layout
+
+- context_limit now follows the provider-reported window automatically (status op, clamp + max_tokens guard) unless the user edited it manually (context_auto).
+- Preferences salvage sanitizes individual out-of-range fields instead of resetting the whole profile; remember-key defaults on for new providers.
+- Autosave status line moved out of the settings flex row (it broke the layout).

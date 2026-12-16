@@ -139,8 +139,7 @@ export function preferences({
   dialog(
     'Настройки',
     `<div id="preferences">
-    <div id="autosaveState" class="hint" role="status"></div>
-    <nav><strong class="prefBrand">EARAI <small>${esc(state.version)}</small></strong>${tabs.map(([ic, title], i) => `<button type="button" data-section="${i}">${icon(ic, 16)}${title}</button>`).join('')}</nav>
+    <nav><strong class="prefBrand">EARAI <small>${esc(state.version)}</small></strong>${tabs.map(([ic, title], i) => `<button type="button" data-section="${i}">${icon(ic, 16)}${title}</button>`).join('')}<div id="autosaveState" class="hint" role="status"></div></nav>
     <div class="prefPages">
       <section>
         <div class="prefTitle"><h3>Подключение</h3><span id="endpointKind"></span></div>
@@ -357,7 +356,7 @@ export function preferences({
     const saved = (row?.remember || row?.has_key || (url === s.endpoint && state.has_key)) && !forget
     const external = cloud({ endpoint: url })
     $('endpointKind').textContent = external ? 'Облако' : 'Локально / LAN'
-    $('rememberKey').checked = !!row?.remember && !forget
+    $('rememberKey').checked = (row.is_none() || !!row?.remember) && !forget
     $('rememberKey').disabled = !saved || !!row?.remember
     $('keyField').value = ''
     const locked = row?.remember && !row.has_key && !forget && !(url === s.endpoint && state.has_key)
