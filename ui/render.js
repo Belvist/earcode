@@ -482,14 +482,16 @@ export function stepCard(s) {
 }
 export function reviewCard(s, remote = false) {
   if (s.kind === 'suggest_preference')
-    return `<div class="review"><div class="line">${icon('Sun', 16)}<b>Изменить тему EarCode?</b></div><pre>${esc(s.title)}</pre>
+    return `<div class="review" role="region" tabindex="-1" aria-label="Изменить тему EarCode"><div class="line">${icon('Sun', 16)}<b>Изменить тему EarCode?</b></div><pre>${esc(s.title)}</pre>
       <div class="line"><button class="secondary" data-do="deny" data-value="${esc(s.id)}">Отклонить</button><button class="solid" data-do="approve" data-value="${esc(s.id)}">Изменить тему</button></div></div>`
   if (s.kind === 'show_file')
-    return `<div class="review"><div class="line">${icon('Monitor', 16)}<b>Показать файл на компьютере?</b></div><pre>${esc(s.title)}</pre>
+    return `<div class="review" role="region" tabindex="-1" aria-label="Показать файл на компьютере"><div class="line">${icon('Monitor', 16)}<b>Показать файл на компьютере?</b></div><pre>${esc(s.title)}</pre>
       <div class="line"><button class="secondary" data-do="deny" data-value="${esc(s.id)}">Отклонить</button><button class="solid" data-do="approve" data-value="${esc(s.id)}">Показать файл</button></div></div>`
   const web = s.kind === 'browser'
   const run = s.kind === 'run'
-  return `<div class="review"><div class="line">${icon(web ? 'Globe' : run ? 'SquareTerminal' : 'FilePenLine', 16)}<b>${web ? 'Разрешить действие в браузере?' : run ? 'Запустить команду?' : 'Применить изменения?'}</b>${run || web ? '' : esc(s.title)}</div><pre>${run || web ? esc(web ? message(s.title) : s.title) : difftxt(s.diff)}</pre>
+  return `<div class="review" role="region" tabindex="-1" aria-labelledby="reviewTitle"><div class="reviewHeader">${icon(web ? 'Globe' : run ? 'SquareTerminal' : 'FilePenLine', 16)}<div><b id="reviewTitle">${web ? 'Действие в браузере' : run ? 'Запрос на запуск команды' : 'Правка на проверку'}</b>${run || web ? '' : `<code>${esc(s.title)}</code>`}</div></div>
+  ${run || web ? '' : '<p class="reviewExplanation">Файл не изменится, пока вы не примените правку.</p>'}
+  <pre tabindex="0" aria-label="${run || web ? 'Предложенное действие' : 'Предложенное изменение'}">${run || web ? esc(web ? message(s.title) : s.title) : difftxt(s.diff)}</pre>
   ${web ? '<small>Модель получит видимый текст и список элементов страницы. Проверьте адрес и само действие.</small>' : run ? '<small>' + esc(s.runtime) + ' · Копия проекта без сети. Изменения команды будут удалены.</small>' : remote ? '' : `<button class="labCompare" data-do="lab" data-value="${esc(s.id)}">${icon('FlaskConical', 15)} Проверить до применения</button><div class="labSummary" hidden></div>`}
   <div class="line"><button class="secondary" data-do="deny" data-value="${esc(s.id)}">Отклонить</button><button class="solid" data-do="approve" ${s.required ? 'disabled' : ''} data-value="${esc(s.id)}">${web ? 'Разрешить' : run ? 'Запустить' : 'Применить'}</button></div></div>`
 }

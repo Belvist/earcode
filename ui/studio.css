@@ -2115,3 +2115,87 @@ header #find {
 #startAfter { max-width: 100%; width: auto; height: 28px; padding: 0 8px; margin: 0 0 5px; font-size: 12px; border: 1px solid var(--line); border-radius: 7px; color: var(--muted); background: transparent; }
 #waiver:not([hidden]) {display:flex; align-items:center; gap:6px; margin:3px 4px 8px; font-size:12px; color:var(--muted)}
 #waiver input {width:14px; height:14px; margin:0; accent-color:var(--text)}
+
+/* Shell navigation keeps the project, search and active conversation distinct. */
+#shell > header #project {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: 8px;
+  padding: 2px 8px;
+  color: var(--text);
+  border: 1px solid var(--line);
+  background: var(--hover);
+  gap: 5px;
+}
+#project :is(.projectVerb, svg) { flex: none; }
+#shell > header #project svg:first-child { display: block; width: 14px; }
+#shell > header #project .projectVerb { color: var(--muted); font-weight: 500; }
+#project .projectName { max-width: 15ch; }
+.paired-device #project :is(.projectVerb, svg:last-child) { display: none; }
+#shell > header #find { width: auto; min-width: 0; }
+#shell > header #find kbd { display: none; }
+#shell > header #find span { max-width: 12ch; }
+.treeHeading { padding-left: 3px; color: var(--text); font-weight: 550; font-size: 12px; }
+#shell > header :is(#panelButton, #changeButton) {
+  font-size: 12px;
+  gap: 5px;
+  padding: 2px 7px;
+  white-space: nowrap;
+}
+#shell > header #panelButton { background: var(--hover); border: 1px solid var(--line); }
+#changeButton .reviewDot { width: 6px; height: 6px; border-radius: 50%; background: var(--text); }
+#filecount { white-space: nowrap; }
+#runTabs small { white-space: nowrap; color: var(--muted); font-size: 10px; }
+#reviewNotice:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 7px;
+  padding: 5px 8px 5px 11px;
+  min-height: 32px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--panel);
+  font-size: 12px;
+  font-weight: 550;
+}
+#reviewNotice > button { color: var(--normal); background: var(--hover); padding: 4px 7px; }
+.changesHeading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; }
+.changesHeading h2 { margin: 7px 0; font-size: 15px; }
+.changesHeading button { font-size: 12px; gap: 6px; }
+.review .reviewHeader { display: flex; align-items: flex-start; gap: 8px; padding: 11px 13px 4px; }
+.reviewHeader > svg { flex: none; margin-top: 2px; }
+.reviewHeader > div { min-width: 0; }
+.reviewHeader code { display: block; color: var(--normal); margin: 4px 0; }
+.reviewExplanation { margin: 3px 13px 9px; color: var(--muted); font-size: 12px; }
+:is(#project, #panelButton, #changeButton, #reviewNotice > button, .review, .review pre):focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+@media (max-width: 1130px) {
+  #shell > header #find span { display: none; }
+  #shell > header #find svg { display: block; }
+  #shell > header #find { width: 27px; justify-content: center; padding: 0; }
+}
+@media (max-width: 740px) {
+  #shell > header #project { margin-left: 4px; padding: 2px 6px; }
+  #project .projectName { display: none; }
+  .paired-device #shell > header #project { display: none; }
+  #shell > header :is(#panelButton, #changeButton) { padding-inline: 5px; }
+  #changeButton span { display: none; }
+  #shell > header .titleTools { margin-left: 0; }
+  #shell > header #project svg,
+  #shell > header #project svg:first-child,
+  #shell > header #panelButton svg { display: none; }
+  #reviewNotice > button { min-height: 32px; }
+}
+@media (max-width: 445px) {
+  #shell > header .brandline { flex: none; gap: 5px; }
+  #shell > header .brandWord { font-size: 17px; }
+  body:not(.native) #shell > header .brandline { padding-left: 8px; }
+}
+@media (max-width: 370px) {
+  #shell > header .brandWord { font-size: 14px; }
+  #shell > header #labButton { display: none; }
+  #shell > header :is(#labButton, #status) { padding-inline: 4px; }
+  #shell > header #project { margin: 0; padding-inline: 4px; }
+}

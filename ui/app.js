@@ -125,6 +125,7 @@ function idle() {
   if (busy || driverBusy) throw Error('Дождитесь завершения текущей операции')
 }
 function closeMenu() {
+  if (menuKind === 'project') $('#project').setAttribute('aria-expanded', 'false')
   popup.hidden = true
   menuKind = ''
 }
@@ -314,7 +315,8 @@ function renderControls() {
   share.disabled = !!busy
   share.setAttribute('aria-pressed', String(liveView?.sharing ?? shareNext))
   $('#send').disabled = driverBusy
-  if (remote) $('#model').disabled = $('#project').disabled = true
+  if (remote) $('#model').disabled = true
+  if (remote || state.private) $('#project').disabled = true
 }
 let statusSequence = 0
 async function probeUpdate() {
@@ -416,9 +418,10 @@ function settings(initial = 0) {
   })
 }
 function renderChats() {
-  $('#project span').textContent = nameOf(state.root)
+  const projectName = nameOf(state.root)
+  $('#project .projectName').textContent = projectName
   $('#project').title = state.root
-  $('#find span').textContent = nameOf(state.root) || 'Поиск в проекте'
+  $('#project').setAttribute('aria-label', (remote ? 'Текущий проект' : 'Сменить проект') + ' · ' + projectName)
   $('#crumb').textContent = chat?.title || 'Новый чат'
   $('#crumb').title = chat && !remote ? 'Действия с чатом' : 'История чатов'
   const order = $('#startAfter'), selected = order.value
@@ -429,8 +432,8 @@ function renderChats() {
   const tabs = $('#runTabs')
   tabs.hidden = !activeJobs.some(r => r.id !== chat?.id) || remote || !!state.private
   tabs.innerHTML = tabs.hidden ? '' : activeJobs.map(r => {
-    const status = r.waiting ? 'В очереди' : r.review ? 'Ждёт ответа' : 'В работе'
-    return `<button data-do="chat" data-value="${esc(r.id)}" aria-current="${chat?.id === r.id}" title="${status} · ${esc(r.title)} ${esc((r.claims || []).join(", "))}">${icon(r.review ? 'MessageSquare' : 'LoaderCircle',13,r.review ? '' : 'spin')}<span class="truncate">${esc(r.title)}</span>${r.waiting ? status : r.review ? '<b>!</b>' : ''}</button>`
+    const status = r.waiting ? 'В очереди' : r.review ? 'Нужно решение' : 'В работе'
+    return `<button data-do="chat" data-value="${esc(r.id)}" aria-current="${chat?.id === r.id}" title="${status} · ${esc(r.title)} ${esc((r.claims || []).join(", "))}">${icon(r.review ? 'MessageSquare' : 'LoaderCircle',13,r.review ? '' : 'spin')}<span class="truncate">${esc(r.title)}</span><small>${status}</small></button>`
   }).join('')
   $('#history').hidden = !state.chats.length
   $('#chats').innerHTML = state.chats
@@ -438,7 +441,7 @@ function renderChats() {
     .map((c) => {
       const time = c.updated ? new Date(c.updated) : null
       const job = activeJobs.find((r) => r.id === c.id)
-      const label = job ? (job.review ? 'Ответ' : 'В работе') : time
+      const label = job ? (job.waiting ? 'В очереди' : job.review ? 'Нужно решение' : 'В работе') : time
         ? time.toDateString() === new Date().toDateString()
           ? time.toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' })
           : time.toLocaleDateString('ru', { day: 'numeric', month: 'short' })
@@ -1017,9 +1020,26 @@ function panelLabel() {
   toggle.innerHTML = compact()
     ? icon(code ? 'MessageSquare' : browser ? 'Globe' : 'CodeXml', 18) +
       (code ? 'Чат' : browser ? 'Веб' : 'Код')
-    : icon('PanelRight')
+    : icon('PanelRight') + '<span>Чат</span>'
   toggle.classList.toggle('active', !compact() && !side.classList.contains('code-only'))
   toggle.setAttribute('aria-expanded', String(compact() ? !code : !side.classList.contains('code-only')))
+}
+function updateReviewEntry() {
+  const pending = !!messages.querySelector('.progress .review')
+  $('#reviewNotice').hidden = !pending
+  const button = $('#changeButton')
+  button.querySelector('.reviewDot').hidden = !pending
+  button.querySelector('span').textContent = pending ? 'Проверка' : 'Изменения'
+  const label = pending ? 'Открыть действие на проверке' : 'Изменения в чате'
+  button.title = label
+  button.setAttribute('aria-label', label)
+}
+function jumpToReview() {
+  const card = messages.querySelector('.progress .review')
+  if (!card) return
+  showChat()
+  card.focus({ preventScroll: true })
+  card.scrollIntoView({ block: 'nearest' })
 }
 function showChat() {
   side.classList.remove('code-only')
@@ -1289,7 +1309,9 @@ function changes(foreground = false, turnIndex = -1) {
   const edits = turns.flatMap(editsOf)
   const reverted = turns.flatMap(t => t.steps.filter(s => s.diff && s.state === 'undone'))
   drawer.innerHTML = `<div class="tabBar"><div id="tabs"></div>${btn('search', 'Plus', 'Быстрый переход (⌘K)')}</div>
-    <div class="changes scroll">${edits.length || reverted.length ? [...edits].reverse().map(stepCard).join('') : '<div class="empty-note">В этом чате пока нет правок.</div>'}
+    <div class="changes scroll">
+      <div class="changesHeading"><h2>Изменения в чате</h2><button type="button" data-do="focus">${icon('MessageSquare',15)}К чату</button></div>
+      ${edits.length || reverted.length ? [...edits].reverse().map(stepCard).join('') : '<p class="empty-note">Здесь появятся применённые правки агента. Предложения на проверку приходят в чат.</p>'}
       ${reverted.length ? `<div class="activityFacts">Отменённые правки · ${reverted.length}</div>${reverted.reverse().map(stepCard).join('')}` : ''}</div>`
   renderTabs()
   renderFiles()
@@ -1392,6 +1414,7 @@ function renderMessages() {
   const empty = !chat?.turns.length
   $('#conversation').classList.toggle('empty', empty)
   messages.innerHTML = ''
+  updateReviewEntry()
   if (empty) {
     fit()
     return
@@ -1541,6 +1564,7 @@ function waiting(text, provider = false) {
   waitingSince = Date.now()
   last('.progress').innerHTML =
     `<div class="line waiting">${icon('LoaderCircle', 15, 'spin')}<span${provider ? ' data-phase' : ''}>${esc(text)}</span> <small id="waitTime"></small></div>`
+  updateReviewEntry()
 }
 setInterval(() => {
   const sec = Math.floor((Date.now() - waitingSince) / 1000)
@@ -1816,7 +1840,10 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
             waiting('Ожидаю ответа модели…', true)
             break
           case 'text':
-            last('.progress').innerHTML = ''
+            if (last('.progress').hasChildNodes()) {
+              last('.progress').replaceChildren()
+              updateReviewEntry()
+            }
             t.answer += e.delta
             if (performance.now() > nextPaint) {
               prose(last('.prose'), t.answer)
@@ -1839,6 +1866,7 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
             if (side.classList.contains('code-only')) showChat()
             last('.prose').innerHTML = ''
             last('.progress').innerHTML = reviewCard(e.step, remote)
+            updateReviewEntry()
             scrollEnd()
             break
           case 'checking':
@@ -1877,6 +1905,7 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
             t.answer = ''
             last('.prose').innerHTML = ''
             last('.progress').innerHTML = ''
+            updateReviewEntry()
             const steps = last('.steps')
             if (e.step.kind === 'plan' && e.step.items) break
             if (observation(e.step)) appendObservation(steps, e.step)
@@ -2197,13 +2226,19 @@ async function act(el) {
     case 'attach':
       return openSearch(true)
     case 'project':
-      return menu(
+      if (remote || state.private) return
+      menu(
         el,
         item('pick', 'Открыть папку…', 'FolderOpen') +
           '<hr><div class="menuhead">Недавние проекты</div>' +
           state.recent.map((p) => item('open', nameOf(p), 'Folder', p, p, p === state.root)).join(''),
         'project',
       )
+      if (!popup.hidden) {
+        el.setAttribute('aria-expanded', 'true')
+        popup.querySelector('button')?.focus()
+      }
+      return
     case 'pick':
       return pick()
     case 'open':
@@ -2270,7 +2305,10 @@ async function act(el) {
       return
     case 'seeEdits':
       return changes(true, Number(v))
+    case 'reviewJump':
+      return jumpToReview()
     case 'changes':
+      if (!$('#reviewNotice').hidden) return jumpToReview()
       return !drawer.hidden && !currentFile ? returnToTab() : changes(true)
     case 'settings':
       return settings()
@@ -2496,7 +2534,9 @@ document.addEventListener('keydown', (e) => {
       : e.key.toLowerCase()
   if (!popup.hidden && key === 'escape') {
     e.preventDefault()
+    const fromProject = menuKind === 'project'
     closeMenu()
+    if (fromProject) $('#project').focus()
     return
   }
   if (modal.open) return
@@ -2642,7 +2682,7 @@ document.addEventListener('earai:locked', () => {
   $('#modal').replaceChildren()
   $('#toast').hidden = true
   $('#toast').textContent = ''
-  $('#project span').textContent = ''
+  $('#project .projectName').textContent = ''
   $('#project').title = ''
   $('#crumb').textContent = ''
 

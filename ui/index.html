@@ -64,6 +64,9 @@
             data-icon="PanelLeft"
           ></button>
         </div>
+        <button id="project" data-do="project" aria-controls="popup" aria-expanded="false">
+          <i data-icon="FolderClosed"></i><span class="projectVerb">Проект</span><span class="projectName"></span><i data-icon="ChevronDown"></i>
+        </button>
         <div class="titleTools">
           <button id="back" data-do="back" data-icon="ArrowLeft" title="Назад (⌥←)" disabled></button>
           <button
@@ -73,7 +76,7 @@
             title="Вперёд (⌥→)"
             disabled
           ></button>
-          <button id="find" data-do="search" title="Поиск файлов и чатов (⌘K)">
+          <button id="find" data-do="search" title="Поиск файлов и чатов (⌘K)" aria-label="Поиск файлов и чатов (⌘K)">
             <i data-icon="Search"></i><span>Поиск в проекте</span><kbd>⌘ K</kbd>
           </button>
         </div>
@@ -99,24 +102,18 @@
           title="Терминал (⌘J)"
           data-icon="SquareTerminal"
         ></button>
-        <button
-          data-do="changes"
-          id="changeButton"
-          title="Изменения в чате"
-          data-icon="GitCompare"
-        ></button>
-        <button data-do="panel" id="panelButton" title="Чат (⌘I)" data-icon="PanelRight"></button>
+        <button data-do="changes" id="changeButton" title="Изменения в чате">
+          <i data-icon="GitCompare"></i><span>Изменения</span><i class="reviewDot" hidden></i>
+        </button>
+        <button data-do="panel" id="panelButton" title="Чат (⌘I)" aria-controls="room"></button>
       </header>
       <main>
         <aside id="side">
           <div class="subhead explorerTitle">
-            <button id="project" data-do="project">
-              <i data-icon="FolderClosed"></i><span></span><i data-icon="ChevronDown"></i>
-            </button>
+            <span class="treeHeading">Файлы проекта</span>
             <div class="spacer"></div>
             <button data-do="refresh" title="Обновить файлы" data-icon="RefreshCw"></button>
             <button data-do="foldAll" title="Свернуть папки" data-icon="ListCollapse"></button>
-            <button data-do="pick" title="Открыть папку (⌘O)" data-icon="FolderPlus"></button>
             <button class="sheetClose" data-do="sidebar" title="Скрыть файлы" data-icon="X"></button>
           </div>
           <div class="ownerOnly" id="taskTools">
@@ -213,6 +210,10 @@
               <button type="button" id="privateNote" data-do="private" hidden>Временный сеанс · Завершить</button>
               <div id="messages" class="scroll"></div>
               <div id="composeWrap">
+                <div id="reviewNotice" role="status" hidden>
+                  <span>Нужно ваше решение</span>
+                  <button type="button" data-do="reviewJump">К действию</button>
+                </div>
                 <div id="pendingInstruction" role="status" hidden></div>
                 <label id="waiver" hidden title="Не отменяет обязательную проверку проекта или ошибку запуска"><input type="checkbox" id="withoutTests"> Разрешить без тестов только для этой задачи</label>
                 <select id="startAfter" hidden aria-label="Порядок запуска"></select>

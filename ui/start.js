@@ -28,7 +28,7 @@ function drawing() {
 }
 export function introduction({ state, api, dialog, modal, safe, settings, pick, lab, save }) {
   const row = (id, ic, title, detail) =>
-    `<button type="button" class="startAction" id="${id}">${icon(ic, 19)}<span><b>${title}</b><small>${detail}</small></span>${icon('ChevronRight', 15)}</button>`
+    `<button type="button" class="startAction" id="${id}"${id === 'firstProject' ? ' autofocus' : ''}>${icon(ic, 19)}<span><b>${title}</b><small>${detail}</small></span>${icon('ChevronRight', 15)}</button>`
   const en = state.settings.language === 'en'
   dialog(
     'EarCode',
@@ -36,12 +36,12 @@ export function introduction({ state, api, dialog, modal, safe, settings, pick, 
   <aside><strong class="brandWord brandWordLarge">EarCode</strong>${drawing()}<span>${esc(state.version)} &nbsp; / &nbsp; ${en ? 'EN' : 'RU'}</span></aside>
   <article>
   <div class="startTop"><button type="button" id="firstLang">${icon('Globe', 14)} ${en ? '&#1056;&#1091;&#1089;&#1089;&#1082;&#1080;&#1081;' : 'English'}</button><button type="button" data-do="close" aria-label="Закрыть">${icon('X', 17)}</button></div>
-  <h2>С чего начнём?</h2>
-  <p>Откройте свой код или попробуйте исправить ошибку в учебном проекте.</p>
-  ${row('firstModel', 'Cpu', 'Подключить модель', 'Локальный сервер или облачный провайдер')}
+  <h2>Начните с проекта</h2>
+  <p>Откройте папку с кодом. Затем подключите модель и задайте вопрос в чате.</p>
   ${row('firstProject', 'FolderOpen', 'Открыть проект', 'Выберите папку на этом компьютере')}
+  ${row('firstModel', 'Cpu', 'Подключить модель', 'Локальный сервер или облачный провайдер')}
   ${row('firstLab', 'FlaskConical', 'Попробовать лабораторию', 'Сравните две версии кода в Docker')}
-  <div class="firstEnd"><button class="solid" type="button" data-do="close">В редактор ${icon('ArrowRight', 15)}</button><button type="button" data-do="doctor">Диагностика</button></div>
+  <div class="firstEnd"><button class="solid" type="button" data-do="close">Перейти в редактор ${icon('ArrowRight', 15)}</button><button type="button" data-do="doctor">Диагностика</button></div>
  </article></div>`,
   )
   let translated = false

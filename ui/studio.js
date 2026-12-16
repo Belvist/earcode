@@ -249,7 +249,7 @@ export function studio({
     switchPermit(false)
     blank = true
     drawChrome()
-    mode(innerWidth >= 1130 ? 'canvas' : 'code', false)
+    mode('code', false)
   }
   function revealCode() {
     if (
