@@ -30,6 +30,26 @@ with tempfile.TemporaryDirectory() as tmp:
             page.add_init_script("""(() => {
               const fetch = window.fetch.bind(window);
               const json = (body, status = 200) => new Response(JSON.stringify(body), {status});
+              const set = window.setTimeout.bind(window), clear = window.clearTimeout.bind(window);
+              let discovery;
+              const discoveryId = -8791;
+              window.setTimeout = (fn, delay, ...args) => {
+                if (delay !== 800 || document.querySelector('#address')?.value !== 'http://127.0.0.1:8791/v1')
+                  return set(fn, delay, ...args);
+                discovery = () => fn(...args);
+                window.discoveryArmed = true;
+                return discoveryId;
+              };
+              window.clearTimeout = id => {
+                if (id === discoveryId) discovery = null;
+                else clear(id);
+              };
+              window.releaseDiscovery = async () => {
+                const run = discovery;
+                discovery = null;
+                run?.();
+                await Promise.resolve();
+              };
               window.probes = [];
               window.replies = [];
               window.fetch = (path, options) => {
@@ -55,7 +75,10 @@ with tempfile.TemporaryDirectory() as tmp:
               document.querySelector('#modal [data-do="test"]').click();
             }""")
             page.wait_for_function("() => Boolean(window.replies[0])")
+            assert page.evaluate("window.discoveryArmed === true")
             page.fill("#modelId", "beta")
+            page.evaluate("window.releaseDiscovery()")
+            assert page.evaluate("window.probes") == ["alpha"]  # Explicit Check consumed the pending debounce.
             page.click('#modal [data-do="test"]')
             page.wait_for_function("() => Boolean(window.replies[1])")
             page.evaluate("window.replies[1](32768, 'latest-beta')")

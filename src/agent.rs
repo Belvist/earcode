@@ -699,6 +699,17 @@ pub async fn run(
                 "Верификатор недоступен — результат не проверен (см. шаг проверки)".into()
             };
         }
+        Ok(TaskOutcome::LabRecheckUnavailable) => {
+            turn.answer.clear();
+            turn.error = crate::lab::SnapshotRecheckTimedOut::message(&cfg.language).into();
+            if cfg.autonomous {
+                turn.error.push_str(if cfg.language == "en" {
+                    " Autonomous changes were not published."
+                } else {
+                    " Автономные изменения не опубликованы."
+                });
+            }
+        }
         Ok(TaskOutcome::VerificationIncomplete) => {
             turn.error = if cfg.autonomous {
                 "Проверка не завершена (см. шаг проверки); автономные изменения откачены".into()
@@ -753,7 +764,9 @@ pub async fn run(
             _ if commit_failed => "failed",
             Ok(TaskOutcome::Completed) => "completed",
             Ok(TaskOutcome::VerificationRejected) => "verification_rejected",
-            Ok(TaskOutcome::VerificationUnavailable) => "verification_unavailable",
+            Ok(TaskOutcome::VerificationUnavailable | TaskOutcome::LabRecheckUnavailable) => {
+                "verification_unavailable"
+            }
             Ok(TaskOutcome::VerificationIncomplete) => "verification_incomplete",
             Ok(TaskOutcome::Incomplete | TaskOutcome::FormatIncomplete) => "incomplete",
             Ok(TaskOutcome::Declined) => "declined",
@@ -1394,6 +1407,7 @@ enum TaskOutcome {
     FormatIncomplete,
     VerificationRejected,
     VerificationUnavailable,
+    LabRecheckUnavailable,
     VerificationIncomplete,
     Declined,
 }
@@ -2192,6 +2206,7 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
                 estimated: step["estimated"].as_bool().unwrap_or(false),
             });
         }
+        let mut recheck_unavailable = false;
         let result = match outcome {
             Ok((text, change)) => {
                 if let Some(change) = change {
@@ -2215,10 +2230,16 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
             }
             Err(err) => {
                 step["state"] = json!("error");
-                if err.to_string().starts_with("Blocked change") {
-                    step["blocked"] = json!(true);
+                if err.is::<crate::lab::SnapshotRecheckTimedOut>() {
+                    recheck_unavailable = true;
+                    step["verification"] = json!("unavailable");
+                    crate::lab::SnapshotRecheckTimedOut::message(&cfg.language).into()
+                } else {
+                    if err.to_string().starts_with("Blocked change") {
+                        step["blocked"] = json!(true);
+                    }
+                    err.to_string()
                 }
-                err.to_string()
             }
         };
         let result = clip(
@@ -2251,6 +2272,9 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
         emit(tx, json!({"event":"step","step":step}));
         drop(helper_inbox);
         project.save(chat)?;
+        if recheck_unavailable {
+            return Ok(TaskOutcome::LabRecheckUnavailable);
+        }
         // Allow sustained debugging but do not burn the whole budget
         // cycling through different missing paths or invalid commands.
         if step["state"] == "error" {

@@ -2431,6 +2431,8 @@ async function act(el) {
           const updates = turn.steps.filter((s) => s.kind === 'instruction').map((s) => s.result)
           const brief = [turn.prompt, ...updates].join('\n\n')
           setPrompt(op === 'resume' ? 'Продолжи задачу. Сначала проверь текущее состояние файлов и незавершённые шаги.\n\n' + brief : brief)
+          if (turn.steps.some((s) => s.kind === 'instruction' && s.state === 'skipped'))
+            toast('Уточнения, которые не были переданы модели, включены в черновик для вашей проверки.')
         }
         if (input.value || attachments.length)
           return confirmAction(

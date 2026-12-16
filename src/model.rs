@@ -661,12 +661,27 @@ impl Settings {
         if (allow_tools || protocol.strict_text) && stream.truncated && stream.ended {
             return Err(OutputLimit(usage).into());
         }
+        let abnormal_finish = stream.has_abnormal_finish();
         if protocol.strict_text {
             ensure!(
-                !stream.abnormal_finish && stream.tools.is_empty(),
+                !abnormal_finish && stream.tools.is_empty(),
                 "Model did not produce a normally completed text verdict"
             );
         }
+        if abnormal_finish
+            && stream.tool_finish
+            && !stream.abnormal_finish
+            && allow_tools
+            && !stream.tools.is_empty()
+        {
+            // Keep the established format-repair path for malformed native calls.
+            protocol.reduced = true;
+            return Err(InvalidProposal(usage).into());
+        }
+        ensure!(
+            !abnormal_finish,
+            "Модель не завершила ответ. Показанный текст может быть неполным."
+        );
         let reported = stream.reported.take();
         let has_tools = !stream.tools.is_empty();
         let visible_text = visible(&stream.text).trim();
@@ -1333,6 +1348,7 @@ struct Decoder {
     ended: bool,
     truncated: bool,
     abnormal_finish: bool,
+    tool_finish: bool,
     // Native function calls streamed as fragments: index -> (name, arguments).
     tools: std::collections::BTreeMap<usize, (String, String)>,
     tools_enabled: bool,
@@ -1416,8 +1432,12 @@ impl Decoder {
             }
             if let Some(reason) = choice["finish_reason"].as_str() {
                 self.ended = true;
-                self.truncated |= reason == "length";
-                self.abnormal_finish |= reason != "stop";
+                match reason {
+                    "stop" => (),
+                    "length" => self.truncated = true,
+                    "tool_calls" => self.tool_finish = true,
+                    _ => self.abnormal_finish = true,
+                }
             } else if choice["message"].is_object() {
                 self.ended = true;
             }
@@ -1486,6 +1506,18 @@ impl Decoder {
         }
         Ok(false)
     }
+    fn has_abnormal_finish(&self) -> bool {
+        self.abnormal_finish
+            || (self.tool_finish
+                && !(self.tools_enabled
+                    && self.tools.len() == 1
+                    && self.tools.values().next().is_some_and(|(name, args)| {
+                        !name.is_empty()
+                            && (args.trim().is_empty()
+                                || serde_json::from_str::<Value>(args).is_ok_and(|v| v.is_object()))
+                    })))
+    }
+
     fn finish(self) -> Result<String> {
         ensure!(
             self.ended,
@@ -1739,6 +1771,60 @@ mod tests {
         assert!(!usage.estimated);
         Ok(())
     }
+    #[test]
+    fn explicit_finish_preserves_legacy_decoder_controls() -> Result<()> {
+        let native = json!({"tool_calls":[{"index":0,"function":{
+            "name":"read","arguments":{"path":"fixture.txt"}
+        }}]});
+        for (delta, reason, tools, should_fail) in [
+            (
+                json!({"content":"Visible partial"}),
+                Some("content_filter"),
+                false,
+                true,
+            ),
+            (
+                json!({"content":"Normal answer"}),
+                Some("stop"),
+                false,
+                false,
+            ),
+            (
+                json!({"content":"Visible partial"}),
+                Some("length"),
+                false,
+                false,
+            ),
+            (json!({"content":"Normal answer"}), None, false, false),
+            (native.clone(), Some("tool_calls"), true, false),
+            (native, Some("tool_calls"), false, true),
+            (
+                json!({"content":"No tool present"}),
+                Some("tool_calls"),
+                true,
+                true,
+            ),
+        ] {
+            let mut decoder = Decoder {
+                tools_enabled: tools,
+                ..Decoder::default()
+            };
+            let record = json!({"choices":[{"delta":delta,"finish_reason":reason}]});
+            decoder.push(
+                format!("data: {record}\n\ndata: [DONE]\n\n").as_bytes(),
+                &mut |_| (),
+            )?;
+            assert_eq!(decoder.has_abnormal_finish(), should_fail);
+            if !should_fail && tools {
+                let action: Value = serde_json::from_str(&decoder.finish()?)?;
+                assert_eq!(action, json!({"tool":"read","path":"fixture.txt"}));
+            } else if reason == Some("length") {
+                assert!(decoder.finish()?.contains("Достигнут лимит ответа"));
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn decoder_assembles_native_tool_calls() -> Result<()> {
         let mut s = Decoder {

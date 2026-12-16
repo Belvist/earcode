@@ -110,6 +110,7 @@
   "Пройдено по отчёту тестов": "Tests reported as passed",
   "Команда выполнена · количество тестов неизвестно": "Command completed · no confirmed test count",
   "Сведения о модели": "Model details",
+  "Уточнения, которые не были переданы модели, включены в черновик для вашей проверки": "Follow-ups not delivered to the model are included in the draft for your review",
   "Вернуть запрос в поле ввода": "Restore prompt",
   "Скопировать ответ": "Copy answer",
   "с": "s",

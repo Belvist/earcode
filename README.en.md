@@ -8,12 +8,12 @@ EarCode is a coding workspace with a Rust engine, a macOS window, an embedded Ch
 
 ## Download
 
-**[Download v0.3.0-rc.23](https://github.com/Belvist/earcode/releases/tag/v0.3.0-rc.23)**
+**[Download v0.3.1](https://github.com/Belvist/earcode/releases/tag/v0.3.1)**
 | Platform | Start here |
 |---|---|
-| macOS 13.5+, Apple Silicon | [DMG](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.23/EARAI-0.3.0-rc.23-macOS-arm64-local.dmg) · [ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.23/EARAI-macOS-arm64-local.zip) |
-| GNU/Linux ARM64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.23/EARAI-0.3.0-rc.23-linux-arm64.tar.gz) · Extract and run `./earai --web /path/to/project` |
-| GNU/Linux x86-64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.23/EARAI-0.3.0-rc.23-linux-x86_64.tar.gz) · Extract and run `./earai --web /path/to/project` |
+| macOS 13.5+, Apple Silicon | [DMG](https://github.com/Belvist/earcode/releases/download/v0.3.1/EARAI-0.3.1-macOS-arm64-local.dmg) · [ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.1/EARAI-macOS-arm64-local.zip) |
+| GNU/Linux ARM64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.1/EARAI-0.3.1-linux-arm64.tar.gz) · Extract and run `./earai --web /path/to/project` |
+| GNU/Linux x86-64 | [Server archive](https://github.com/Belvist/earcode/releases/download/v0.3.1/EARAI-0.3.1-linux-x86_64.tar.gz) · Extract and run `./earai --web /path/to/project` |
 | Phones, tablets and other computers | Pair a web browser with a running host over HTTPS on a trusted network. No standalone mobile client. |
 
 **[What changed in RC.23](docs/RC23.md)** · Queue work behind an active chat, inspect three browser sizes and require test evidence before autonomous changes reach your files.

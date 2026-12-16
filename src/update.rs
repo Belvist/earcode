@@ -580,6 +580,20 @@ mod tests {
         assert!(!release_visible("junk", false, true));
     }
     #[test]
+    fn stable_release_advances_rc22_and_rc23_without_reentering_beta() {
+        for old in ["0.3.0-rc.22", "0.3.0-rc.23"] {
+            assert!(beta_channel(old, None));
+            assert!(newer("v0.3.1", old));
+            assert!(!newer(old, "0.3.1"));
+        }
+        assert!(release_visible("v0.3.1", false, true));
+        assert!(release_visible("v0.3.1", false, false));
+        assert!(!beta_channel("0.3.1", None));
+        assert!(beta_channel("0.3.1", Some("beta")));
+        assert!(!beta_channel("0.3.1", Some("stable")));
+    }
+
+    #[test]
     fn beta_channel_matrix() {
         assert!(beta_channel("0.3.0-rc.11", None));
         assert!(!beta_channel("0.3.0", None));

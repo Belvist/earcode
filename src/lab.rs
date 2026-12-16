@@ -592,7 +592,53 @@ fn verified(root: &Path, selected: &str, report: &Value) -> Result<bool> {
             || (python_std && supervisor::new_module_ids(report, &before_ev, &after_ev)))
         && report["after"]["exit"] == 0)
 }
+const SNAPSHOT_RECHECK_LIMIT: Duration = Duration::from_secs(90);
+
+#[derive(Debug)]
+pub(crate) struct SnapshotRecheckTimedOut;
+
+impl SnapshotRecheckTimedOut {
+    pub(crate) fn message(language: &str) -> &'static str {
+        if language == "en" {
+            "The Lab snapshot could not be rechecked in time. The approved change was not applied."
+        } else {
+            "Не удалось вовремя перепроверить снимок Lab. Одобренная правка не применена."
+        }
+    }
+}
+
+impl std::fmt::Display for SnapshotRecheckTimedOut {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(Self::message("en"))
+    }
+}
+impl std::error::Error for SnapshotRecheckTimedOut {}
+
+async fn await_snapshot_recheck(
+    limit: Duration,
+    work: impl std::future::Future<Output = Result<()>>,
+) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + limit;
+    tokio::select! {
+        biased;
+        _ = tokio::time::sleep_until(deadline) => Err(SnapshotRecheckTimedOut.into()),
+        result = work => {
+            if tokio::time::Instant::now() < deadline {
+                result
+            } else {
+                Err(SnapshotRecheckTimedOut.into())
+            }
+        }
+    }
+}
+
 pub async fn verify_snapshot(root: &Path, report: &Value) -> Result<()> {
+    // Bound the owner's wait, not a blocking filesystem worker; a late
+    // result cannot reach the write boundary or supply new evidence.
+    await_snapshot_recheck(SNAPSHOT_RECHECK_LIMIT, recheck_snapshot(root, report)).await
+}
+
+async fn recheck_snapshot(root: &Path, report: &Value) -> Result<()> {
     let paths = workspace::index(root).await?;
     let root = root.to_path_buf();
     let hash = tokio::task::spawn_blocking(move || {
@@ -609,6 +655,53 @@ pub async fn verify_snapshot(root: &Path, report: &Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn snapshot_recheck_timeout_is_typed_and_drops_the_wait() {
+        use tokio::sync::oneshot;
+        let (started, started_wait) = oneshot::channel();
+        let (cancelled, cancelled_wait) = oneshot::channel::<()>();
+        let task = tokio::spawn(await_snapshot_recheck(
+            Duration::from_millis(20),
+            async move {
+                let _drop = cancelled;
+                started.send(()).unwrap();
+                std::future::pending::<Result<()>>().await
+            },
+        ));
+        started_wait.await.unwrap();
+        assert!(
+            task.await
+                .unwrap()
+                .unwrap_err()
+                .is::<SnapshotRecheckTimedOut>()
+        );
+        assert!(cancelled_wait.await.is_err());
+    }
+
+    #[tokio::test]
+    async fn snapshot_recheck_preserves_timely_match_and_mismatch() -> Result<()> {
+        let limit = Duration::from_secs(1);
+        await_snapshot_recheck(limit, async { Ok(()) }).await?;
+        let mismatch = await_snapshot_recheck(limit, async {
+            bail!("Project changed after testing. Check the patch again.")
+        })
+        .await
+        .unwrap_err();
+        assert!(!mismatch.is::<SnapshotRecheckTimedOut>());
+        assert!(
+            mismatch
+                .to_string()
+                .contains("Project changed after testing")
+        );
+        assert!(
+            await_snapshot_recheck(Duration::ZERO, async { Ok(()) })
+                .await
+                .unwrap_err()
+                .is::<SnapshotRecheckTimedOut>()
+        );
+        Ok(())
+    }
     #[test]
     fn harness_reports_verify_by_ids() -> Result<()> {
         let d = tempfile::tempdir()?;

@@ -65,7 +65,7 @@ cargo clippy --version >/dev/null || die 'install the Rust clippy component'
 
 api_suites=(
   long_tasks candidate_git background helper_stop helper_result
-  background_failure steer_recovery resume_intent verifier_scope
+  background_failure legacy_resume_followups filtered_provider_finish steer_recovery resume_intent verifier_scope
   provider_context agent_acceptance_benchmark
   agent_timing settings_persistence run_multi_view preference_proposal
   trailing_tool_format resume_after_rollback project_switch
@@ -73,7 +73,7 @@ api_suites=(
 if [[ $(uname -s) == Darwin ]]; then
   api_suites+=(service_restart)
 fi
-browser_suites=(parallel_chats steering steering_switch review_switch show_file_switch lab_modal_scope settings_model_race settings_layout inbox_two_views)
+browser_suites=(parallel_chats steering steering_switch review_switch show_file_switch lab_modal_scope settings_model_race settings_layout inbox_two_views manual_resume_draft)
 docker_suites=(lab review_lab_stop)
 if (( embedded_browser )); then
   api_suites+=(browser_scope)

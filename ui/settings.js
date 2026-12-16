@@ -693,10 +693,11 @@ export function preferences({
       $('ctxHint').textContent = `Авто по серверу: ${fmtCtx(result.context)}`
     }
   }
-  test.onclick = safe((e) => {
+  test.onclick = (e) => {
     e.stopPropagation()
-    return loadModels(true)
-  })
+    clearTimeout(loadTimer)
+    safe(() => loadModels(true))()
+  }
   if ($('savedProviders'))
     $('savedProviders').onchange = () => {
       const p = state.providers[$('savedProviders').value]

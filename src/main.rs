@@ -1506,6 +1506,16 @@ fn scan_resumable(app: &App) -> Vec<ResumeJob> {
                 })
                 .unwrap_or(turn);
             let steps = turn["steps"].as_array().cloned().unwrap_or_default();
+            // A legacy snapshot has no accepted-message journal. Do not
+            // auto-run with an ambiguous instruction or silently drop a
+            // possible owner restriction; the stored turn remains reviewable.
+            if lineage.is_none()
+                && steps
+                    .iter()
+                    .any(|step| step["kind"] == "instruction" && step["state"] != "ok")
+            {
+                continue;
+            }
             let followups: Vec<String> = steps
                 .iter()
                 .filter(|s| lineage.is_none() && s["kind"] == "instruction")

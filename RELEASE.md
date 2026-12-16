@@ -102,7 +102,7 @@ npm ci
 EarCode has two distribution channels, selected by the version suffix:
 
 - **Beta** (`0.3.0-rcN`): prerelease builds such as the app packaged from this repository. The in-app updater considers newer prerelease and stable releases.
-- **Main/stable** (`0.3.0`): the build shipped to users from stable GitHub releases. Its updater only considers stable (non-prerelease) releases.
+- **Main/stable** (`0.3.1`): the build shipped to users from stable GitHub releases. Its updater only considers stable (non-prerelease) releases.
 
 The header update pill appears only when a newer release exists in your channel; an update installs only after an explicit click (the pill, or Settings → Updates) — checks never download or replace anything by themselves, and local development packaging never touches an installed stable app. Developers can force a channel with `EARAI_UPDATE_CHANNEL=beta|stable` or suppress update checks with `EARAI_DISABLE_UPDATE_CHECK=1` (explicit installs from Settings remain possible).
 
