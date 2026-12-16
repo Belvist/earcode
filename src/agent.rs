@@ -1216,7 +1216,6 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
 
     let mut repeats = 0;
     let mut recent_actions: Vec<String> = Vec::new();
-    let mut error_streak = 0u32;
     let mut reads_since_write = 0u32;
     let mut research_nudges = 0u32;
     let mut previous = String::new();
@@ -1268,7 +1267,6 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
             previous.clear();
             reads_since_write = 0;
             research_nudges = 0;
-            error_streak = 0;
             repairs = 0;
         }
         if pass > 0 || updated {
@@ -1381,7 +1379,6 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
             repairs = 0;
             reads_since_write = 0;
             research_nudges = 0;
-            error_streak = 0;
             continue;
         }
         // A parent cannot silently finish with outstanding results. Each
@@ -1752,17 +1749,9 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
         turn.steps.push(step.clone());
         emit(tx, json!({"event":"step","step":step}));
         project.save(chat)?;
-        if step["state"] == "error" {
-            error_streak += 1;
-        } else {
-            error_streak = 0;
-        }
-        if error_streak >= 10 {
-            chat.turns.last_mut().unwrap().error = format!(
-                "{error_streak} действий подряд завершились ошибкой без прогресса. Остановлено защитой от зацикливания; продолжите сообщением в чате."
-            );
-            return Ok(TaskOutcome::Incomplete);
-        }
+        // No error-count stop: consecutive failures are normal
+        // debugging. True loops are caught by the repeated-action
+        // window and identical-answer guards instead.
         if declined {
             chat.turns.last_mut().unwrap().answer =
                 "Действие отклонено. Выполнение остановлено.".into();

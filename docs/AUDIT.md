@@ -106,3 +106,9 @@ and [threat model](THREAT_MODEL.md) for coverage and residual risks.
 - context_limit now follows the provider-reported window automatically (status op, clamp + max_tokens guard) unless the user edited it manually (context_auto).
 - Preferences salvage sanitizes individual out-of-range fields instead of resetting the whole profile; remember-key defaults on for new providers.
 - Autosave status line moved out of the settings flex row (it broke the layout).
+
+## 2026-12-16 rc.22: no error-count stops
+
+- Removed the consecutive-error stop entirely: legitimate debugging produces error streaks; true loops are still bounded by the repeated-action window, identical-answer guard, plan gates and the 1000-pass ceiling.
+- workspace::read errors for missing files now suggest similar existing paths, so the model self-corrects instead of repeating guesses.
+- Failed runs are written to logs/app.log. Verified locally: cargo test, clippy/fmt, npm build, autonomy (error-recovery scenario)/beta/long_tasks/steering suites.

@@ -8,7 +8,7 @@ macOS app (`native/`, `scripts/package.sh`); Linux via `--web` binary.
 
 ## Commands
 
-- Rust tests: `cargo test --locked` (101 tests). Clippy gate:
+- Rust tests: `cargo test --locked` ( tests). Clippy gate:
   `cargo clippy --locked --all-targets -- -D warnings`. `cargo fmt --check`.
 - Release binary: `cargo build --release --locked -j 3`.
 - Python suites (need a built binary, `EARAI_EXE` env, default
@@ -77,7 +77,7 @@ easier over time; still verify every change with the gates above.
 
 ## State
 
-- 0.3.0-rc.21 (Cargo.toml; docs aligned). Ad-hoc signing
+- 0.3.0-rc.22 (Cargo.toml; docs aligned). Ad-hoc signing
   only — no Developer ID/notarization unless `scripts/notarize.sh`.
 - Uncommitted WIP at audit time (browser DPR frames/zoom, scroll and
   clarity tests) was completed and verified together with the audit
