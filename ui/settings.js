@@ -117,7 +117,7 @@ export function preferences({
           : {},
       )
       lastSavedJson = snap
-      setTeam(cloud(next) ? 0 : +$('teamSize').value)
+      setTeam(+$('teamSize').value)
       try {
         localStorage.setItem('earai.font', $('fontSize').value)
       } catch {}
@@ -364,7 +364,7 @@ export function preferences({
     $('lockedKey').hidden = !locked
     $('keyField').placeholder = locked ? 'Ключ на один сеанс' : saved ? '••••••••' : external ? 'API key' : 'Необязательно'
     $('forgetKey').hidden = !saved
-    $('teamSize').disabled = external
+    $('teamSize').disabled = false
     $('temp').disabled = url === presets[3][1]
     $('budget').disabled = url !== presets[0][1]
     $('testResult').textContent = ''

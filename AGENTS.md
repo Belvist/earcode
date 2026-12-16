@@ -8,7 +8,7 @@ macOS app (`native/`, `scripts/package.sh`); Linux via `--web` binary.
 
 ## Commands
 
-- Rust tests: `cargo test --locked` (99 tests). Clippy gate:
+- Rust tests: `cargo test --locked` (100 tests). Clippy gate:
   `cargo clippy --locked --all-targets -- -D warnings`. `cargo fmt --check`.
 - Release binary: `cargo build --release --locked -j 3`.
 - Python suites (need a built binary, `EARAI_EXE` env, default

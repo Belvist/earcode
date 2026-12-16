@@ -1158,7 +1158,7 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
         system.push_str("\nSubagent tool: {\"tool\":\"delegate\",\"role\":\"explore|architecture|security|tests|implementation\",\"task\":\"one focused subtask\"} launches an independent read-only subagent with its own context (read/search only). Delegate exploration, review and verification subtasks to it; verify its summary yourself before relying on it. Set \"await\":false to run up to three delegates in parallel, then collect each with {\"tool\":\"await_delegate\",\"id\":\"...\"}.");
     }
     if cfg.mode == "agent" {
-        system.push_str("\nFor concrete changes, use tools to implement and verify work before finishing. Delegate role implementation edits and tests in its own disposable copy and returns the diff with test evidence; check it and apply valid changes yourself through edit. If stuck, report BLOCKED: and the specific reason.");
+        system.push_str("\nFor concrete changes, use tools to implement and verify work before finishing. Delegate role implementation edits and tests in its own disposable copy and returns the diff with test evidence; check it and apply valid changes yourself through edit. If stuck, report BLOCKED: and the specific reason. For UI changes, verify visually before finishing: open the result in the browser, check the target screen sizes and obvious layout breakage, and fix what you see.");
     }
     if cfg.long_task {
         system.push_str("\nExtended task: start with a plan tool call. Inspect the project, work through the plan and record progress with tools. A plan alone is not execution.");
@@ -1541,7 +1541,7 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
                 emit(tx, json!({"event":"retry","reason":"plan"}));
                 continue;
             }
-            if rounds < 2 && wrote && cfg.mode == "agent" && !cfg.cloud() && team > 0 {
+            if rounds < 2 && wrote && cfg.mode == "agent" && team > 0 {
                 rounds += 1;
                 let digest = crate::transaction::reviewed_sha(&applied.lock().unwrap());
                 match verifier_pass(app, cfg, chat, &answer, tx, &digest).await {
@@ -1567,7 +1567,7 @@ For multi-step work, create and update a short plan with {"tool":"plan","items":
                     }
                 }
             }
-            let verification_required = wrote && cfg.mode == "agent" && !cfg.cloud() && team > 0;
+            let verification_required = wrote && cfg.mode == "agent" && team > 0;
             if verification_required && !matches!(last_verdict, Some(Verdict::Approved)) {
                 chat.turns.last_mut().unwrap().error =
                     "Верификатор не одобрил результат или недоступен (см. шаг проверки)".into();
