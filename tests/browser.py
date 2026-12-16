@@ -85,7 +85,10 @@ with tempfile.TemporaryDirectory() as d,ThreadingHTTPServer(('127.0.0.1',0),Test
             try:
                 p.goto(url)
                 p.wait_for_selector('.cm-lineNumbers')
-                assert p.is_visible('#launchUrl')
+                expect(p.locator('#shell')).to_have_attribute('data-surface', 'code')
+                expect(p.locator('#launchUrl')).to_be_hidden()
+                p.click('button[data-surface=canvas]')
+                expect(p.locator('#launchUrl')).to_be_visible()
                 assert p.is_visible('#codeDeck')
                 p.click('#symbols .symbol:has-text("update")')
                 snap('canvas')

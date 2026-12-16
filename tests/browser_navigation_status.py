@@ -62,6 +62,7 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as unavailable, Threa
 
             page.on("request", record)
             page.goto(url)
+            page.click('button[data-surface=canvas]')
             page.fill("#launchUrl", site + "/slow")
             page.press("#launchUrl", "Enter")
             page.wait_for_selector('#webNavigationStatus:has-text("Opening page")')
