@@ -71,11 +71,13 @@ with tempfile.TemporaryDirectory() as tmp:
                 action('outline')
                 page.locator('#symbols .symbol').get_by_text('impl Preferences', exact=True).wait_for()
                 page.locator('#symbols .symbol').get_by_text('Preferences', exact=True).click()
-                page.wait_for_selector('#pathSymbol:has-text("Preferences")', timeout=20000)
+                page.locator('#symbols .symbol.current').get_by_text('Preferences', exact=True).wait_for(timeout=20000)
+                assert page.inner_text('#pathSymbol').strip() == 'Preferences'
                 page.keyboard.press('Control+Shift+o')
                 page.fill('#query','snapshot')
                 page.press('#query','Enter')
-                page.wait_for_selector('#pathSymbol:has-text("snapshot")', timeout=20000)
+                page.locator('#symbols .symbol.current').get_by_text('snapshot', exact=True).wait_for(timeout=20000)
+                assert page.inner_text('#pathSymbol').strip() == 'snapshot'
                 page.locator('#mini').click(position={'x':15,'y':380})
                 page.wait_for_timeout(200)
                 assert page.locator('.cm-scroller').evaluate('(el) => el.scrollTop') > 800
@@ -104,7 +106,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 page.wait_for_timeout(300)
                 assert page.locator('.cm-scroller').evaluate('(el) => el.scrollTop') > 250
                 page.locator('#symbols .symbol').get_by_text('update', exact=True).click()
-                page.wait_for_selector('#pathSymbol:has-text("update")', timeout=20000)
+                page.locator('#symbols .symbol.current').get_by_text('update', exact=True).wait_for(timeout=20000)
+                assert page.inner_text('#pathSymbol').strip() == 'update'
                 page.mouse.move(0,0)
                 snap('focused')
                 page.click('#panelButton')
@@ -180,7 +183,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 page.wait_for_selector('#toast',state='hidden')
                 page.click('#tabs .current [data-do=tab]')
                 page.locator('#symbols .symbol').get_by_text('snapshot', exact=True).click()
-                page.wait_for_selector('#pathSymbol:has-text("snapshot")', timeout=20000)
+                page.locator('#symbols .symbol.current').get_by_text('snapshot', exact=True).wait_for(timeout=20000)
+                assert page.inner_text('#pathSymbol').strip() == 'snapshot'
                 page.mouse.move(0,0)
                 snap('dual')
                 page.locator('#quickAttach .row').click()

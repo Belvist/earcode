@@ -177,8 +177,10 @@ def total_invoices(invoices):
         expect(loc('#steer')).to_be_enabled()
         expect(loc('#prompt')).to_be_focused()
         expect(loc('#composer')).to_have_class(re.compile(r'\bis-running\b'))
-        expect(loc('#send .composeActionLabel')).to_be_visible()
-        expect(loc('#steer .composeActionLabel')).to_be_visible()
+        expect(loc('#steer')).to_have_accessible_name('Update task' if lang == 'en' else 'Уточнить задачу')
+        for action in ('#send', '#steer'):
+            expect(loc(action + ' svg')).to_be_visible()
+            assert loc(action).evaluate('el => el.offsetWidth >= 36 && el.offsetHeight >= 36')
         assert loc('#bar').evaluate('''bar => {
             const b = bar.getBoundingClientRect();
             const boxes = Array.from(bar.querySelectorAll('button:not([hidden])'))

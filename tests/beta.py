@@ -3,6 +3,7 @@ import os, subprocess, tempfile, json, time, threading
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
 from playwright.sync_api import sync_playwright
+from editor_controls import chat_action
 
 seen,keys=[],[]
 class Model(BaseHTTPRequestHandler):
@@ -103,7 +104,12 @@ with tempfile.TemporaryDirectory() as tmp,ThreadingHTTPServer(('127.0.0.1',0),Mo
                 p.wait_for_selector('html[lang=en] #status.online', state='attached')
                 p.wait_for_selector('#tree .file')
                 snap('english')
-                assert 'Canvas' in p.inner_text('body')
+                if p.locator('#editorViewChoice').is_visible():
+                    p.click('#editorViewChoice')
+                    assert 'Canvas' in p.inner_text('#popup [data-do=editorSurface][data-value="canvas"]')
+                    p.keyboard.press('Escape')
+                else:
+                    assert 'Canvas' in p.inner_text('#surfaceMode [data-surface="canvas"]')
                 assert 'Проверка' in p.inner_text('#sourceCode')
                 assert 'SESSION_TEST_KEY' not in (Path(tmp)/'prefs/preferences.json').read_text()
                 profile = api('init')
@@ -132,13 +138,13 @@ with tempfile.TemporaryDirectory() as tmp,ThreadingHTTPServer(('127.0.0.1',0),Mo
                 tab(2)
                 p.select_option('#teamSize','0')
                 save()
-                p.locator('[data-do=new]:visible').first.click()
+                chat_action(p, 'new', '#new')
                 send('unsafe-test')
                 p.wait_for_selector('.prose:has-text("Change refused.")')
                 assert not (root/'test_example.py').exists()
                 assert 'Blocked change' in seen[-1][-1]['content']
                 (root/'test_existing.py').write_text('assert total == 80')
-                p.locator('[data-do=new]:visible').first.click()
+                chat_action(p, 'new', '#new')
                 send('weaken-existing')
                 p.wait_for_selector('.prose:has-text("Change refused.")')
                 assert 'Existing tests are protected' in seen[-1][-1]['content']

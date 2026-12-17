@@ -1365,7 +1365,7 @@ dialog::backdrop {
 }
 :root {
   --mono: 'JetBrains Mono', Menlo, monospace;
-  --ui: 'Golos Text', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --ui: Onest, 'Golos Text', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --bg: #fefefe;
   --bar: #f5f5f5;
   --tab: var(--bar);

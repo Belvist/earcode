@@ -3538,15 +3538,20 @@ function returnToTab() {
 }
 // Follow the space left for code after opening chat or resizing the file tree.
 // A manual wrap toggle overrides this for the rest of the session.
-new ResizeObserver(([entry]) => {
-  const width = entry.contentRect.width
-  if (!width) return
-  drawer.classList.toggle('slim', width <= 560)
-  const shouldWrap = width < 730
-  if (manualWrap || wrap === shouldWrap) return
-  wrap = shouldWrap
-  editor?.wrap(wrap)
-  drawer.querySelector('[data-do=wrap]')?.classList.toggle('active', wrap)
+let deckFrame = 0
+new ResizeObserver(() => {
+  if (deckFrame) return
+  deckFrame = requestAnimationFrame(() => {
+    deckFrame = 0
+    const width = $('#codeDeck').clientWidth
+    if (!width) return
+    drawer.classList.toggle('slim', width <= 560)
+    const shouldWrap = width < 730
+    if (manualWrap || wrap === shouldWrap) return
+    wrap = shouldWrap
+    editor?.wrap(wrap)
+    drawer.querySelector('[data-do=wrap]')?.classList.toggle('active', wrap)
+  })
 }).observe($('#codeDeck'))
 window.addEventListener('resize', () => {
   const widthChanged = previousLayoutWidth !== innerWidth
