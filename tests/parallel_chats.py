@@ -165,6 +165,12 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(
             page.fill("#prompt", "case-design")
             page.press("#prompt", "Enter")
             page.click(".thinking > summary")
+            # The browser dispatches details.toggle asynchronously. Measure
+            # after the lazy content actually exists, even under CI load.
+            page.wait_for_function("""() => {
+                const pre = document.querySelector('.thinking[open] pre')
+                return pre && pre.textContent.includes('fixture only')
+            }""")
             assert page.eval_on_selector(".thinking pre", "e => e.scrollHeight > e.clientHeight && e.clientHeight <= 225")
             assert page.locator(".progressNote").inner_text() == "Inspecting the fixture."
             assert page.locator(".analysisGroup").count() == 1

@@ -106,8 +106,14 @@ with tempfile.TemporaryDirectory() as tmp,ThreadingHTTPServer(('127.0.0.1',0),Mo
                 assert 'Canvas' in p.inner_text('body')
                 assert 'Проверка' in p.inner_text('#sourceCode')
                 assert 'SESSION_TEST_KEY' not in (Path(tmp)/'prefs/preferences.json').read_text()
-                assert 'SESSION_TEST_KEY' not in api('init').text()
-                assert keys[-1]=='Bearer SESSION_TEST_KEY'
+                profile = api('init')
+                assert 'SESSION_TEST_KEY' not in profile.text()
+                assert profile.json()['has_key']
+                # Associate the assertion with a fresh authenticated probe
+                # after the language reload, not a stale preview request.
+                before_probe = len(keys)
+                assert api('status').json()['online']
+                assert len(keys) > before_probe and keys[-1]=='Bearer SESSION_TEST_KEY'
                 p.click('[data-do=settings]')
                 snap('settings-en')
                 tab(2)
@@ -115,6 +121,7 @@ with tempfile.TemporaryDirectory() as tmp,ThreadingHTTPServer(('127.0.0.1',0),Mo
                 save()
                 send('team-task')
                 p.wait_for_selector('.review')
+                p.wait_for_function("() => document.querySelectorAll('.step').length >= 4")
                 assert p.locator('.step').count()==4
                 snap('team')
                 p.click('[data-do=approve]')
