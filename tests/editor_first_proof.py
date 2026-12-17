@@ -163,10 +163,25 @@ def check_agent_identity(page, lang, decision):
     expect(turn.locator('.byline .mark')).to_have_count(0)
     expect(turn.locator('.turnState')).to_have_attribute('role', 'status')
     expect(turn.locator('.turnState')).to_have_text(decision)
-    expect(turn.locator('.user > div:first-child')).to_have_css('background-color', 'rgba(0, 0, 0, 0)')
+    transparent = 'rgba(0, 0, 0, 0)'
+    user = turn.locator('.user')
+    bubble = user.locator(':scope > .userBubble')
+    expect(bubble).to_be_visible()
+    expect(user).to_have_css('background-color', transparent)
+    expect(bubble).not_to_have_css('background-color', transparent)
+    expect(bubble).to_have_css('border-top-left-radius', '17px')
+    expect(bubble.locator('.userPrompt')).to_have_css('font-size', '13px')
+    expect(turn.locator('.byline')).to_have_css('background-color', transparent)
+    user_left = [bubble.locator(selector).bounding_box()['x'] for selector in ('.turnAuthor', '.userPrompt')]
+    assert abs(user_left[0] - user_left[1]) <= 1, user_left
+    user_box, bubble_box = user.bounding_box(), bubble.bounding_box()
+    assert bubble_box['width'] < user_box['width'], (user_box, bubble_box)
+    user_right = user_box['x'] + user_box['width']
+    bubble_right = bubble_box['x'] + bubble_box['width']
+    assert abs(user_right - bubble_right) <= 1, (user_box, bubble_box)
     coords = [
         loc(selector).last.bounding_box()['x']
-        for selector in ('#crumb', '.agentTurn .user .turnAuthor', '.agentTurn .userPrompt', '.agentTurn .byline .turnAuthor', '.changeLedger')
+        for selector in ('#crumb', '.agentTurn > .byline', '.changeLedger')
     ]
     assert max(coords) - min(coords) <= 1, coords
 
