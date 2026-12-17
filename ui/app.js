@@ -10,7 +10,7 @@ import earRelief from './earcode-cloud-relief.svg'
 import { taskLifecycle } from './task-lifecycle.js'
 import { doctor, introduction } from './start.js'
 import { openLab, guide } from './lab.js'
-import { preferences, cloud, provider, applyFont, supportsEffort } from './settings.js'
+import { visibleTheme, themeOptions, preferences, cloud, provider, applyFont, supportsEffort } from './settings.js'
 let autonomous = false
 let browserDraft = "draft:" + crypto.randomUUID()
 let updateProbedAt = 0
@@ -71,18 +71,16 @@ const popup = $('#popup'),
 const native = window.webkit?.messageHandlers?.earai
 const launchLab = location.search === '?lab'
 const previewQuery = new URLSearchParams(location.search)
-let editorPreviewRequested = !remote && previewQuery.get('layout') === 'editor-preview'
-const blackPreviewRequested = editorPreviewRequested && previewQuery.get('tone') === 'black'
-const earEnabled = !remote && previewQuery.get('avatar') !== 'off'
+// The owner has one Editor workspace. Paired devices retain their restricted shell.
+const editorWorkspace = !remote
+const earEnabled = previewQuery.get('avatar') !== 'off'
 
-const editorPreview = () => editorPreviewRequested && innerWidth >= 1100
-side.classList.toggle('editor-preview', editorPreviewRequested)
+const editorPreview = () => editorWorkspace && innerWidth >= 1100
+side.classList.toggle('editor-preview', editorWorkspace)
 const token = remote ? 'paired' : location.hash.slice(1) || sessionStorage.getItem('earai')
 if (token && !remote) {
   sessionStorage.setItem('earai', token)
-  const previewPath = '/?layout=editor-preview' + (blackPreviewRequested ? '&tone=black' : '')
-  const path = editorPreviewRequested ? previewPath : '/'
-  history.replaceState(null, '', earEnabled ? path : path + (editorPreviewRequested ? '&' : '?') + 'avatar=off')
+  history.replaceState(null, '', earEnabled ? '/' : '/?avatar=off')
 }
 const local = 'http://127.0.0.1:8080/v1',
   narrow = () => innerWidth <= 960,
@@ -129,7 +127,7 @@ async function api(op, args = {}, stream = false, signal) {
     target.stopRequested = true
     return
   }
-  const pausing = op === 'stop' && earEnabled && editorPreviewRequested ? liveView : null
+  const pausing = op === 'stop' && earEnabled && editorWorkspace ? liveView : null
   if (pausing) {
     pausing.avatarPausing = true
     updateReviewEntry()
@@ -207,7 +205,7 @@ function restoreEditorMenuFocus(anchor) {
   }
 }
 function placeMenu(anchor) {
-  const viewport = editorPreviewRequested && compact() ? window.visualViewport : null
+  const viewport = editorWorkspace && compact() ? window.visualViewport : null
   const r = anchor.getBoundingClientRect()
   if (!viewport) {
     popup.removeAttribute('data-visual-viewport')
@@ -331,9 +329,7 @@ function confirmAction(title, text, label, fn, danger = false) {
 }
 const isQwen = () => state.driver && state.settings.endpoint === local && state.settings.model === 'qwen4-35b'
 function applyTheme() {
-  const dark =
-    state.settings.theme === 'dark' ||
-    (state.settings.theme === 'system' && matchMedia('(prefers-color-scheme:dark)').matches)
+  const dark = visibleTheme(state.settings.theme) === 'dark'
   document.documentElement.classList.toggle('dark', dark)
   $('meta[name=theme-color]').content = dark ? '#000000' : '#f7f7f7'
   editor?.navigation.repaint()
@@ -356,11 +352,11 @@ async function saveAppearance(theme) {
   }
 }
 function runningAppearance() {
-  const themes = [['system', 'Как в системе'], ['light', 'Светлое'], ['dark', 'Тёмное']]
+  const currentTheme = visibleTheme(state.settings.theme)
   dialog('Настройки', `<section id="runAppearance">
     <p>Оформление можно менять во время работы. Чтобы изменить модель, контекст или разрешения, дождитесь завершения задачи.</p>
     <label for="runTheme">Оформление</label>
-    <select id="runTheme">${themes.map(([value, label]) => `<option value="${value}" ${value === state.settings.theme ? 'selected' : ''}>${label}</option>`).join('')}</select>
+    <select id="runTheme">${themeOptions(currentTheme)}</select>
     <p id="runAppearanceState" role="status" aria-atomic="true"></p>
     <div class="line bottom"><button type="button" class="solid" data-do="close">Готово</button></div>
   </section>`)
@@ -373,7 +369,7 @@ function runningAppearance() {
       if (form.isConnected && modal.open) status.textContent = 'Оформление сохранено'
     } catch (error) {
       if (!form.isConnected || !modal.open) throw error
-      choose.value = state.settings.theme
+      choose.value = visibleTheme(state.settings.theme)
       status.textContent = error.message
     } finally {
       if (form.isConnected && modal.open) {
@@ -642,12 +638,12 @@ function renderChats() {
   $('#project').title = state.root
   $('#project').setAttribute('aria-label', (remote ? 'Текущий проект' : 'Сменить проект') + ' · ' + projectName)
   const crumb = $('#crumb')
-  const initial = editorPreviewRequested ? chat?.turns?.[0] : null
+  const initial = editorWorkspace ? chat?.turns?.[0] : null
   const autoTitle = initial?.prompt && [...initial.prompt.split(/\r?\n/, 1)[0]].slice(0, 64).join('')
-  const agentTitle = editorPreviewRequested && initial?.mode === 'agent' && chat.title && chat.title === autoTitle
+  const agentTitle = editorWorkspace && initial?.mode === 'agent' && chat.title && chat.title === autoTitle
   crumb.textContent = agentTitle ? 'Ход работы' : chat?.title || 'Новый чат'
   crumb.title = chat && !remote ? 'Действия с чатом' : 'История чатов'
-  if (editorPreviewRequested)
+  if (editorWorkspace)
     crumb.setAttribute('aria-label', agentTitle ? 'Ход работы' + ' · ' + 'Действия с чатом' : crumb.textContent)
   const order = $('#startAfter'), selected = order.value
   const options = activeJobs.filter(j => j.id !== chat?.id && j.turn_id)
@@ -1105,10 +1101,6 @@ function init(data) {
   autonomous = false
   state.private = false
   Object.assign(state, data)
-  if (!remote && !previewQuery.has('layout')) {
-    editorPreviewRequested = ['editor','black'].includes(state.settings.layout)
-    side.classList.toggle('editor-preview', editorPreviewRequested)
-  }
   if (remote && state.settings) {
     let theme
     try {
@@ -1329,7 +1321,7 @@ function updateReviewEntry() {
   status.querySelector('[data-do=taskDetail]').hidden = !lifecycle?.details
   const notice = $('#reviewNotice')
   notice.hidden = !pending
-  if (editorPreviewRequested) {
+  if (editorWorkspace) {
     // Keep the jump link if the reader has scrolled away from the decision.
     const target = review?.querySelector('[data-do=approve]') || null
     if (target !== observedReview) {
@@ -1668,7 +1660,7 @@ function showLab(id = '') {
   if (remote) return
   if (!id) idle()
   const runScope = id && liveView?.background ? { run_chat: liveView.id, run_turn: liveView.turn } : {}
-  return openLab({ id, runScope, state, api, dialog, safe, saveSettings, modal, reviewChanged: editorPreviewRequested ? updateReviewEntry : editorFileProof })
+  return openLab({ id, runScope, state, api, dialog, safe, saveSettings, modal, reviewChanged: editorWorkspace ? updateReviewEntry : editorFileProof })
 }
 function showTerminal() {
   if (remote) return
@@ -1873,10 +1865,10 @@ function olderPage() {
     const node = document.createElement('article')
     const interrupted = !busy && t.turn_id && t.mode === 'agent' && !t.outcome && i === chat.turns.length - 1
     const resume = t.mode === 'agent' && i === chat.turns.length - 1 && (interrupted || ['incomplete', 'failed', 'rolled_back'].includes(t.outcome))
-    const agentTimeline = editorPreviewRequested && t.mode === 'agent'
+    const agentTimeline = editorWorkspace && t.mode === 'agent'
     node.className = agentTimeline ? 'turn agentTurn' : 'turn'
     node.innerHTML = `<div class="user">${userMessage(t)}</div>
-      <div class="byline line">${agentTimeline ? (earEnabled ? earPortrait : '') + '<span class="turnAuthor">EarCode</span><span class="turnState" role="status"></span>' : '<span class="mark"></span>EarCode'}<button data-do="responseInfo" data-value="${i}" title="Сведения о модели"${agentTimeline ? ' aria-label="Сведения о модели"' : ''}><span class="truncate">${esc(modelName(t.reported_model || t.model))}</span>${icon('ChevronDown', 12)}</button></div>
+      <div class="byline line">${agentTimeline ? (earEnabled ? earPortrait : '') + '<span class="turnAuthor">EarCode</span><span class="turnState" role="status"></span>' : (earEnabled && t.mode === 'agent' ? earPortrait : '<span class="mark"></span>') + 'EarCode'}<button data-do="responseInfo" data-value="${i}" title="Сведения о модели"${agentTimeline ? ' aria-label="Сведения о модели"' : ''}><span class="truncate">${esc(modelName(t.reported_model || t.model))}</span>${icon('ChevronDown', 12)}</button></div>
       <div class="compactInfo">${compactInfo(t)}</div><div class="steps">${stepHistory(t.steps, groups)}</div>${editLink(t)}${proof(t)}
       <div class="prose"></div><div class="progress"></div>
       ${!busy && t.disconnected ? `<div class="notice taskNotice" tabindex="-1">Задача может ещё выполняться. Переподключение не отправит запрос заново.${btn('reconnectRun', 'RotateCcw', 'Переподключиться к задаче', i, 'Переподключиться')}</div>` : t.error || interrupted ? `<div class="notice taskNotice" tabindex="-1">${interrupted && !t.error ? 'Задача прервана. Проверьте состояние файлов перед продолжением.' : esc(message(t.error))}${resume ? btn('resume', 'RotateCcw', 'Подготовить продолжение', i, 'Подготовить продолжение') + '<small class="continuationHint">Черновик откроется в поле ввода. Задача не запустится сама.</small>' : btn('retry', 'RotateCcw', 'Вернуть запрос в поле ввода', i, 'Повторить')}</div>` : ''}
@@ -1947,7 +1939,7 @@ function observation(s) {
 }
 const observationsByGroup = new WeakMap()
 function analysisGroupLabel(rows) {
-  if (!editorPreviewRequested) return 'Анализ'
+  if (!editorWorkspace) return 'Анализ'
   return rows.length === 1 && rows[0].kind === 'read' ? 'Прочитан файл' : 'Изучение проекта'
 }
 function analysisGroup(group) {
@@ -2053,7 +2045,7 @@ function taskStatus(turn, pass) {
 }
 function showAnalysis(text) {
   if (last('.progress .waiting')) last('.progress').replaceChildren()
-  if (editorPreviewRequested && liveView && !liveView.responding) {
+  if (editorWorkspace && liveView && !liveView.responding) {
     liveView.responding = true
     updateReviewEntry()
   }
@@ -2074,9 +2066,9 @@ function showAnalysis(text) {
 }
 function waiting(text, provider = false, activity = provider ? 'model' : '') {
   waitingSince = Date.now()
-  if (editorPreviewRequested && liveView) liveView.responding = false
+  if (editorWorkspace && liveView) liveView.responding = false
   last('.progress').innerHTML =
-    `<div class="line waiting"${editorPreviewRequested && activity ? ` data-activity="${activity}"` : ''}>${icon('LoaderCircle', 15, 'spin')}<span${provider ? ' data-phase' : ''}>${esc(text)}</span> <small id="waitTime"></small></div>`
+    `<div class="line waiting"${editorWorkspace && activity ? ` data-activity="${activity}"` : ''}>${icon('LoaderCircle', 15, 'spin')}<span${provider ? ' data-phase' : ''}>${esc(text)}</span> <small id="waitTime"></small></div>`
   updateReviewEntry()
 }
 setInterval(() => {
@@ -2361,7 +2353,7 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
               const label = last('.progress .waiting span[data-phase]')
               if (label) {
                 label.textContent = 'Модель отвечает…'
-                if (editorPreviewRequested) {
+                if (editorWorkspace) {
                   label.parentElement.dataset.activity = 'response'
                   updateReviewEntry()
                 }
@@ -2382,7 +2374,7 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
             waiting('Ожидаю ответа модели…', true)
             break
           case 'text': {
-            const startedReply = editorPreviewRequested && !view.responding
+            const startedReply = editorWorkspace && !view.responding
             if (startedReply) view.responding = true
             if (last('.progress').hasChildNodes() || startedReply) {
               last('.progress').replaceChildren()
@@ -2411,7 +2403,7 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
             if (side.classList.contains('code-only')) showChat()
             last('.prose').innerHTML = ''
             last('.progress').innerHTML = reviewCard(e.step, remote)
-            if (editorPreviewRequested) last('.progress').firstElementChild.dataset.kind = e.step.kind
+            if (editorWorkspace) last('.progress').firstElementChild.dataset.kind = e.step.kind
             updateReviewEntry()
             scrollEnd()
             break
@@ -2432,7 +2424,7 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
             break
           case 'step':
             if (e.step.kind === 'dependency' && e.step.state === 'ok') view.queued = t.waiting = false
-            if (editorPreviewRequested) view.responding = false
+            if (editorWorkspace) view.responding = false
             if (!remote && e.step.kind === 'suggest_preference' && e.step.state === 'ok' &&
                 ['light', 'dark', 'system'].includes(e.step.theme_applied)) {
               state.settings.theme = e.step.theme_applied
@@ -2674,7 +2666,7 @@ async function act(el) {
         item('wrap', 'Перенос строк', 'WrapText', '', '', wrap),
         'editorFileMore', 'narrow')
     case 'editorChatMore':
-      if (!editorPreviewRequested) return
+      if (!editorWorkspace) return
       return menu(el,
         item('new', 'Новый чат', 'SquarePen', '', '⌘N') +
         item('history', 'История чатов', 'History') +
@@ -3420,7 +3412,7 @@ window.addEventListener('resize', () => {
   previousLayoutWidth = innerWidth
   // With interactive-widget=resizes-content a phone keyboard also resizes
   // the layout viewport. Keep an active search open on a height-only change.
-  if (!widthChanged && editorPreviewRequested && compact() && !popup.hidden &&
+  if (!widthChanged && editorWorkspace && compact() && !popup.hidden &&
       popup.contains(document.activeElement) && document.activeElement.matches('input[type="search"]')) {
     fit()
     keepCompactPopupVisible()
@@ -3464,7 +3456,7 @@ if (native) {
   })
 }
 function keepCompactPopupVisible() {
-  if (editorPreviewRequested && compact() && !popup.hidden && menuAnchor?.getClientRects().length)
+  if (editorWorkspace && compact() && !popup.hidden && menuAnchor?.getClientRects().length)
     placeMenu(menuAnchor)
 }
 window.visualViewport?.addEventListener('resize', () => {
@@ -3512,11 +3504,6 @@ safe(async () => {
   const initial = await api('init', { deferFiles: true })
   web = createWeb(initial.browser)
   init(initial)
-  if (editorPreview() && initial.root) {
-    side.classList.add('code-only')
-    panelLabel()
-    fit()
-  }
   if (!remote) {
     safe(async () => {
       const req = chatRequest

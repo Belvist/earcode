@@ -1,8 +1,8 @@
 # EarCode 0.3.3
 
-## Choose your workspace
+## Workspace and appearance
 
-Open **Settings → Interface → Workspace layout**. Classic keeps the existing layout. Editor opens the source file first on a wide screen and groups secondary commands into menus. Editor · black uses a black surround in dark mode. Save drafts and edits before switching. The window reloads. The layout is stored in the profile.
+EarCode uses one workspace, including for profiles previously set to Classic. The editor takes priority on a wide screen and the chat opens directly on narrow screens. Ear marks replies in Agent mode. Choose Light or Black in **Settings → Appearance**, or use the theme button in the footer. The theme is independent of the workspace.
 
 Open the file being reviewed to see the latest Lab comparison for that proposal. Return to the chat to approve, decline or ask for a revision. The indicators distinguish a running tool, a pending owner decision, a network reconnect and an interrupted turn. Changing appearance during a task leaves its provider and permissions unchanged.
 

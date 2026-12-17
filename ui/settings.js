@@ -31,6 +31,11 @@ const tabs = [
 ]
 const options = (rows, v) =>
   rows.map(([k, l]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${l}</option>`).join('')
+// Resolve old "system" at display time without rewriting it on load or unrelated saves.
+export const visibleTheme = (theme) =>
+  theme === 'dark' || (theme === 'system' && matchMedia('(prefers-color-scheme:dark)').matches)
+    ? 'dark' : 'light'
+export const themeOptions = (theme) => options([['light', 'Светлое'], ['dark', 'Чёрное']], theme)
 const toggle = (k, v, name, detail) =>
   `<label class="optionRow"><span>${name}<small id="${k}Help">${detail}</small></span><input type="checkbox" role="switch" id="${k}" aria-describedby="${k}Help" ${v ? 'checked' : ''}></label>`
 const field = (id, label, control) =>
@@ -51,14 +56,12 @@ export function preferences({
   initial = 0,
 }) {
   const s = state.settings
-  // Existing black-layout profiles keep their saved value. Palette is an
-  // independent theme preference, so the UI presents one Editor layout.
-  const editorLayout = s.layout === 'black' ? 'black' : 'editor'
   const modal = document.querySelector('#modal')
   const $ = (id) => modal.querySelector('#' + id)
   let body, lastSavedJson = null, autosaveTimer, autosaveBusy = false, closing = false
   let editVersion = 0, changed = false, modelDirty = true, ctxDirty = s.context_auto === false
   let forget = false, bridge = null, lookup = 0, keyEndpoint = null, rememberChoice = false
+  let themeEdited = false
   const activeDialog = () => !!body?.isConnected && modal.open
   function setSaveState(text, kind = 'neutral') {
     if (!activeDialog()) return
@@ -82,8 +85,8 @@ export function preferences({
       reasoning: +$('budget').value,
       effort: ['off', 'low', 'medium', 'high', 'xhigh', 'max'].includes(s.effort) ? s.effort : 'off',
       temperature: +$('temp').value,
-      theme: $('themeChoice').value,
-      layout: $('layoutChoice').value,
+      // Keep a legacy dynamic preference if this save didn't change the selected appearance.
+      theme: themeEdited ? $('themeChoice').value : state.settings.theme,
       compact: $('compactMode').checked,
       memory: $('projectMemory').checked,
       permit_commands: $('commands').checked,
@@ -126,14 +129,13 @@ export function preferences({
       setSaveState('Ключ введён для другого адреса. Очистите поле или вернитесь к прежнему адресу.', 'error')
       return false
     }
-    const reload = document.documentElement.lang !== next.language || next.layout !== state.settings.layout
+    const reload = document.documentElement.lang !== next.language
     if (reload && hasKeyChange() && !keyChange) {
       setSaveState('Сохраните или отмените изменение ключа перед сменой языка.', 'error')
       return false
     }
     if (reload && !canReload()) {
       $('language').value = state.settings.language
-      $('layoutChoice').value = state.settings.layout
       setSaveState('Сохраните правки и отправьте или очистите черновики перед сменой языка.', 'error')
       return false
     }
@@ -242,19 +244,8 @@ export function preferences({
           s.language,
         )}</select>
         <p>При смене языка окно перезагрузится. Сначала сохраните изменения.</p>
-        <label for="themeChoice">Оформление</label><select id="themeChoice">${options(
-          [
-            ['light', 'Светлое'],
-            ['dark', 'Тёмное'],
-            ['system', 'Как в системе'],
-          ],
-          s.theme,
-        )}</select>
-        <label for="layoutChoice">Рабочая область</label>
-        <select id="layoutChoice">${options([
-          ['classic', 'Классическая'], [editorLayout, 'Редактор']
-        ], s.layout || 'classic')}</select>
-        <small>При смене вида окно перезагрузится. Сначала сохраните правки и черновики.</small>
+        <label for="themeChoice">Оформление</label>
+        <select id="themeChoice">${themeOptions(visibleTheme(s.theme))}</select>
         <label for="fontSize">Размер шрифта редактора</label>
         <select id="fontSize">${options(
           [12, 13, 14, 15, 16, 18, 20].map((x) => [x, x + ' px']),
@@ -375,6 +366,7 @@ export function preferences({
   } catch {}
   const onSettingInput = (e) => {
     if (!e.target.matches('input, select') || ['keyField', 'rememberKey', 'recallQuery', 'apiUrl', 'apiModel'].includes(e.target.id)) return
+    if (e.target.id === 'themeChoice') themeEdited = true
     scheduleAutosave()
   }
   body.addEventListener('input', onSettingInput)
