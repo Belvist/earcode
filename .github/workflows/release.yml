@@ -1,10 +1,9 @@
 name: release
 
-# Publishing: bump Cargo version (+ plist build), merge to main, then
-#   git tag v0.3.0-rc.N && git push origin v0.3.0-rc.N
-# This workflow builds every platform and publishes the GitHub release
-# with regenerated SHA256SUMS. Manual dispatch defaults to artifact-only builds.
-# Set build_only to false to create a draft for a commit already on main.
+# Publishing: bump Cargo version (+ plist build), review artifacts, then publish
+# a verified draft explicitly. A tag push never changes public release assets.
+# Manual dispatch defaults to artifact-only builds. Set build_only to false
+# to create a new draft for a commit already on main.
 
 on:
   # A version PR builds downloadable Linux candidates with read-only
@@ -34,7 +33,7 @@ jobs:
     if: github.event_name != 'pull_request'
     uses: ./.github/workflows/verify.yml
   source:
-    if: github.event_name != 'pull_request' && !(github.event_name == 'workflow_dispatch' && inputs.build_only)
+    if: github.event_name == 'workflow_dispatch' && !inputs.build_only
     runs-on: ubuntu-latest
     outputs:
       commit: ${{ steps.revision.outputs.commit }}
@@ -58,6 +57,9 @@ jobs:
   macos:
     if: github.event_name != 'pull_request'
     runs-on: macos-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       version: ${{ steps.ver.outputs.version }}
     steps:
@@ -106,6 +108,7 @@ jobs:
         shell: bash
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           staging="$(mktemp -d)"
           baseline="https://github.com/Belvist/earcode/releases/download/v0.3.3"
@@ -115,6 +118,10 @@ jobs:
           sha="$(shasum -a 256 "$zip" | awk '{print $1}')"
           python3 tests/exact_native_upgrade.py --baseline-zip "$staging/EARAI-macOS-arm64-local.zip" \
             --baseline-sums "$staging/SHA256SUMS" --candidate-zip "$zip" --candidate-sha256 "$sha"
+          gh run download 50170546718 -R "$GITHUB_REPOSITORY" -n macos -D "$staging/original"
+          printf '%s  %s\n' 91013638df7312d4c73280c2a3ab08caded1965382cf079da20ddb5cdd36dfda EARAI-macOS-arm64-local.zip > "$staging/original/SHA256SUMS"
+          python3 tests/exact_native_upgrade.py --baseline-zip "$staging/original/EARAI-macOS-arm64-local.zip" \
+            --baseline-sums "$staging/original/SHA256SUMS" --candidate-zip "$zip" --candidate-sha256 "$sha"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: macos
@@ -174,7 +181,7 @@ jobs:
           path: dist/EARAI-*-linux-${{ matrix.arch }}.tar.gz
 
   release:
-    if: github.event_name != 'pull_request' && !(github.event_name == 'workflow_dispatch' && inputs.build_only)
+    if: github.event_name == 'workflow_dispatch' && !inputs.build_only
     needs: [source, verify, macos, linux]
     runs-on: ubuntu-latest
     permissions:
@@ -227,13 +234,24 @@ jobs:
             exit 1
           fi
 
-      - name: Publish release
+      - name: Refuse to modify an existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.macos.outputs.version }}
+        run: |
+          set -euo pipefail
+          if response=$(gh api --include "repos/$GITHUB_REPOSITORY/releases/tags/v$VERSION" 2>&1); then
+            echo "A release already exists for this tag; its files will not be changed." >&2
+            exit 1
+          fi
+          grep -Eq '^HTTP/[^ ]+ 404([[:space:]]|$)' <<< "$response"
+      - name: Create release draft
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: v${{ needs.macos.outputs.version }}
           target_commitish: ${{ needs.source.outputs.commit }}
           name: EarCode ${{ needs.macos.outputs.version }}
           body_path: notes.md
-          draft: ${{ github.event_name == 'workflow_dispatch' }}
+          draft: true
           prerelease: ${{ contains(needs.macos.outputs.version, '-') }}
           files: dist/*

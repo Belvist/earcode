@@ -30,8 +30,11 @@ OLD = "0.3.3"
 NEW = "0.3.4"
 TAG = "v" + NEW
 ARCHIVE = "EARAI-macOS-arm64-local.zip"
-OLD_ZIP = "91013638df7312d4c73280c2a3ab08caded1965382cf079da20ddb5cdd36dfda"
-OLD_BIN = "83ae1e80526f5266cdca8c8e3777f89b66703469f3a283f3c990925fc8e3c5d7"
+OLD_ZIPS = {
+    # Two verified packages built from public tag v0.3.3, both shipped.
+    "91013638df7312d4c73280c2a3ab08caded1965382cf079da20ddb5cdd36dfda",
+    "76c8e6f28c8af071aa3bad12fc8d18f298f8638853ae80896a9081078f6b2ed6",
+}
 BUNDLE_ID = "local.earflow.earai"
 BIN = "Contents/MacOS/earai"
 TEXT = 'price = 20\n'
@@ -66,8 +69,8 @@ def digest(p):
 def check_digests(args):
     entries = re.findall(r"^([a-fA-F0-9]{64}) [ *]" + re.escape(ARCHIVE) + r"\s*$",
                          args.baseline_sums.read_text(), re.MULTILINE)
-    check([x.lower() for x in entries] == [OLD_ZIP], "Published 0.3.3 SHA256SUMS mismatch/ambiguity")
-    check(digest(args.baseline_zip) == OLD_ZIP, "Wrong 0.3.3 release ZIP")
+    check(len(entries) == 1 and entries[0].lower() in OLD_ZIPS, "Published 0.3.3 SHA256SUMS mismatch/ambiguity")
+    check(digest(args.baseline_zip) == entries[0].lower(), "Wrong 0.3.3 release ZIP")
     check(re.fullmatch("[a-f0-9]{64}", args.candidate_sha256) and
           digest(args.candidate_zip) == args.candidate_sha256, "Candidate ZIP differs from independent build-job hash")
 
@@ -177,7 +180,7 @@ def serve(candidate, checksum):
         try: yield "http://127.0.0.1:"+str(server.server_port), seen
         finally: server.shutdown(); thread.join(timeout=5)
 
-def scenario(root, old, candidate_hash, candidate, checksum, win, occupied):
+def scenario(root, old, old_hash, candidate_hash, candidate, checksum, win, occupied):
     root.mkdir()
     apps=root/"Applications"; home=root/"home"; profile=root/"profile"; project=root/"project"; tmp=root/"tmp"
     for d in (apps, home, profile, project,tmp): d.mkdir(mode=0o700)
@@ -186,7 +189,7 @@ def scenario(root, old, candidate_hash, candidate, checksum, win, occupied):
     (profile/"keep.fixture").write_bytes(b"private-profile-sentinel")
     src=apps/"EARAI.app"; dst=apps/"EarCode.app"
     run(["/usr/bin/ditto",old,src])
-    check(bundle(src,OLD)==OLD_BIN,"Installed old binary differs")
+    check(bundle(src,OLD)==old_hash,"Installed old binary differs")
     if occupied:
         dst.mkdir(); marker=dst/"not-earcode"; marker.write_bytes(os.urandom(64))
         original=(dst.stat().st_ino, marker.stat().st_ino, digest(marker))
@@ -208,7 +211,7 @@ def scenario(root, old, candidate_hash, candidate, checksum, win, occupied):
             unique_snapshot(expected,known,proc,win,profile/".engine.sock",project)
             check(bundle(expected,NEW)==candidate_hash,"Installed binary differs from original CI candidate ZIP")
             backs=list(apps.glob("EARAI.app.old-*.app"))
-            check(len(backs)==1 and bundle(backs[0],OLD)==OLD_BIN,"Original rollback bundle missing or altered")
+            check(len(backs)==1 and bundle(backs[0],OLD)==old_hash,"Original rollback bundle missing or altered")
             check((profile/"keep.fixture").read_bytes()==b"private-profile-sentinel","Profile replaced")
             if occupied:
                 check(not dst.is_symlink() and (dst.stat().st_ino,marker.stat().st_ino,digest(marker))==original and
@@ -240,12 +243,12 @@ def main():
         for folder,archive in [("baseline",args.baseline_zip),("candidate",args.candidate_zip)]:
             dest=root/folder; dest.mkdir(); run(["/usr/bin/ditto","-x","-k",archive,dest])
         old=root/"baseline/EARAI.app"; new=root/"candidate/EARAI.app"
-        check(bundle(old,OLD)==OLD_BIN,"Public old executable has wrong hash")
-        new_hash=bundle(new,NEW); check(new_hash!=OLD_BIN,"Both executables identical")
+        old_hash=bundle(old,OLD)
+        new_hash=bundle(new,NEW); check(new_hash!=old_hash,"Both executables identical")
         swift=root/"windows.swift"; swift.write_text(SWIFT); win=root/"count"
         run(["/usr/bin/xcrun","swiftc",swift,"-o",win],timeout=180)
         for occupied in (False,True):
-            scenario(root/("collision" if occupied else "clear"),old,new_hash,args.candidate_zip,
+            scenario(root/("collision" if occupied else "clear"),old,old_hash,new_hash,args.candidate_zip,
                      args.candidate_sha256,win,occupied)
     print("PASS candidate ZIP SHA256 "+args.candidate_sha256,flush=True)
 
