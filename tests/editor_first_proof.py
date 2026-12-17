@@ -2,6 +2,7 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import re
 import json
 import os
 import subprocess
@@ -55,13 +56,6 @@ class Model(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(('data: '+json.dumps({'choices': [{'delta': {'content': text}}]})
                           +'\n\ndata: [DONE]\n').encode())
-
-
-def counts(page):
-    return page.evaluate('''() => {
-      const count = s => [...document.querySelectorAll(s)].filter(e => e.getClientRects().length).length;
-      return [count('#shell > header button'),count('#drawer .tabBar > button'),count('#room .chatHead > button')];
-    }''')
 
 
 def capture(page, name):
@@ -233,31 +227,28 @@ def exercise(browser, model, lang):
         try:
             url=app.stdout.readline().strip()
             assert url.startswith('http://127.0.0.1:')
+            assert '?' not in url.split('#', 1)[0]
             page.goto(url)
             expect(loc('#status')).to_have_class('online')
+            expect(loc('#shell')).to_have_class(re.compile(r'\beditor-preview\b'))
+            expect(loc('#room .chatHead')).to_be_hidden()
             loc('#tree .file[data-value="cart.py"]').press('Enter')
             expect(loc('#sourceCode .cm-content')).to_contain_text('price + discount')
-            if not loc('#room .chatHead').is_visible():
-                loc('#panelButton').press('Enter')
-            old=counts(page)
-            capture(page, f'normal-{lang}')
-            base, token=url.split('#')
+            for selector in ('#workspaceTools', '#surfaceMode', '#find'):
+                expect(loc(selector)).to_be_hidden()
             if black:
-                expect(loc('#shell > header')).to_have_css('background-color','rgb(21, 21, 21)')
-            preview_query='?layout=editor-preview' + ('&tone=black' if black else '')
-            page.goto(base+preview_query+'#'+token)
-            expect(loc('#shell.editor-preview.code-only')).to_be_visible()
-            if black:
-                # Session history removes the token but must preserve the explicit opt-in.
-                assert page.url.endswith(preview_query), page.url
-                page.reload()
-                expect(loc('#shell.editor-preview.code-only')).to_be_visible()
                 for selector in ('#shell > header','#side','#shell > footer'):
                     expect(loc(selector)).to_have_css('background-color','rgb(0, 0, 0)')
-                assert page.eval_on_selector('#workspace', 'e => getComputedStyle(e,"::before").backgroundColor')=='rgb(16, 16, 16)'
-                assert json.loads((home/'preferences.json').read_text())['settings']['theme']=='dark'
+            page.reload()
+            expect(loc('#shell')).to_have_class(re.compile(r'\beditor-preview\b'))
+            assert '?' not in page.url
+            loc('#tree .file[data-value="cart.py"]').press('Enter')
+            expect(loc('#shell.editor-preview.code-only')).to_be_visible()
             expect(loc('#room .chatHead')).to_be_hidden()
             expect(loc('#sourceCode .cm-content')).to_contain_text('price + discount')
+            if black:
+                assert page.eval_on_selector('#workspace', 'e => getComputedStyle(e,"::before").backgroundColor')=='rgb(16, 16, 16)'
+                assert json.loads((home/'preferences.json').read_text())['settings']['theme']=='dark'
             loc('#editorViewChoice').press('Enter')
             expect(loc('#popup [data-do=editorSurface][data-value=code]')).to_be_focused()
             page.keyboard.press('ArrowDown')
@@ -268,9 +259,6 @@ def exercise(browser, model, lang):
             page.keyboard.press('Control+1')
             expect(loc('#shell')).to_have_attribute('data-surface','code')
             loc('#panelButton').press('Enter')
-            current=counts(page)
-            assert all(a > b for a,b in zip(old,current)), (old,current)
-            print(f'{lang} visible controls global/editor/chat: {old} -> {current}',flush=True)
             loc('#editorChatMore').press('Enter')
             expect(loc('#popup [data-do=new]')).to_be_focused()
             page.keyboard.press('Escape')

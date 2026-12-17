@@ -2924,8 +2924,8 @@ header #find {
   #shell > header .headerActions { gap: 2px; }
 }
 
-/* Isolated desktop structural proof. The normal desktop, phone and paired
-   layouts keep their existing controls. This is not a new global theme. */
+/* Wide Editor workspace groups controls into menus. Compact and paired
+   clients keep the direct controls they use to reach their surfaces. */
 .editorPreviewControl, #editorFileProof { display: none; }
 @media (min-width: 1100px) {
   #shell.editor-preview > header .titleTools,
@@ -3137,12 +3137,12 @@ header #find {
   margin: 0 0 5px;
 }
 /* Ear is a decorative portrait; the accessibility status remains text. */
-#shell.editor-preview #room #messages .agentTurn > .byline .agentCloud {
+#messages .byline .agentCloud {
   flex: 0 0 22px;
   margin-inline-end: -5px;
   pointer-events: none;
 }
-#shell.editor-preview .agentCloud img { display: block; }
+#messages .agentCloud img { display: block; }
 #shell.editor-preview #room #messages .agentTurn > .byline .turnAuthor {
   flex: none;
 }
