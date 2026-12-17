@@ -404,6 +404,8 @@ const actions = {
   consult: ['MessageSquare', 'Консультация'],
   verifier: ['ShieldCheck', 'Проверка'],
   browser: ['Globe', 'Браузер'],
+  computer: ['Monitor','Компьютер'],
+  team_status: ['UsersRound','Состав команды'],
   show_file: ['Monitor', 'Показать файл'],
   read: ['FileText', 'Чтение'],
   list: ['Folder', 'Файлы'],
@@ -484,14 +486,45 @@ export function reviewCard(s, remote = false) {
   if (s.kind === 'suggest_preference')
     return `<div class="review" role="region" tabindex="-1" aria-label="Изменить тему EarCode"><div class="line">${icon('Sun', 16)}<b>Изменить тему EarCode?</b></div><pre>${esc(s.title)}</pre>
       <div class="line"><button class="secondary" data-do="deny" data-value="${esc(s.id)}">Отклонить</button><button class="solid" data-do="approve" data-value="${esc(s.id)}">Изменить тему</button></div></div>`
+  if (s.kind === 'computer')
+    return `<div class="review" role="region" tabindex="-1" aria-label="Компьютер"><div class="line">${icon('Monitor',16)}<b>Компьютер</b></div><pre tabindex="0">${esc(s.title)}</pre>
+      <small>Локальное приложение. Проверьте окно и действие. Откат проекта не затронет приложение.</small>
+      <div class="line"><button class="secondary" data-do="deny" data-value="${esc(s.id)}">Отклонить</button><button class="solid" data-do="approve" data-value="${esc(s.id)}">Разрешить</button></div></div>`
   if (s.kind === 'show_file')
     return `<div class="review" role="region" tabindex="-1" aria-label="Показать файл на компьютере"><div class="line">${icon('Monitor', 16)}<b>Показать файл на компьютере?</b></div><pre>${esc(s.title)}</pre>
       <div class="line"><button class="secondary" data-do="deny" data-value="${esc(s.id)}">Отклонить</button><button class="solid" data-do="approve" data-value="${esc(s.id)}">Показать файл</button></div></div>`
   const web = s.kind === 'browser'
   const run = s.kind === 'run'
+  if (!web && !run && !remote) return changeLedger(s)
   return `<div class="review" role="region" tabindex="-1" aria-labelledby="reviewTitle"><div class="reviewHeader">${icon(web ? 'Globe' : run ? 'SquareTerminal' : 'FilePenLine', 16)}<div><b id="reviewTitle">${web ? 'Действие в браузере' : run ? 'Запрос на запуск команды' : 'Правка на проверку'}</b>${run || web ? '' : `<code>${esc(s.title)}</code>`}</div></div>
   ${run || web ? '' : '<p class="reviewExplanation">Файл не изменится, пока вы не примените правку.</p>'}
   <pre tabindex="0" aria-label="${run || web ? 'Предложенное действие' : 'Предложенное изменение'}">${run || web ? esc(web ? message(s.title) : s.title) : difftxt(s.diff)}</pre>
-  ${web ? '<small>Модель получит видимый текст и список элементов страницы. Проверьте адрес и само действие.</small>' : run ? '<small>' + esc(s.runtime) + ' · Копия проекта без сети. Изменения команды будут удалены.</small>' : remote ? '' : `<button class="labCompare" data-do="lab" data-value="${esc(s.id)}">${icon('FlaskConical', 15)} Проверить до применения</button><div class="labSummary" hidden></div>`}
+  ${web ? '<small>Модель получит видимый текст и список элементов страницы. Проверьте адрес и само действие.</small>' : run ? '<small>' + esc(s.runtime) + ' · Копия проекта без сети. Изменения команды будут удалены.</small>' : ''}
   <div class="line"><button class="secondary" data-do="deny" data-value="${esc(s.id)}">Отклонить</button><button class="solid" data-do="approve" ${s.required ? 'disabled' : ''} data-value="${esc(s.id)}">${web ? 'Разрешить' : run ? 'Запустить' : 'Применить'}</button></div></div>`
+}
+
+function changeLedger(s) {
+  const id = esc(s.id)
+  return `<section class="review changeLedger" data-file="${esc(s.title)}" tabindex="-1" aria-labelledby="reviewTitle">
+    <div class="ledgerHeading">
+      <span id="reviewTitle">Правка на проверку</span>
+      <div class="ledgerPath"><code>${esc(s.title)}</code></div>
+    </div>
+    <pre tabindex="0" aria-label="Предложенное изменение">${difftxt(s.diff.replace(/^--- original\n\+\+\+ modified\n/, ''))}</pre>
+    <section class="ledgerProof" aria-label="Проверка правки">
+      <div class="ledgerProofHeading"><span>Сравнение тестов</span>
+        <button class="labCompare" data-do="lab" data-value="${id}">Открыть Lab</button>
+      </div>
+      <div class="labSummary" aria-live="polite">
+        <p class="ledgerHint">Та же команда на исходнике и на правке.</p>
+      </div>
+    </section>
+    <section class="ledgerDecision" aria-label="Решение по правке">
+      <p class="ledgerVerdict">${s.required ? 'Нужна обязательная проверка' : 'Файл ещё не изменён'}</p>
+      <div class="line">
+        <button class="secondary" data-do="deny" data-value="${id}">Отклонить</button>
+        <button class="solid" data-do="approve" ${s.required ? 'disabled' : ''} data-value="${id}">Применить</button>
+      </div>
+    </section>
+  </section>`
 }

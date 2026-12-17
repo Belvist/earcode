@@ -6,6 +6,10 @@ name: release
 # with regenerated SHA256SUMS. Manual dispatch builds a DRAFT release.
 
 on:
+  # A version PR builds downloadable Linux candidates with read-only
+  # credentials. Only a tag or a manual draft may reach publishing.
+  pull_request:
+    paths: ['Cargo.toml', 'scripts/linux.Dockerfile', 'scripts/package-linux.sh']
   push:
     tags:
       - 'v*'
@@ -21,8 +25,10 @@ permissions:
 
 jobs:
   verify:
+    if: github.event_name != 'pull_request'
     uses: ./.github/workflows/verify.yml
   source:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - name: Require a commit on main
@@ -35,6 +41,7 @@ jobs:
           git fetch --no-tags origin refs/heads/main
           git merge-base --is-ancestor "$REF_SHA" FETCH_HEAD
   macos:
+    if: github.event_name != 'pull_request'
     runs-on: macos-latest
     outputs:
       version: ${{ steps.ver.outputs.version }}
@@ -100,7 +107,7 @@ jobs:
     steps:
       - name: Checkout (SHA-256 repository)
         env:
-          REF_SHA: ${{ github.sha }}
+          REF_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           git init --object-format=sha256 .
@@ -108,6 +115,7 @@ jobs:
           git fetch --depth=1 origin "$REF_SHA"
           git checkout FETCH_HEAD
       - name: Resolve and check version
+        if: github.event_name != 'pull_request'
         env:
           VERSION_INPUT: ${{ inputs.version }}
         run: |
@@ -126,12 +134,18 @@ jobs:
         run: ./scripts/linux.sh
       - name: Bundle Linux archive
         run: ./scripts/package-linux.sh
+      - name: Start the packaged server on Debian 12
+        run: |
+          mkdir -p target/smoke
+          tar -C target/smoke -xzf dist/EARAI-*-linux-${{ matrix.arch }}.tar.gz
+          docker run --rm --network none -v "$PWD/target/smoke:/app:ro" -v "$PWD/tests:/tests:ro" -e EARAI_EXE=/app/earai python:3.12-slim-bookworm python /tests/access.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: linux-${{ matrix.arch }}
           path: dist/EARAI-*-linux-${{ matrix.arch }}.tar.gz
 
   release:
+    if: github.event_name != 'pull_request'
     needs: [source, verify, macos, linux]
     runs-on: ubuntu-latest
     permissions:

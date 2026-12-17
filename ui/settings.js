@@ -63,6 +63,7 @@ export function preferences({
     el.textContent = text
     el.dataset.state = kind
     $('settingsDiscard').hidden = kind !== 'error'
+    $('keyHint').hidden = !hasKeyChange() || kind === 'error'
     onDraft(changed || hasKeyChange() || kind === 'saving')
   }
   function collectSettings() {
@@ -79,6 +80,7 @@ export function preferences({
       effort: ['off', 'low', 'medium', 'high', 'xhigh', 'max'].includes(s.effort) ? s.effort : 'off',
       temperature: +$('temp').value,
       theme: $('themeChoice').value,
+      layout: $('layoutChoice').value,
       compact: $('compactMode').checked,
       memory: $('projectMemory').checked,
       permit_commands: $('commands').checked,
@@ -112,13 +114,14 @@ export function preferences({
       setSaveState('Ключ введён для другого адреса. Очистите поле или вернитесь к прежнему адресу.', 'error')
       return false
     }
-    const reload = document.documentElement.lang !== next.language
+    const reload = document.documentElement.lang !== next.language || next.layout !== state.settings.layout
     if (reload && hasKeyChange() && !keyChange) {
       setSaveState('Сохраните или отмените изменение ключа перед сменой языка.', 'error')
       return false
     }
     if (reload && !canReload()) {
       $('language').value = state.settings.language
+      $('layoutChoice').value = state.settings.layout
       setSaveState('Сохраните правки и отправьте или очистите черновики перед сменой языка.', 'error')
       return false
     }
@@ -193,21 +196,21 @@ export function preferences({
   dialog(
     'Настройки',
     `<div id="preferences">
-    <nav aria-label="Разделы настроек" role="tablist"><strong class="prefBrand" aria-hidden="true">EarCode <small>${esc(state.version)}</small></strong>${tabs.map(([ic, title], i) => `<button type="button" role="tab" id="prefTab${i}" aria-controls="prefPanel${i}" data-section="${i}">${icon(ic, 16)}${title}</button>`).join('')}</nav>
+    <nav aria-label="Разделы настроек" role="tablist">${tabs.map(([ic, title], i) => `<button type="button" role="tab" aria-label="${title}" title="${title}" id="prefTab${i}" aria-controls="prefPanel${i}" data-section="${i}">${icon(ic, 16)}<span>${title}</span></button>`).join('')}</nav>
     <div class="prefPages">
       <section>
         <div class="prefTitle"><h3>Подключение</h3><span id="endpointKind"></span></div>
         <div class="providers">${presets.map(([name], i) => `<button type="button" data-provider="${i}">${name}</button>`).join('')}</div>
         ${state.providers?.length ? `<label for="savedProviders">Сохранённые подключения</label><select id="savedProviders"><option value="">Выбрать подключение</option>${state.providers.map((p, i) => `<option value="${i}">${esc(p.model)} · ${esc(p.endpoint)}</option>`).join('')}</select>` : ''}
-        ${field('address', 'Адрес API', `<input id="address" spellcheck="false" value="${esc(s.endpoint)}" required>`)}
-        ${field('modelId', 'Модель', `<div class="prefControl"><input id="modelId" autocomplete="off" spellcheck="false" value="${esc(s.model)}" required>
+        ${field('address', 'Адрес API провайдера', `<input id="address" spellcheck="false" value="${esc(s.endpoint)}" required>`)}
+        ${field('modelId', 'Модель', `<div class="prefControl"><input id="modelId" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="modelList" autocomplete="off" spellcheck="false" value="${esc(s.model)}" required>
         <button type="button" data-do="test" class="secondary">Проверить подключение</button></div>`)}
-        <div id="modelList" class="modelList" hidden></div>
+        <div id="modelList" class="modelList" role="listbox" aria-label="Модель" hidden></div>
         <small id="modelNote" role="status"></small>
         <p id="connectionNote"></p>
         <div class="hint" role="status" id="testResult"></div>
         <div class="prefCard">
-          ${field('keyField', 'Ключ API', '<input id="keyField" type="password" autocomplete="new-password" spellcheck="false" maxlength="4096" aria-describedby="keyState">')}
+          ${field('keyField', 'Ключ API провайдера', '<input id="keyField" type="password" autocomplete="new-password" spellcheck="false" maxlength="4096" aria-describedby="keyState">')}
           <small id="keyState" role="status"></small>
           <div class="prefActions">
             <button type="button" class="secondary" id="unlockProvider" hidden>Подключить на этот сеанс</button>
@@ -235,6 +238,11 @@ export function preferences({
           ],
           s.theme,
         )}</select>
+        <label for="layoutChoice">Рабочая область</label>
+        <select id="layoutChoice">${options([
+          ['classic', 'Классическая'], ['editor', 'Редактор'], ['black', 'Редактор · чёрный']
+        ], s.layout || 'classic')}</select>
+        <small>При смене вида окно перезагрузится. Сначала сохраните правки и черновики.</small>
         <label for="fontSize">Размер шрифта редактора</label>
         <select id="fontSize">${options(
           [12, 13, 14, 15, 16, 18, 20].map((x) => [x, x + ' px']),
@@ -271,6 +279,7 @@ export function preferences({
         ${toggle('projectMemory', s.memory, 'Связывать задачи', 'До трёх заметок из других чатов этого проекта. Только локальная модель в режиме плана или агента.')}
         <p>История хранится на этом компьютере. Удалите чат, чтобы убрать его из памяти.</p>
         <input id="recallQuery" placeholder="Поиск в истории проекта" autocomplete="off" aria-label="Поиск в истории проекта">
+        <p id="memoryState" role="status"></p>
         <div id="memoryRows"></div>
       </section>
       <section hidden><h3>Безопасность</h3>
@@ -293,12 +302,12 @@ export function preferences({
       </section>
       <section hidden><h3>Подключить приложение</h3>
         <p>Локальный API для клиентов с поддержкой OpenAI Chat Completions. Только текст. Без доступа к файлам, браузеру и командам EarCode.</p>
-        <p id="apiState"></p><div id="apiDetails" hidden>
-        <label>Base URL</label><input readonly id="apiUrl">
-        <label>Model ID</label><input readonly id="apiModel" value="${esc(s.model)}">
+        <p id="apiState" role="status"></p><div id="apiDetails" hidden>
+        <label for="apiUrl">Base URL</label><input readonly id="apiUrl">
+        <label for="apiModel">Model ID</label><input readonly id="apiModel" value="${esc(s.model)}">
         <p>Ключ даёт доступ к вычислениям локальной модели. Не пересылайте его.</p>
         <button class="secondary" id="copyBridge" type="button">${icon('Copy', 15)}Скопировать ключ</button></div>
-        <button class="secondary" id="bridgeSwitch" type="button"></button>
+        <button class="secondary" id="bridgeSwitch" type="button" disabled></button>
         <p>Изменения доступа применяются сразу. Доступ прекращается при смене модели, проекта или перезапуске.</p>
       </section>
       <section hidden>
@@ -316,7 +325,7 @@ export function preferences({
       </section>
     </div></div>
     <div class="prefFooter">
-      <div class="prefSaveState"><div id="autosaveState" role="status"></div><small>Настройки сохраняются автоматически. Для применения ключа нажмите Готово.</small></div>
+      <div class="prefSaveState"><div id="autosaveState" role="status"></div><small id="keyHint" hidden>Для применения ключа нажмите Готово.</small></div>
       <div class="prefActions"><button type="button" id="settingsDiscard" class="secondary" hidden>Закрыть без несохранённых изменений</button><button type="submit" id="settingsDone" class="solid">Готово</button></div>
     </div>`,
     () => requestClose(true),
@@ -358,40 +367,74 @@ export function preferences({
   }
   body.addEventListener('input', onSettingInput)
   body.addEventListener('change', onSettingInput)
-  const memory = async () => {
+  // Invalidate the previous query as soon as typing starts, not after the debounce.
+  let timer
+  function memory(delay = 0) {
+    clearTimeout(timer)
     const n = ++lookup
-    const rows = await api('memory', { query: $('recallQuery').value })
-    if (n !== lookup || !$('memoryRows')) return
-    $('memoryRows').innerHTML =
-      rows
-        .map(
-          (r) =>
-            `<button type="button" data-recall="${esc(r.id)}"><b>${esc(r.title)}</b><small>${esc(r.text)}</small></button>`,
-        )
-        .join('') || '<p>Нет записей</p>'
-    for (const b of $('memoryRows').children)
-      if (b.dataset.recall)
+    const rows = $('memoryRows'), status = $('memoryState'), query = $('recallQuery').value
+    rows.replaceChildren()
+    status.dataset.state = 'loading'
+    status.textContent = 'Загрузка…'
+    timer = setTimeout(safe(async () => {
+      if (n !== lookup || !activeDialog()) return
+      let matches
+      try {
+        matches = await api('memory', { query })
+      } catch {
+        if (n !== lookup || !activeDialog()) return
+        status.dataset.state = 'error'
+        status.textContent = 'Не удалось загрузить историю. Нажмите Enter для повтора.'
+        return
+      }
+      if (n !== lookup || !activeDialog()) return
+      status.dataset.state = 'ready'
+      status.textContent = matches.length ? '' : query.trim() ? 'Ничего не найдено' : 'Нет записей'
+      rows.innerHTML = matches.map((r) =>
+        `<button type="button" data-recall="${esc(r.id)}"><b>${esc(r.title)}</b><small>${esc(r.text)}</small></button>`,
+      ).join('')
+      for (const b of rows.children)
         b.onclick = safe(async () => {
           if (await requestClose(false)) await loadChat(b.dataset.recall)
         })
+    }), delay)
   }
-  let timer
-  $('recallQuery').oninput = () => {
-    clearTimeout(timer)
-    timer = setTimeout(() => {
-      if ($('recallQuery')) safe(memory)()
-    }, 200)
-  }
+  $('recallQuery').oninput = () => memory(200)
   $('recallQuery').onkeydown = (e) => {
-    if (e.key === 'Enter') e.preventDefault()
+    if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault()
+      memory()
+    }
   }
   async function integration(action) {
-    const data = await api('bridge', { action })
-    if (!$('bridgeSwitch')) return
+    const button = $('bridgeSwitch')
+    if (button.getAttribute('aria-busy') === 'true') return
+    button.setAttribute('aria-busy', 'true')
+    button.disabled = true
+    button.textContent = 'Загрузка…'
+    $('apiState').textContent = ''
+    $('apiDetails').hidden = true
+    bridge = null
+    let data
+    try {
+      data = await api('bridge', { action })
+    } catch {
+      if (!activeDialog()) return
+      $('apiState').textContent = 'Не удалось проверить состояние локального API.'
+      button.textContent = 'Повторить'
+      button.disabled = false
+      button.onclick = safe(() => integration('status'))
+      return
+    } finally {
+      button.removeAttribute('aria-busy')
+    }
+    if (!activeDialog()) return
     bridge = data.key
-    $('bridgeSwitch').disabled = cloud(s)
-    $('bridgeSwitch').textContent = bridge ? 'Отозвать доступ' : 'Включить локальный API'
-    $('apiState').textContent = cloud(s)
+    button.onclick = safe(() => integration(bridge ? 'disable' : 'enable'))
+    button.disabled = cloud(state.settings)
+    button.textContent = bridge ? 'Отозвать доступ' : 'Включить локальный API'
+    $('apiModel').value = state.settings.model
+    $('apiState').textContent = cloud(state.settings)
       ? 'Сначала сохраните локальную модель.'
       : bridge
         ? 'API включён'
@@ -399,7 +442,6 @@ export function preferences({
     $('apiDetails').hidden = !bridge
     $('apiUrl').value = data.url
   }
-  $('bridgeSwitch').onclick = safe(() => integration(bridge ? 'disable' : 'enable'))
   $('copyBridge').onclick = safe(() => copy(bridge))
   const tablist = body.querySelector('[role="tablist"]')
   const narrow = matchMedia('(max-width: 670px)')
@@ -417,7 +459,7 @@ export function preferences({
     if (focus) nav[i].focus({ preventScroll: true })
     modal.querySelector('.prefPages').scrollTop = 0
     nav[i].scrollIntoView({ block: 'nearest', inline: 'nearest' })
-    if (i === 3) safe(memory)()
+    if (i === 3) memory()
     if (i === 5) safe(() => integration('status'))()
   }
   sections.forEach((section, i) => {
@@ -469,6 +511,8 @@ export function preferences({
     $('forgetKey').hidden = typed || forget || (!stored && !session)
     $('keyDiscard').hidden = !hasKeyChange()
     $('keyField').placeholder = stored ? 'Ключ сохранён на устройстве' : session ? 'Ключ подключён на этот сеанс' : 'Необязательно'
+    $('keyState').dataset.state = different ? 'error' : 'neutral'
+    $('keyField').setAttribute('aria-invalid', String(different))
     $('keyState').textContent = different
       ? 'Ключ введён для другого адреса. Очистите поле или вернитесь к прежнему адресу.'
       : forget ? 'Ключ будет удалён после сохранения.'
@@ -499,7 +543,7 @@ export function preferences({
     $('modelNote').textContent = ''
     $('connectionNote').textContent = external
       ? 'Проверка отправит ключ провайдеру. История и файлы отправляются только после отдельного подтверждения.'
-      : 'Без сохранения ключ действует до выхода.'
+      : ''
     modal
       .querySelectorAll('[data-provider]')
       .forEach((b, i) =>
@@ -609,18 +653,24 @@ export function preferences({
       hint.textContent = 'Сервер не сообщил размер окна'
     }
   }
+  function showModelList(open) {
+    $('modelList').hidden = !open
+    $('modelId').setAttribute('aria-expanded', String(open))
+    $('modelId').removeAttribute('aria-activedescendant')
+    $('modelList').querySelector('[aria-selected="true"]')?.setAttribute('aria-selected', 'false')
+  }
   function renderModels(filter) {
     const box = $('modelList')
     if (!box) return
     const q = (filter ?? $('modelId').value).trim().toLowerCase()
     const hits = discovered.filter((m) => !q || m.id.toLowerCase().includes(q))
-    box.hidden = !discovered.length
+    showModelList(!!discovered.length)
     box.innerHTML =
       hits
         .slice(0, 100)
         .map(
-          (m) =>
-            `<button type="button" tabindex="-1" class="modelRow" data-model="${esc(m.id)}"><span>${esc(m.id)}</span>${m.context ? `<small>${fmtCtx(m.context)}</small>` : ''}</button>`,
+          (m, i) =>
+            `<button type="button" tabindex="-1" role="option" id="prefModel${i}" aria-selected="false" class="modelRow" data-model="${esc(m.id)}"><span>${esc(m.id)}</span>${m.context ? `<small>${fmtCtx(m.context)}</small>` : ''}</button>`,
         )
         .join('') +
       (hits.length > 100
@@ -631,12 +681,12 @@ export function preferences({
       b.onclick = () => {
         invalidateModelProbe()
         $('modelId').value = b.dataset.model
-        box.hidden = true
         modelDirty = true
         ctxDirty = false
         applyModelContext(b.dataset.model, 'Авто по провайдеру')
         scheduleAutosave()
-        $('modelId').focus()
+        $('modelId').focus({ preventScroll: true })
+        showModelList(false)
       }
     })
   }
@@ -653,8 +703,37 @@ export function preferences({
     renderModels()
   })
   $('modelId').addEventListener('focus', () => renderModels(''))
+  $('modelId').addEventListener('click', () => {
+    if ($('modelList').hidden) renderModels('')
+  })
   $('modelId').addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') $('modelList').hidden = true
+    if (e.isComposing) return
+    const box = $('modelList')
+    if (e.key === 'Tab') return showModelList(false)
+    if (!box.hidden && e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      return showModelList(false)
+    }
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      if (!discovered.length) return
+      e.preventDefault()
+      if (box.hidden) renderModels('')
+      const options = Array.from(box.querySelectorAll('[role="option"]'))
+      if (!options.length) return
+      const current = options.findIndex((b) => b.getAttribute('aria-selected') === 'true')
+      const next = e.key === 'ArrowDown' ? (current + 1) % options.length
+        : current <= 0 ? options.length - 1 : current - 1
+      if (current >= 0) options[current].setAttribute('aria-selected', 'false')
+      options[next].setAttribute('aria-selected', 'true')
+      $('modelId').setAttribute('aria-activedescendant', options[next].id)
+      options[next].scrollIntoView({block: 'nearest'})
+    } else if (!box.hidden && e.key === 'Enter') {
+      const selected = box.querySelector('[aria-selected="true"]')
+      if (!selected) return
+      e.preventDefault()
+      selected.click()
+    }
   })
   const test = modal.querySelector('[data-do="test"]')
   async function loadModels(announce = true) {
@@ -688,7 +767,7 @@ export function preferences({
       trained: m.trained || (m.id === model ? result.trained : null),
     }))
     renderModels()
-    if (!announce && document.activeElement !== $('modelId')) $('modelList').hidden = true
+    if (!announce && document.activeElement !== $('modelId')) showModelList(false)
     if (result.manual) {
       $('testResult').textContent =
         'Сервер не поддерживает список моделей. Укажите модель вручную и отправьте запрос.'
@@ -777,6 +856,8 @@ export function preferences({
     ++modelsAttempt
     clearTimeout(loadTimer)
     clearTimeout(autosaveTimer)
+    clearTimeout(timer)
+    ++lookup
     body.querySelector('#keyField').value = ''
     if (modal.getAttribute('aria-labelledby') === heading.id) modal.removeAttribute('aria-labelledby')
   }, { once: true, signal: events.signal })

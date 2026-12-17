@@ -395,10 +395,40 @@ pub(super) fn start_tracked(
 
 // Only explicitly linked live tasks in this project can exchange notes.
 // They are observations, never owner instructions or approval decisions.
-pub fn share(app: &App, text: &str) -> Result<usize> {
+/// The turn ID changes when a chat is reused. A stale directed message must
+/// never be silently broadcast or delivered to the new task.
+pub fn peers(app: &App) -> Result<Vec<Value>> {
+    let parent = app
+        .parent
+        .as_ref()
+        .and_then(|p| p.upgrade())
+        .context("No linked tasks")?;
+    let jobs = parent.runs.lock().unwrap();
+    let scope = jobs
+        .0
+        .get(&app.job_id)
+        .and_then(|j| j.sharing.as_ref())
+        .context("Task sharing is off")?;
+    Ok(jobs
+        .0
+        .iter()
+        .filter(|(id, j)| **id != app.job_id && j.sharing.as_ref() == Some(scope))
+        .map(|(id, j)| {
+            json!({"turn":j.turn,"sender":&id[..8],"review":j.pending,
+          "waiting":j.waiting.is_some(),"files":j.claims.iter().take(20).collect::<Vec<_>>(),
+          "reserved_count":j.claims.len(),"mailbox_available":j.mailbox.len()<8})
+        })
+        .collect())
+}
+
+pub fn share(app: &App, text: &str, to: Option<&str>) -> Result<usize> {
     ensure!(
         !text.trim().is_empty() && text.len() <= 1000,
         "Use a short note (up to 1000 bytes)"
+    );
+    ensure!(
+        model::find_secret(text).is_none(),
+        "Cannot share a credential"
     );
     let parent = app
         .parent
@@ -413,11 +443,19 @@ pub fn share(app: &App, text: &str) -> Result<usize> {
         .context("Task sharing is off")?;
     let mut count = 0;
     for (id, job) in &mut jobs.0 {
-        if id != &app.job_id && job.sharing.as_ref() == Some(&scope) && job.mailbox.len() < 8 {
+        if id != &app.job_id
+            && job.sharing.as_ref() == Some(&scope)
+            && to.is_none_or(|target| target == job.turn)
+            && job.mailbox.len() < 8
+        {
             job.mailbox.push(format!("{} · {text}", &app.job_id[..8]));
             count += 1;
         }
     }
+    ensure!(
+        to.is_none() || count == 1,
+        "No delivery. Refresh team status. Recipient unavailable or mailbox full."
+    );
     Ok(count)
 }
 pub fn receive(app: &App) -> Option<Vec<String>> {

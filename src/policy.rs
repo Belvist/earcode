@@ -12,6 +12,7 @@ pub enum Capability {
     Execute,
     Network,
     BrowserInteraction,
+    DesktopInteraction,
     CloudEgress,
     ApproveChanges,
     CommitChanges,
@@ -71,6 +72,7 @@ fn endpoint(op: &str, cloud: bool) -> Option<&'static [Capability]> {
         "browser" | "frames" => &[BrowserInteraction, Network],
         "save" | "undo" => &[Write],
         "review" => &[ApproveChanges],
+        "desktop_access" => &[DesktopInteraction],
         "runs" | "watch" | "steer" | "compact" => &[Configure, Generate],
         "unlock_provider" => &[Configure, AccessSecrets],
         "settings" | "restore_settings" | "bridge" => &[Configure, Network, AccessSecrets],
@@ -94,7 +96,8 @@ pub fn tool(cfg: &Settings, kind: &str) -> Result<ToolPermission> {
         "list" | "search" | "read" | "plan" | "delegate" | "await_delegate" | "git" | "doctor" => {
             &[Read]
         }
-        "share" if agent => &[Read],
+        "share" | "team_status" if agent => &[Read],
+        "computer" if agent && cfg.desktop.is_some() && !cfg.cloud() => &[DesktopInteraction],
         "show_file" if agent && cfg.show_project_file => &[Read],
         "suggest_preference" if agent && cfg.suggest_theme => &[Read],
         "consult" => &[Read, Generate],
@@ -107,7 +110,7 @@ pub fn tool(cfg: &Settings, kind: &str) -> Result<ToolPermission> {
     ensure!(agent || cfg.mode == "plan", "Tool unavailable in this mode");
     for cap in required {
         match cap {
-            Read => {}
+            Read | DesktopInteraction => {}
             Generate => ensure!(!cfg.cloud(), "Consultations require a local model"),
             Write => ensure!(agent, "Tool unavailable in this mode"),
             Execute => ensure!(
@@ -151,6 +154,7 @@ mod tests {
                     "devices",
                     "open",
                     "update_install",
+                    "desktop_access",
                     "unknown",
                     "v1/models",
                 ] {
@@ -179,6 +183,7 @@ mod tests {
             "secret",
             "run",
             "browser",
+            "computer",
             "show_file",
             "unknown",
         ] {

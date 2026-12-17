@@ -15,7 +15,7 @@ ditto "$app" "$disk/EARAI.app"
 ln -s /Applications "$disk/Applications"
 cp README.md README.en.md LAB.md RELEASE.md "$disk/"
 mkdir -p "$disk/docs"
-cp docs/RC7.md docs/RC12.md docs/RC15.md docs/RC19.md docs/RC23.md docs/CONTEXT.md "$disk/docs/"
+cp docs/RC7.md docs/RC12.md docs/RC15.md docs/RC19.md docs/WORKSPACE.md docs/agent-soak.md docs/RC23.md docs/CONTEXT.md "$disk/docs/"
 dmg="EARAI-$version-macOS-arm64-local.dmg"
 binary=EARAI-macOS-arm64-local.zip
 source=EARAI-source.zip

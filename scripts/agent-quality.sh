@@ -65,7 +65,7 @@ cargo fmt --version >/dev/null || die 'install the Rust rustfmt component'
 cargo clippy --version >/dev/null || die 'install the Rust clippy component'
 
 api_suites=(
-  long_tasks candidate_git background helper_stop helper_result
+  long_tasks team_coordination candidate_git background helper_stop helper_result
   background_failure legacy_resume_followups filtered_provider_finish steer_recovery resume_intent verifier_scope
   provider_context agent_acceptance_benchmark
   agent_timing settings_persistence run_multi_view preference_proposal

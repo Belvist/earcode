@@ -37,6 +37,7 @@ pub struct Settings {
     pub background_work: bool,
     pub temperature: f32,
     pub theme: String,
+    pub layout: String,
     pub language: String,
     pub compact: bool,
     pub memory: bool,
@@ -59,6 +60,8 @@ pub struct Settings {
     pub long_task: bool,
     #[serde(skip)]
     pub show_project_file: bool,
+    #[serde(skip)]
+    pub desktop: Option<std::sync::Arc<crate::computer::Session>>,
     #[serde(skip)]
     pub(crate) suggest_theme: bool,
     #[serde(skip)]
@@ -83,6 +86,7 @@ impl Default for Settings {
             context_auto: true,
             background_work: false,
             temperature: 0.2,
+            layout: "classic".into(),
             theme: "dark".into(),
             language: "ru".into(),
             compact: true,
@@ -99,6 +103,7 @@ impl Default for Settings {
             long_task: false,
             web_scope: None,
             show_project_file: false,
+            desktop: None,
             suggest_theme: false,
             browser: None,
             turn_budget: None,
@@ -194,6 +199,10 @@ impl Settings {
         ensure!(
             matches!(self.language.as_str(), "ru" | "en"),
             "Unsupported language"
+        );
+        ensure!(
+            matches!(self.layout.as_str(), "classic" | "editor" | "black"),
+            "Unknown workspace layout"
         );
         self.model = self.model.trim().to_string();
         ensure!(
@@ -450,16 +459,28 @@ impl Settings {
         let schema = (!protocol.reduced && !protocol.omit_schema && allow_tools && self.endpoint != LOCAL)
             .then(|| {
                 let mut schema=tool_schema(!self.cloud(), self.show_project_file);
+                if self.desktop.is_some() && self.mode=="agent" {
+                    schema.as_array_mut().unwrap().push(json!({"type":"function","function":{
+                        "name":"computer","description":"Inspect the owner-selected app, press one inspected control, or insert at a TextEdit cursor. Explicit approval each time.",
+                        "parameters":{"type":"object","properties":{"action":{"type":"string","enum":["inspect","press","insert"]},"target":{"type":"string"},"text":{"type":"string"}},"required":["action"],"additionalProperties":false}
+                    }}));
+                }
                 if self.suggest_theme {
                     schema.as_array_mut().unwrap().push(json!({"type":"function","function":{
                         "name":"suggest_preference","description":"Ask the owner to approve a change to EarCode's theme. No other settings.",
                         "parameters":{"type":"object","properties":{"theme":{"type":"string","enum":["light","dark","system"]}},"required":["theme"],"additionalProperties":false}
                     }}));
                 }
+                if self.mode=="agent" {
+                    schema.as_array_mut().unwrap().push(json!({"type":"function","function":{
+                        "name":"team_status","description":"List helper IDs, readiness and linked agents' turn IDs and reserved files.",
+                        "parameters":{"type":"object","properties":{},"additionalProperties":false}
+                    }}));
+                }
                 if protocol.linked {
                     schema.as_array_mut().unwrap().push(json!({"type":"function","function":{
                         "name":"share","description":"Queue a brief note to other linked active project agents. No secrets.",
-                        "parameters":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false}
+                        "parameters":{"type":"object","properties":{"text":{"type":"string"},"to":{"type":"string","description":"Exact active turn ID from team_status. Omit to broadcast."}},"required":["text"],"additionalProperties":false}
                     }}));
                 }
                 schema
@@ -1270,8 +1291,7 @@ fn cloud_body(payload: &Value) -> Result<Value> {
     }
 }
 
-#[cfg(test)]
-fn find_secret(s: &str) -> Option<&'static str> {
+pub(crate) fn find_secret(s: &str) -> Option<&'static str> {
     token_pattern(s).or_else(|| (redact_text(s) != s).then_some("credential assignment"))
 }
 

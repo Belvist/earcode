@@ -9,6 +9,30 @@ let updateProbedAt = 0
 let updateTag = ''
 let updateProbing = false
 let team = 0
+let desktopNext = ''
+function desktopEligible() {
+  return !remote && state.desktop && !state.private && !shareNext && state.settings.mode === 'agent' &&
+    /^https?:\/\/(127\.0\.0\.1|\[::1\])(:\d+)?\//.test(state.settings.endpoint)
+}
+async function desktopChooser() {
+  idle()
+  if (!desktopEligible()) return
+  const ownerChat=chat, root=state.root
+  const access=await api('desktop_access')
+  if (chat!==ownerChat || root!==state.root || busy || !desktopEligible()) return
+  if (!access.trusted) {
+    dialog('Компьютер', '<p>Откройте системные настройки macOS → Конфиденциальность и безопасность → Универсальный доступ. Разрешите доступ для EarCode и перезапустите приложение.</p>')
+    return
+  }
+  dialog('Компьютер', '<p>Откройте нужное окно. Только на следующую задачу. Локальная модель увидит заголовок и кнопки. Каждое действие требует подтверждения. Действия в приложении не отменяются вместе с правками проекта.</p>' +
+    '<select id="desktopChoice" aria-label="Приложение"><option value="">Выключено</option><option>Calculator</option><option>TextEdit</option><option>Preview</option></select>' + bottom('Готово'), () => {
+    if (chat!==ownerChat || root!==state.root || busy || !desktopEligible()) return
+    desktopNext=$('#desktopChoice').value
+    modal.close()
+    renderControls()
+  })
+  $('#desktopChoice').value=desktopNext
+}
 let liveView = null, activeJobs = [], shareNext = false, jobRequest = 0
 applyFont()
 import { studio } from './studio.js'
@@ -38,10 +62,17 @@ const popup = $('#popup'),
   drawer = $('#drawer')
 const native = window.webkit?.messageHandlers?.earai
 const launchLab = location.search === '?lab'
+const previewQuery = new URLSearchParams(location.search)
+let editorPreviewRequested = !remote && previewQuery.get('layout') === 'editor-preview'
+const blackPreviewRequested = editorPreviewRequested && previewQuery.get('tone') === 'black'
+const editorPreview = () => editorPreviewRequested && innerWidth >= 1100
+side.classList.toggle('editor-preview', editorPreviewRequested)
+document.documentElement.classList.toggle('editor-preview-black', blackPreviewRequested)
 const token = remote ? 'paired' : location.hash.slice(1) || sessionStorage.getItem('earai')
 if (token && !remote) {
   sessionStorage.setItem('earai', token)
-  history.replaceState(null, '', '/')
+  const previewPath = '/?layout=editor-preview' + (blackPreviewRequested ? '&tone=black' : '')
+  history.replaceState(null, '', editorPreviewRequested ? previewPath : '/')
 }
 const local = 'http://127.0.0.1:8080/v1',
   narrow = () => innerWidth <= 960,
@@ -125,30 +156,133 @@ async function api(op, args = {}, stream = false, signal) {
 function idle() {
   if (busy || driverBusy) throw Error('Дождитесь завершения текущей операции')
 }
-const headerMenu = () => menuKind === 'project' ? $('#project') : menuKind === 'workspaceTools' ? $('#workspaceTools') : null
-function closeMenu() {
-  headerMenu()?.setAttribute('aria-expanded', 'false')
-  popup.hidden = true
+let menuAnchor = null
+const keyboardMenu = () => /^(project|workspaceTools|mode|model|editorViews|editorCommands|editorFileMore|editorChatMore|editorHistory|chatAction:.*)$/.test(menuKind) ? menuAnchor : null
+const editorMenuAnchor = () => /^editor(Commands|Views|FileMore|ChatMore|History)$/.test(menuKind) ? menuAnchor : null
+function closeMenu(restoreFocus = false) {
+  const anchor = keyboardMenu()
+  anchor?.setAttribute('aria-expanded', 'false')
   menuKind = ''
+  menuAnchor = null
+  popup.hidden = true
+  if (restoreFocus) anchor?.focus({ preventScroll: true })
+}
+// A layout change may hide a menu's trigger. Restore focus only when
+// dismissing an editor popup that actually owned it.
+const focusedEditorMenuAnchor = () => popup.contains(document.activeElement) ? editorMenuAnchor() : null
+function restoreEditorMenuFocus(anchor) {
+  if (!anchor) return
+  const alternate = anchor.closest('#room') ? $('#panelButton') :
+    drawer.contains(anchor) ? drawer.querySelector('.cm-content') : $('#find')
+  for (const target of [anchor, alternate, $('#panelButton')]) {
+    if (!target?.getClientRects().length || target.matches(':disabled') ||
+        getComputedStyle(target).visibility !== 'visible') continue
+    target.focus({ preventScroll: true })
+    if (document.activeElement === target) return
+  }
+}
+function placeMenu(anchor) {
+  const viewport = editorPreviewRequested && compact() ? window.visualViewport : null
+  const r = anchor.getBoundingClientRect()
+  if (!viewport) {
+    popup.removeAttribute('data-visual-viewport')
+    const w = popup.offsetWidth, h = popup.offsetHeight
+    popup.style.left = Math.max(8, Math.min(r.left, innerWidth - w - 10)) + 'px'
+    popup.style.top = Math.max(8, r.bottom + h + 12 <= innerHeight ? r.bottom + 5 : r.top - h - 5) + 'px'
+    return
+  }
+  const { width, height, offsetLeft, offsetTop } = viewport
+  const right = offsetLeft + width, bottom = offsetTop + height
+  popup.style.setProperty('--preview-popup-width', Math.max(1, width - 16) + 'px')
+  popup.style.setProperty('--preview-popup-height', Math.max(1, height - 16) + 'px')
+  popup.setAttribute('data-visual-viewport', '')
+  const w = popup.offsetWidth, h = popup.offsetHeight
+  const y = r.bottom + h + 12 <= bottom ? r.bottom + 5 : r.top - h - 5
+  popup.style.left = Math.max(offsetLeft + 8, Math.min(r.left, right - w - 8)) + 'px'
+  popup.style.top = Math.max(offsetTop + 8, Math.min(y, bottom - h - 8)) + 'px'
 }
 function menu(anchor, html, kind = '', width = '') {
-  if (menuKind === kind && !popup.hidden) return closeMenu()
+  if (menuKind === kind && !popup.hidden) return closeMenu(!!editorMenuAnchor())
+  if (editorMenuAnchor()) closeMenu()
+  else keyboardMenu()?.setAttribute('aria-expanded', 'false')
   menuKind = kind
+  menuAnchor = anchor
   popup.className = width
+  popup.dataset.menu = kind.split(':', 1)[0]
   popup.innerHTML = html
-  popup.hidden = false
-  const r = anchor.getBoundingClientRect(),
-    w = popup.offsetWidth,
-    h = popup.offsetHeight
-  popup.style.left = Math.max(8, Math.min(r.left, innerWidth - w - 10)) + 'px'
-  popup.style.top = Math.max(8, r.bottom + h + 12 <= innerHeight ? r.bottom + 5 : r.top - h - 5) + 'px'
-  if (headerMenu() === anchor) {
-    anchor.setAttribute('aria-expanded', 'true')
-    popup.querySelector('button:not(:disabled)')?.focus()
+  if (kind === 'project') {
+    for (const row of popup.querySelectorAll('button[data-do=open]')) {
+      row.title = row.dataset.value
+      if (row.querySelector('.tick')) row.setAttribute('aria-current', 'true')
+    }
   }
+  popup.hidden = false
+  placeMenu(anchor)
+  if (keyboardMenu() === anchor) {
+    anchor.setAttribute('aria-expanded', 'true')
+    if (kind !== 'model' && kind !== 'editorCommands') {
+      const first = popup.querySelector('button:not(:disabled)')
+      if (editorMenuAnchor()) (first || popup.querySelector('[tabindex="-1"]'))?.focus({ preventScroll: true })
+      else first?.focus()
+    }
+  }
+}
+function projectParent(path) {
+  const parts = path.split('/').filter(Boolean).slice(0, -1)
+  return (parts.length > 2 ? '…/' : '/') + parts.slice(-2).join('/')
 }
 function item(op, label, ic, val = '', desc = '', chosen = false, id = '') {
   return `<button type="button" class="menuitem ${op === 'delete' ? 'danger' : ''}" data-do="${op}" data-value="${esc(val)}"${id ? ` id="${esc(id)}"` : ''}>${icon(ic, 16)}<span>${esc(label)}${desc ? `<small>${esc(desc)}</small>` : ''}</span>${chosen ? icon('Check', 15, 'tick') : ''}</button>`
+}
+function syncEditorCommandState() {
+  if (menuKind !== 'editorCommands') return
+  const share = $('#linkTasks')
+  const query = $('#editorCommandQuery').value.trim().toLocaleLowerCase()
+  for (const button of popup.querySelectorAll('button')) {
+    const sharing = button.dataset.do === 'linkTasks'
+    const hidden = (sharing && share.hidden) || !button.textContent.toLocaleLowerCase().includes(query)
+    if (sharing) {
+      if ((hidden || share.disabled) && document.activeElement === button) $('#editorCommandQuery').focus()
+      button.disabled = share.disabled
+      button.setAttribute('aria-pressed', share.getAttribute('aria-pressed'))
+      button.querySelector('.tick').toggleAttribute('hidden', share.getAttribute('aria-pressed') !== 'true')
+    }
+    button.hidden = hidden
+  }
+  $('#editorCommandEmpty').hidden = !!popup.querySelector('button:not([hidden])')
+}
+function openEditorCommands(anchor = $('#editorCommands')) {
+  if (!editorPreview()) return
+  const entries = [
+    ['search', 'Поиск файлов и чатов', 'Search', '⌘P'],
+    ['changes', $('#changeButton').querySelector('span').textContent, 'GitCompare'],
+    ['lab', 'Лаборатория', 'FlaskConical', '⌘4'],
+    ['terminal', $('#terminal').hidden ? 'Терминал' : 'Скрыть терминал', 'SquareTerminal', '⌘J'],
+    ['history', 'История чатов', 'History'],
+    ['reviewers', 'Агенты', 'UsersRound'],
+    ['recall', 'Память', 'History'],
+    ['linkTasks', $('#linkTasks').title, 'MessageSquare'],
+    ['status', 'Подключение модели', 'CircleDot'],
+    ['doctor', 'Диагностика', 'ListChecks'],
+    ['settings', 'Настройки', 'Settings', '⌘,'],
+  ]
+  if (!$('#back').disabled) entries.push(['back', 'Назад', 'ArrowLeft', '⌥←'])
+  if (!$('#forward').disabled) entries.push(['forward', 'Вперёд', 'ArrowRight', '⌥→'])
+  menu(anchor, '<input id="editorCommandQuery" type="search" autocomplete="off" aria-label="Поиск команды" placeholder="Поиск команды">' +
+    entries.map(([op, label, ic, shortcut]) => item(op, label, ic, '', shortcut, op === 'linkTasks')).join('') +
+    '<p id="editorCommandEmpty" class="empty-note" hidden>Ничего не найдено</p>', 'editorCommands')
+  if (popup.hidden) return
+  const search = $('#editorCommandQuery')
+  search.oninput = syncEditorCommandState
+  search.onkeydown = (e) => {
+    if (e.key !== 'Enter' && e.key !== 'ArrowDown') return
+    e.preventDefault()
+    const first = popup.querySelector('button:not(:disabled):not([hidden])')
+    if (e.key === 'Enter') first?.click()
+    else first?.focus()
+  }
+  syncEditorCommandState()
+  search.focus()
 }
 function dialog(title, html, onSubmit) {
   closeMenu()
@@ -325,9 +459,10 @@ function renderControls() {
   meter()
   const { mode, model } = state.settings,
     [ic, text] = modes[mode]
+  if (!desktopEligible()) desktopNext=''
   $('#mode').innerHTML =
     icon(autonomous ? 'Zap' : ic, 17) +
-    (autonomous ? 'Авто' : text) +
+    (autonomous ? 'Авто' : text) + (desktopNext ? ' · ' + esc(desktopNext) : '') +
     (team && mode !== 'chat' ? ' +' + team : '') +
     icon('ChevronDown', 14)
   $('#model').innerHTML =
@@ -352,7 +487,9 @@ function renderControls() {
   if (!busy) taskStatus()
   web.syncMode(mode)
   const button = $('#send')
-  button.innerHTML = icon(busy ? 'Square' : 'ArrowUp')
+  $('#composer').classList.toggle('is-running', !!busy)
+  button.innerHTML = icon(busy ? 'Square' : 'ArrowUp') +
+    (busy ? '<span class="composeActionLabel">Остановить</span>' : '')
   button.title = busy ? 'Остановить (Esc)' : disconnectedTask() ? 'Сначала переподключитесь к задаче' : 'Отправить (Enter)'
   button.setAttribute('aria-label', button.title)
   const status = $('#status')
@@ -368,6 +505,7 @@ function renderControls() {
   share.hidden = remote || state.private || mode !== 'agent'
   share.disabled = !!busy
   share.setAttribute('aria-pressed', String(liveView?.sharing ?? shareNext))
+  syncEditorCommandState()
   $('#send').disabled = driverBusy || disconnectedTask()
   if (remote) $('#model').disabled = true
   if (remote || state.private) $('#project').disabled = true
@@ -479,8 +617,14 @@ function renderChats() {
   $('#project .projectName').textContent = projectName
   $('#project').title = state.root
   $('#project').setAttribute('aria-label', (remote ? 'Текущий проект' : 'Сменить проект') + ' · ' + projectName)
-  $('#crumb').textContent = chat?.title || 'Новый чат'
-  $('#crumb').title = chat && !remote ? 'Действия с чатом' : 'История чатов'
+  const crumb = $('#crumb')
+  const initial = editorPreviewRequested ? chat?.turns?.[0] : null
+  const autoTitle = initial?.prompt && [...initial.prompt.split(/\r?\n/, 1)[0]].slice(0, 64).join('')
+  const agentTitle = editorPreviewRequested && initial?.mode === 'agent' && chat.title && chat.title === autoTitle
+  crumb.textContent = agentTitle ? 'Ход работы' : chat?.title || 'Новый чат'
+  crumb.title = chat && !remote ? 'Действия с чатом' : 'История чатов'
+  if (editorPreviewRequested)
+    crumb.setAttribute('aria-label', agentTitle ? 'Ход работы' + ' · ' + 'Действия с чатом' : crumb.textContent)
   const order = $('#startAfter'), selected = order.value
   const options = activeJobs.filter(j => j.id !== chat?.id && j.turn_id)
   order.hidden = busy || disconnectedTask() || remote || !!state.private || state.settings?.mode !== 'agent' || !options.length
@@ -627,8 +771,11 @@ function renderSources() {
       .join('')
 }
 function toggleFolder(path) {
+  const focused = document.activeElement?.matches('#tree [data-do=folder]') &&
+    document.activeElement.dataset.value === path
   folders.has(path) ? folders.delete(path) : folders.add(path)
   renderFiles()
+  if (focused) $('#tree [data-do=folder][data-value="' + CSS.escape(path) + '"]')?.focus({ preventScroll: true })
 }
 function renderFiles() {
   renderSources()
@@ -668,7 +815,7 @@ function renderFiles() {
           p = esc(path)
         return children
           ? `<button class="row" aria-expanded="${open}" style="--depth:${depth}" data-do="folder" data-value="${p}">${icon(open ? 'ChevronDown' : 'ChevronRight', 14, 'tree-arrow')}${icon(open ? 'FolderOpen' : 'Folder', 16, 'folder')}<span>${esc(name)}</span></button>${open ? walk(children, path + '/', depth + 1) : ''}`
-          : `<div class="row file ${currentFile?.path === path ? 'selected' : ''}" role="button" tabindex="0" style="--depth:${depth}" data-do="file" data-value="${p}" title="${p}">${fileIcon(name)}<span>${esc(name)}</span><button class="attach" data-do="add" data-value="${p}" title="Добавить в запрос">${icon('Plus', 15)}</button></div>`
+          : `<div class="row file ${currentFile?.path === path ? 'selected' : ''}" role="button" tabindex="0" ${currentFile?.path === path ? 'aria-current="true"' : ''} style="--depth:${depth}" data-do="file" data-value="${p}" title="${p}">${fileIcon(name)}<span>${esc(name)}</span><button type="button" class="attach" data-do="add" data-value="${p}" title="Добавить в запрос" aria-label="Прикрепить ${esc(name)}">${icon('Plus', 15)}</button></div>`
       })
       .join('')
   $('#tree').innerHTML = walk(tree) || '<div class="empty-note">В проекте пока нет файлов</div>'
@@ -780,7 +927,7 @@ function tags() {
   $('#attachments').innerHTML = attachments
     .map(
       (p) =>
-        `<button data-do="remove" data-value="${esc(p)}" title="${esc(p)}" class="tag">${fileIcon(p)}<span class="truncate">${esc(nameOf(p))}</span>${icon('X', 13)}</button>`,
+        `<button type="button" data-do="remove" data-value="${esc(p)}" title="${esc(p)}" aria-label="Убрать из запроса ${esc(nameOf(p))}" class="tag">${fileIcon(p)}<span class="truncate">${esc(nameOf(p))}</span>${icon('X', 13)}</button>`,
     )
     .join('')
 }
@@ -796,8 +943,10 @@ function add(path) {
 const defaultPlaceholder = input.placeholder
 function fit() {
   const live = activeTurn?.accepting
-  $('#steer').hidden = !live || !input.value.trim()
-  $('#steer').disabled = !!activeTurn?.session.sending || !!attachments.length
+  const followup = $('#steer')
+  followup.hidden = !live || !input.value.trim()
+  followup.disabled = !!activeTurn?.session.sending || !!attachments.length
+  followup.title = attachments.length ? 'Уберите вложения, чтобы отправить уточнение' : 'Уточнить задачу (Enter)'
   input.placeholder = live ? 'Уточнить текущую задачу…' : disconnectedTask() ? 'Черновик для задачи…' : defaultPlaceholder
   $('#composer').classList.toggle('hasText', !!input.value.trim() || !!busy)
   $('#shortcuts').hidden = !!input.value || !!attachments.length
@@ -857,6 +1006,7 @@ function leaveRun() {
   renderControls()
 }
 function newChat() {
+  desktopNext = ''
   leaveRun()
   ++chatRequest
   switchChat(null)
@@ -890,6 +1040,7 @@ async function refreshJobs(background = false) {
   }
 }
 async function loadChat(id) {
+  desktopNext = ''
   if (!id) return newChat()
   if (!liveView?.background || !liveView.id) idle()
   const req = ++chatRequest
@@ -917,6 +1068,11 @@ function init(data) {
   autonomous = false
   state.private = false
   Object.assign(state, data)
+  if (!remote && !previewQuery.has('layout')) {
+    editorPreviewRequested = ['editor','black'].includes(state.settings.layout)
+    side.classList.toggle('editor-preview', editorPreviewRequested)
+    document.documentElement.classList.toggle('editor-preview-black', state.settings.layout === 'black')
+  }
   if (remote && state.settings) {
     let theme
     try {
@@ -1105,8 +1261,29 @@ function panelLabel() {
   toggle.classList.toggle('active', visible)
   toggle.setAttribute('aria-expanded', String(visible))
 }
+function currentFileReview() {
+  if (!editorPreview() || !currentFile) return null
+  const review = messages.querySelector('.progress .changeLedger')
+  return review?.dataset.file === currentFile.path ? review : null
+}
+function editorFileProof() {
+  const element = $('#editorFileProof')
+  if (!element) return
+  const review = currentFileReview()
+  element.hidden = !review
+  const evidence = review ? [...review.querySelectorAll('.ledgerResults > div')].map(row =>
+    row.querySelector('dt').textContent + ': ' + row.querySelector('dd').textContent).join(' · ') : ''
+  const status = element.querySelector('.editorFileEvidence')
+  if (status.textContent !== evidence) status.textContent = evidence
+}
+let observedReview = null
+const reviewVisibility = new IntersectionObserver(([entry]) => {
+  if (entry.target === observedReview)
+    $('#reviewNotice').classList.toggle('review-in-view', entry.intersectionRatio >= .99)
+}, { root: messages, threshold: [0, .99, 1] })
 function updateReviewEntry() {
-  const pending = !!messages.querySelector('.progress .review')
+  const review = messages.querySelector('.progress .review')
+  const pending = !!review
   const lifecycle = taskLifecycle(chat?.turns.at(-1), liveView, pending)
   const status = $('#taskLifecycle')
   const stateLabel = $('#taskLifecycleLabel')
@@ -1114,13 +1291,29 @@ function updateReviewEntry() {
   status.dataset.phase = lifecycle?.phase || ''
   if (stateLabel.textContent !== (lifecycle?.label || '')) stateLabel.textContent = lifecycle?.label || ''
   status.querySelector('[data-do=taskDetail]').hidden = !lifecycle?.details
-  $('#reviewNotice').hidden = !pending
+  const notice = $('#reviewNotice')
+  notice.hidden = !pending
+  if (editorPreviewRequested) {
+    // Keep the jump link if the reader has scrolled away from the decision.
+    const target = review?.querySelector('[data-do=approve]') || null
+    if (target !== observedReview) {
+      reviewVisibility.disconnect()
+      notice.classList.remove('review-in-view')
+      observedReview = target
+      if (target) reviewVisibility.observe(target)
+    }
+    if (liveView?.task) {
+      const node = messages.lastElementChild
+      if (node?.classList.contains('agentTurn')) paintTurnPhase(node, liveView.task, review)
+    }
+  }
   const button = $('#changeButton')
   button.querySelector('.reviewDot').hidden = !pending
   button.querySelector('span').textContent = pending ? 'Проверка' : 'Изменения'
   const label = pending ? 'Открыть действие на проверке' : 'Изменения в чате'
   button.title = label
   button.setAttribute('aria-label', label)
+  editorFileProof()
 }
 function jumpToReview() {
   const card = messages.querySelector('.progress .review')
@@ -1150,11 +1343,14 @@ function panel() {
     }
     mobilePane(true)
   } else {
+    const focus = focusedEditorMenuAnchor()
+    if (editorMenuAnchor()) closeMenu()
     setZoom(false)
     side.classList.toggle('code-only')
     panelLabel()
     renderSources()
     scrollEnd()
+    restoreEditorMenuFocus(focus)
   }
   fit()
 }
@@ -1249,11 +1445,18 @@ function showFile(edit = false, draft = null) {
     ${btn('findCode', 'Search', 'Найти в файле (⌘F)')}
     ${btn('map', 'MapIcon', 'Миникарта')}
     ${btn('wrap', 'WrapText', 'Перенос строк')}
+    <button id="editorFileMore" type="button" class="editorPreviewControl" data-do="editorFileMore" aria-controls="popup" aria-expanded="false" title="Действия редактора">${icon('Ellipsis', 16)}</button>
     ${!edit && lastSaves.get(path)?.after === content ? btn('restoreFile', 'Undo2', 'Отменить сохранение') : ''}
     ${edit ? btn('save', 'Save', 'Сохранить (⌘S)', '', 'Сохранить') + btn('cancelEdit', 'X', 'Отменить редактирование') : btn('edit', 'Pencil', 'Редактировать')}
     </div>
     <div class="trail">
       <div class="path" title="${esc(path)}"><button data-do="search" title="Быстрый переход (⌘K)">${crumb}</button><button data-do="symbols" title="Структура файла (⌘⇧O)" id="pathSymbol"></button></div>
+      <div id="editorFileProof" hidden aria-label="Проверка правки" role="region">
+        <button type="button" data-do="editorLab">${icon('FlaskConical', 15)}Открыть Lab</button>
+        <span class="editorFilePending">Правка не применена</span>
+        <span class="editorFileEvidence" role="status"></span>
+        <button type="button" data-do="reviewJump">К предложению</button>
+      </div>
       <div class="spacer"></div>
       ${btn('quote', 'TextSelect', 'Добавить выделение в запрос (⌘L)', '', 'В чат')}
       ${btn('add', 'Paperclip', 'Прикрепить файл', path)}
@@ -1287,6 +1490,7 @@ function showFile(edit = false, draft = null) {
     draft,
   )
   drafts.delete(path)
+  editorFileProof()
   reveal(path)
   renderFiles()
   $('#tree .selected')?.scrollIntoView({ block: 'nearest' })
@@ -1428,7 +1632,7 @@ function showLab(id = '') {
   if (remote) return
   if (!id) idle()
   const runScope = id && liveView?.background ? { run_chat: liveView.id, run_turn: liveView.turn } : {}
-  return openLab({ id, runScope, state, api, dialog, safe, saveSettings, modal })
+  return openLab({ id, runScope, state, api, dialog, safe, saveSettings, modal, reviewChanged: editorPreviewRequested ? updateReviewEntry : editorFileProof })
 }
 function showTerminal() {
   if (remote) return
@@ -1507,6 +1711,50 @@ function compactInfo(t) {
   return `<details><summary>${icon('History',13)}Контекст сжат <span>≈ ${pretty(t.saved_tokens)} токенов</span>${icon('ChevronDown',12)}</summary><div>Сокращены данные для модели. Полная переписка остаётся в чате.${t.compactions ? ` · ${t.compactions}×` : ''}</div></details>`
 }
 
+// Only report completion from a persisted, successful outcome. A missing
+// stream, rejection or interrupted job is never painted as a finished result.
+const turnActivityLabel = {
+  model: 'Ждёт ответа модели',
+  response: 'Модель отвечает',
+  checking: 'Проверяет правку',
+  browser: 'Работает со страницей',
+  run: 'Выполняет команду',
+  edit: 'Сохраняет файл',
+  tool: 'Выполняет действие',
+}
+function agentTurnPhase(t, review, activity) {
+  if (liveView?.task === t && busy === 'send') {
+    if (review?.classList.contains('changeLedger')) {
+      const blocked = review.querySelector('[data-do=approve]')?.disabled
+      return ['decision', blocked
+        ? review.querySelector('.ledgerResults') ? 'Применение заблокировано' : 'Правку нужно проверить'
+        : 'Правка ждёт подтверждения']
+    }
+    if (review) return ['decision', {
+      run: 'Команда ждёт разрешения',
+      browser: 'Действие в браузере ждёт разрешения',
+      computer: 'Действие на компьютере ждёт разрешения',
+      show_file: 'Открытие файла ждёт разрешения',
+      suggest_preference: 'Смена темы ждёт подтверждения',
+    }[review.dataset.kind] || 'Действие ждёт подтверждения']
+    return ['work', turnActivityLabel[activity] || 'В работе']
+  }
+  if (t.disconnected) return ['attention', 'Связь прервана']
+  if (t.error) return ['attention', 'Нужно проверить']
+  if (t.outcome === 'completed') return ['done', 'Готово']
+  if (t.outcome === 'declined') return ['attention', 'Отклонено']
+  if (t.outcome) return ['attention', 'Не завершено']
+  return null
+}
+function paintTurnPhase(node, turn, review = null) {
+  const status = node.querySelector('.turnState')
+  if (!status) return
+  const activity = node.querySelector('.progress .waiting')?.dataset.activity ||
+    (liveView?.task === turn && liveView.responding ? 'response' : '')
+  const [phase, label] = agentTurnPhase(turn, review, activity) || ['', '']
+  if (status.dataset.phase !== phase) status.dataset.phase = phase
+  if (status.textContent !== label) status.textContent = label
+}
 const pageSize = 16
 let historyStart = 0
 function olderPage() {
@@ -1532,9 +1780,12 @@ function olderPage() {
     const node = document.createElement('article')
     const interrupted = !busy && t.turn_id && t.mode === 'agent' && !t.outcome && i === chat.turns.length - 1
     const resume = t.mode === 'agent' && i === chat.turns.length - 1 && (interrupted || ['incomplete', 'failed', 'rolled_back'].includes(t.outcome))
-    node.className = 'turn'
-    node.innerHTML = `<div class="user"><div>${esc(t.prompt)}</div>${t.files.length ? `<div class="tags">${t.files.map((f) => `<button class="tag" data-do="file" data-value="${esc(f)}">${fileIcon(f)}<span class="truncate">${esc(nameOf(f))}</span></button>`).join('')}</div>` : ''}</div>
-      <div class="byline line"><span class="mark"></span>EarCode<button data-do="responseInfo" data-value="${i}" title="Сведения о модели"><span class="truncate">${esc(modelName(t.reported_model || t.model))}</span>${icon('ChevronDown', 12)}</button></div>
+    const agentTimeline = editorPreviewRequested && t.mode === 'agent'
+    node.className = agentTimeline ? 'turn agentTurn' : 'turn'
+    const userPrompt = agentTimeline
+      ? `<span class="turnAuthor">Вы</span><span class="userPrompt">${esc(t.prompt)}</span>` : esc(t.prompt)
+    node.innerHTML = `<div class="user"><div>${userPrompt}</div>${t.files.length ? `<div class="tags">${t.files.map((f) => `<button class="tag" data-do="file" data-value="${esc(f)}">${fileIcon(f)}<span class="truncate">${esc(nameOf(f))}</span></button>`).join('')}</div>` : ''}</div>
+      <div class="byline line">${agentTimeline ? '<span class="turnAuthor">EarCode</span><span class="turnState" role="status"></span>' : '<span class="mark"></span>EarCode'}<button data-do="responseInfo" data-value="${i}" title="Сведения о модели"${agentTimeline ? ' aria-label="Сведения о модели"' : ''}><span class="truncate">${esc(modelName(t.reported_model || t.model))}</span>${icon('ChevronDown', 12)}</button></div>
       <div class="compactInfo">${compactInfo(t)}</div><div class="steps">${stepHistory(t.steps, groups)}</div>${editLink(t)}${proof(t)}
       <div class="prose"></div><div class="progress"></div>
       ${!busy && t.disconnected ? `<div class="notice taskNotice" tabindex="-1">Задача может ещё выполняться. Переподключение не отправит запрос заново.${btn('reconnectRun', 'RotateCcw', 'Переподключиться к задаче', i, 'Переподключиться')}</div>` : t.error || interrupted ? `<div class="notice taskNotice" tabindex="-1">${interrupted && !t.error ? 'Задача прервана. Проверьте состояние файлов перед продолжением.' : esc(message(t.error))}${resume ? btn('resume', 'RotateCcw', 'Подготовить продолжение', i, 'Подготовить продолжение') + '<small class="continuationHint">Черновик откроется в поле ввода. Задача не запустится сама.</small>' : btn('retry', 'RotateCcw', 'Вернуть запрос в поле ввода', i, 'Повторить')}</div>` : ''}
@@ -1543,6 +1794,7 @@ function olderPage() {
       node.querySelector('.prose'),
       t.steps.some((s) => s.state === 'declined') ? message(t.answer) : t.answer,
     )
+    if (agentTimeline) paintTurnPhase(node, t)
     node.querySelectorAll('.analysisGroup').forEach((el, n) => bindAnalysis(el, groups[n]))
     fragment.append(node)
   }
@@ -1603,8 +1855,12 @@ function observation(s) {
   return s.state === 'ok' && !s.blocked && ['read','search','list','consult','git','doctor'].includes(s.kind)
 }
 const observationsByGroup = new WeakMap()
+function analysisGroupLabel(rows) {
+  if (!editorPreviewRequested) return 'Анализ'
+  return rows.length === 1 && rows[0].kind === 'read' ? 'Прочитан файл' : 'Изучение проекта'
+}
 function analysisGroup(group) {
-  return `<details class="analysisGroup"><summary>${icon('ListTree',15)}Анализ<small>${group.length}</small><span class="truncate">${esc(group.at(-1).title || '')}</span>${icon('ChevronDown',14)}</summary><div class="observations scroll"></div></details>`
+  return `<details class="analysisGroup" data-count="${group.length}"><summary>${icon('ListTree',15)}<span class="observationLabel">${analysisGroupLabel(group)}</span><small>${group.length}</small><span class="truncate" title="${esc(group.at(-1).title || '')}">${esc(group.at(-1).title || '')}</span>${icon('ChevronDown',14)}</summary><div class="observations scroll"></div></details>`
 }
 function bindAnalysis(el, rows) {
   observationsByGroup.set(el, rows)
@@ -1625,8 +1881,11 @@ function appendObservation(parent, step) {
   const rows = observationsByGroup.get(group)
   rows.push(step)
   if (group.open) group.ontoggle()
+  group.dataset.count = rows.length
   group.querySelector('small').textContent = rows.length
-  group.querySelector('.truncate').textContent = step.title || ''
+  group.querySelector('.observationLabel').textContent = analysisGroupLabel(rows)
+  const title = group.querySelector('.truncate')
+  title.textContent = title.title = step.title || ''
 }
 function stepHistory(events, groups) {
   const parts = [], group = []
@@ -1703,6 +1962,10 @@ function taskStatus(turn, pass) {
 }
 function showAnalysis(text) {
   if (last('.progress .waiting')) last('.progress').replaceChildren()
+  if (editorPreviewRequested && liveView && !liveView.responding) {
+    liveView.responding = true
+    updateReviewEntry()
+  }
   let box = last('.thinking')
   if (!box) {
     last('.progress').insertAdjacentHTML('beforebegin', `<details class="thinking"><summary>${icon('LoaderCircle',14)}Размышления модели ${icon('ChevronDown',14)}</summary><pre class="scroll" tabindex="0"></pre></details>`)
@@ -1718,10 +1981,11 @@ function showAnalysis(text) {
   pre.textContent = text
   if (follow) pre.scrollTop = pre.scrollHeight
 }
-function waiting(text, provider = false) {
+function waiting(text, provider = false, activity = provider ? 'model' : '') {
   waitingSince = Date.now()
+  if (editorPreviewRequested && liveView) liveView.responding = false
   last('.progress').innerHTML =
-    `<div class="line waiting">${icon('LoaderCircle', 15, 'spin')}<span${provider ? ' data-phase' : ''}>${esc(text)}</span> <small id="waitTime"></small></div>`
+    `<div class="line waiting"${editorPreviewRequested && activity ? ` data-activity="${activity}"` : ''}>${icon('LoaderCircle', 15, 'spin')}<span${provider ? ' data-phase' : ''}>${esc(text)}</span> <small id="waitTime"></small></div>`
   updateReviewEntry()
 }
 setInterval(() => {
@@ -1850,9 +2114,12 @@ async function send(confirmed = '', remember = false) {
   const allowUntested = autonomous && !remote && $('#withoutTests').checked
   $('#withoutTests').checked = false
   const afterTurn = $('#startAfter').hidden ? undefined : $('#startAfter').value || undefined
-  return runView({prompt, confirmed, remember, target, sharing: shareNext, allowUntested, afterTurn})
+  if (desktopNext && afterTurn) throw Error('Для компьютера выберите запуск сразу')
+  const desktop = desktopEligible() ? desktopNext || undefined : undefined
+  desktopNext = ''
+  return runView({prompt, desktop, confirmed, remember, target, sharing: shareNext, allowUntested, afterTurn})
 }
-async function runView({prompt, confirmed, remember, target, source, sharing, allowUntested, afterTurn}) {
+async function runView({prompt, desktop, confirmed, remember, target, source, sharing, allowUntested, afterTurn}) {
   ++chatRequest
   const view = liveView = {
     background: !!source || (!remote && !state.private && state.settings.mode === 'agent'),
@@ -1877,6 +2144,7 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
     steps: [],
     answer: '',
   }
+  view.task = t
   if (!chat) chat = { id: '', title: 'Новый чат', turns: [] }
   chat.turns.push(t)
   if (!source) {
@@ -1902,6 +2170,7 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
       'send',
       {
         background: view.background,
+        desktop,
         sharing: view.background && sharing,
         after_turn: view.background ? afterTurn : undefined,
         allow_untested: allowUntested || undefined,
@@ -2003,7 +2272,13 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
           case 'timing':
             if (e.phase === 'provider_first_bytes' && last('.progress .waiting')) {
               const label = last('.progress .waiting span[data-phase]')
-              if (label) label.textContent = 'Модель отвечает…'
+              if (label) {
+                label.textContent = 'Модель отвечает…'
+                if (editorPreviewRequested) {
+                  label.parentElement.dataset.activity = 'response'
+                  updateReviewEntry()
+                }
+              }
             }
             break
           case 'analysis':
@@ -2019,8 +2294,10 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
             }
             waiting('Ожидаю ответа модели…', true)
             break
-          case 'text':
-            if (last('.progress').hasChildNodes()) {
+          case 'text': {
+            const startedReply = editorPreviewRequested && !view.responding
+            if (startedReply) view.responding = true
+            if (last('.progress').hasChildNodes() || startedReply) {
               last('.progress').replaceChildren()
               updateReviewEntry()
             }
@@ -2030,6 +2307,7 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
               nextPaint = performance.now() + Math.min(320, 65 + t.answer.length / 120)
             }
             break
+          }
           case 'show_file':
             if (!remote) {
               const isCurrent = () => liveView === view
@@ -2046,11 +2324,12 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
             if (side.classList.contains('code-only')) showChat()
             last('.prose').innerHTML = ''
             last('.progress').innerHTML = reviewCard(e.step, remote)
+            if (editorPreviewRequested) last('.progress').firstElementChild.dataset.kind = e.step.kind
             updateReviewEntry()
             scrollEnd()
             break
           case 'checking':
-            waiting('Проверяю правку в лаборатории…')
+            waiting('Проверяю правку в лаборатории…', false, 'checking')
             break
           case 'executing':
             web.clearReview()
@@ -2060,10 +2339,13 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
                 : e.step.kind === 'run'
                   ? 'Выполняю команду…'
                   : 'Сохраняю файл…',
+              false,
+              ['browser', 'run', 'edit'].includes(e.step.kind) ? e.step.kind : 'tool',
             )
             break
           case 'step':
             if (e.step.kind === 'dependency' && e.step.state === 'ok') view.queued = t.waiting = false
+            if (editorPreviewRequested) view.responding = false
             if (!remote && e.step.kind === 'suggest_preference' && e.step.state === 'ok' &&
                 ['light', 'dark', 'system'].includes(e.step.theme_applied)) {
               state.settings.theme = e.step.theme_applied
@@ -2228,9 +2510,11 @@ async function copy(text) {
 async function act(el) {
   const op = el.dataset.do,
     v = el.dataset.value ?? ''
+  const invokingMenuAnchor = popup.contains(el) ? menuAnchor : null
   if (['chat', 'add', 'file', 'close', 'up', 'settings'].includes(op)) modal.close()
-  if (popup.contains(el)) closeMenu()
+  if (popup.contains(el)) closeMenu(!!editorMenuAnchor())
   switch (op) {
+    case 'desktop': return desktopChooser()
     case 'doctor':
       if (!remote) return doctor({ state, api, dialog, modal, online: connection.online, check })
       return
@@ -2281,6 +2565,40 @@ async function act(el) {
         },
         current,
       )
+    }
+    case 'editorViews':
+      if (!editorPreview()) return
+      return menu(el,
+        item('editorSurface', 'Код', 'CodeXml', 'code', '⌘1', side.dataset.surface === 'code') +
+        item('editorSurface', 'Холст', 'Columns2', 'canvas', '⌘2', side.dataset.surface === 'canvas') +
+        item('editorSurface', 'Веб', 'Globe', 'web', '⌘3', side.dataset.surface === 'web'),
+        'editorViews', 'narrow')
+    case 'editorSurface':
+      if (editorPreview()) web.mode(v)
+      return
+    case 'editorCommands':
+      return openEditorCommands(el)
+    case 'editorFileMore':
+      if (!editorPreview() || !currentFile) return
+      return menu(el,
+        item('findCode', 'Найти в файле', 'Search', '', '⌘F') +
+        item('symbols', 'Структура файла', 'ListTree', '', '⌘⇧O') +
+        item('map', 'Миникарта', 'MapIcon', '', '', !side.classList.contains('no-map')) +
+        item('wrap', 'Перенос строк', 'WrapText', '', '', wrap),
+        'editorFileMore', 'narrow')
+    case 'editorChatMore':
+      if (!editorPreviewRequested) return
+      return menu(el,
+        item('new', 'Новый чат', 'SquarePen', '', '⌘N') +
+        item('history', 'История чатов', 'History') +
+        (compact() ? '' : item('zoom', $('#zoom').title, 'Maximize2')) +
+        ($('#autonomy').hidden ? '' : item('autonomy', $('#autonomy').title, 'Zap', '', '', autonomous)) +
+        item('private', $('#temporary').title, 'LockKeyhole', '', '', !!state.private),
+        'editorChatMore', 'narrow')
+    case 'editorLab': {
+      const id = currentFileReview()?.querySelector('.labCompare')?.dataset.value
+      if (id) return showLab(id)
+      return
     }
     case 'workspaceTools':
       if (remote) return
@@ -2372,14 +2690,16 @@ async function act(el) {
       showChat()
       input.focus()
       return
-    case 'history':
+    case 'history': {
+      const previewHistory = editorPreview() || invokingMenuAnchor?.id === 'editorChatMore'
       return menu(
-        el,
+        invokingMenuAnchor || el,
         state.chats
           .map((c) => item('chat', c.title, 'MessageSquare', c.id, '', chat?.id === c.id))
-          .join('') || '<div class="empty-note">Пока нет сохранённых чатов</div>',
-        'history',
+          .join('') || '<div class="empty-note"' + (previewHistory ? ' tabindex="-1"' : '') + '>Пока нет сохранённых чатов</div>',
+        previewHistory ? 'editorHistory' : 'history',
       )
+    }
     case 'findCode':
       return editor?.search()
     case 'quote':
@@ -2431,7 +2751,7 @@ async function act(el) {
         el,
         item('pick', 'Открыть папку…', 'FolderOpen') +
           '<hr><div class="menuhead">Недавние проекты</div>' +
-          state.recent.map((p) => item('open', nameOf(p), 'Folder', p, p, p === state.root)).join(''),
+          state.recent.map((p) => item('open', nameOf(p), 'Folder', p, projectParent(p), p === state.root)).join(''),
         'project',
       )
       return
@@ -2453,11 +2773,15 @@ async function act(el) {
       add(v)
       if (narrow()) side.classList.add('collapsed')
       return
-    case 'remove':
+    case 'remove': {
+      const focusChip = el.closest('#attachments') && document.activeElement === el
+      const index = attachments.indexOf(v)
       attachments = attachments.filter((x) => x !== v)
       tags()
       fit()
+      if (focusChip) ($$('#attachments .tag')[Math.min(index, attachments.length - 1)] || input).focus()
       return
+    }
     case 'edit':
       if (switchingProject) return
       idle()
@@ -2517,6 +2841,7 @@ async function act(el) {
           .filter(([k]) => !remote || state.edit || k !== 'agent')
           .map(([k, [ic, l, d]]) => item('chooseMode', l, ic, k, d, k === state.settings.mode))
           .join('') +
+          (desktopEligible() ? item('desktop', 'Компьютер', 'Monitor', '', desktopNext, !!desktopNext) : '') +
           ($('#autonomy').hidden
             ? ''
             : '<hr>' + item('autonomy', $('#autonomy').title, 'Zap', '', '', autonomous)),
@@ -2718,6 +3043,16 @@ function typing() {
   } else closeMenu()
 }
 let menuBefore = ''
+document.addEventListener('mousedown', (e) => {
+  // WebKit otherwise blurs a focused popup to body before the button's click.
+  const anchor = editorMenuAnchor()
+  if (anchor && e.button === 0 &&
+      (anchor.contains(e.target) || popup.contains(e.target.closest('button')))) e.preventDefault()
+})
+popup.addEventListener('focusout', (e) => {
+  const anchor = editorMenuAnchor()
+  if (anchor && !popup.contains(e.relatedTarget) && !anchor.contains(e.relatedTarget)) closeMenu()
+})
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-do]')
   menuBefore = menuKind
@@ -2736,14 +3071,24 @@ document.addEventListener('keydown', (e) => {
       : e.key.toLowerCase()
   if (!popup.hidden && key === 'escape') {
     e.preventDefault()
-    const trigger = headerMenu()
+    const trigger = keyboardMenu()
     closeMenu()
     trigger?.focus()
     return
   }
   if (modal.open) return
-  if (!popup.hidden && headerMenu() && popup.contains(e.target) && ['arrowup', 'arrowdown', 'home', 'end'].includes(key)) {
-    const items = [...popup.querySelectorAll('button:not(:disabled)')]
+  if (key === 'tab' && editorMenuAnchor() && popup.contains(e.target)) {
+    const fields = [...popup.querySelectorAll('input:not(:disabled):not([hidden]), button:not(:disabled):not([hidden])')]
+    const next = fields.indexOf(e.target) + (e.shiftKey ? -1 : 1)
+    if (!fields.includes(e.target) || next < 0 || next >= fields.length) {
+      // Continue the native Tab order beside the trigger, not at the end of the document.
+      closeMenu(true)
+      return
+    }
+  }
+  if (!popup.hidden && keyboardMenu() && popup.contains(e.target) &&
+      !e.target.matches('input, textarea, select') && ['arrowup', 'arrowdown', 'home', 'end'].includes(key)) {
+    const items = [...popup.querySelectorAll('button:not(:disabled):not([hidden])')]
     const at = items.indexOf(document.activeElement)
     if (!items.length) return
     e.preventDefault()
@@ -2777,7 +3122,6 @@ document.addEventListener('keydown', (e) => {
       ((key === 'arrowright' && !folders.has(path)) || (key === 'arrowleft' && folders.has(path)))
     ) {
       toggleFolder(path)
-      $('#tree .row[data-value="' + CSS.escape(path) + '"]')?.focus()
       return
     }
     const parent = path.slice(0, path.lastIndexOf('/'))
@@ -2817,7 +3161,7 @@ document.addEventListener('keydown', (e) => {
   if (e.metaKey || e.ctrlKey) {
     const action = {
       n: newChat,
-      k: () => openSearch(),
+      k: () => editorPreview() ? openEditorCommands() : openSearch(),
       b: () => {
         side.classList.toggle('collapsed')
         fit()
@@ -2961,6 +3305,7 @@ rail.onkeydown = (e) => {
 }
 let wasNarrow = narrow(),
   wasCompact = compact(),
+  previousLayoutWidth = innerWidth,
   manualWrap = false
 function returnToTab() {
   const path = navigation[historyIndex]
@@ -2979,6 +3324,17 @@ new ResizeObserver(([entry]) => {
   drawer.querySelector('[data-do=wrap]')?.classList.toggle('active', wrap)
 }).observe($('#codeDeck'))
 window.addEventListener('resize', () => {
+  const widthChanged = previousLayoutWidth !== innerWidth
+  previousLayoutWidth = innerWidth
+  // With interactive-widget=resizes-content a phone keyboard also resizes
+  // the layout viewport. Keep an active search open on a height-only change.
+  if (!widthChanged && editorPreviewRequested && compact() && !popup.hidden &&
+      popup.contains(document.activeElement) && document.activeElement.matches('input[type="search"]')) {
+    fit()
+    keepCompactPopupVisible()
+    return
+  }
+  const focus = focusedEditorMenuAnchor()
   if (wasNarrow !== narrow()) {
     wasNarrow = narrow()
     side.classList.toggle('collapsed', wasNarrow)
@@ -2992,8 +3348,10 @@ window.addEventListener('resize', () => {
     }
   }
   panelLabel()
+  editorFileProof()
   closeMenu()
   fit()
+  restoreEditorMenuFocus(focus)
 })
 matchMedia('(prefers-color-scheme:dark)').addEventListener('change', applyTheme)
 for (const el of $$('[data-icon]')) el.innerHTML = icon(el.dataset.icon)
@@ -3013,11 +3371,17 @@ if (native) {
       native.postMessage('drag')
   })
 }
+function keepCompactPopupVisible() {
+  if (editorPreviewRequested && compact() && !popup.hidden && menuAnchor?.getClientRects().length)
+    placeMenu(menuAnchor)
+}
 window.visualViewport?.addEventListener('resize', () => {
   document.documentElement.style.setProperty('--vh', window.visualViewport.height + 'px')
   document.body.classList.toggle('keyboard', window.visualViewport.height < innerHeight * 0.76)
   fit()
+  keepCompactPopupVisible()
 })
+window.visualViewport?.addEventListener('scroll', keepCompactPopupVisible, { passive: true })
 let web
 function createWeb(hasBrowser) {
   return studio({
@@ -3056,6 +3420,11 @@ safe(async () => {
   const initial = await api('init', { deferFiles: true })
   web = createWeb(initial.browser)
   init(initial)
+  if (editorPreview() && initial.root) {
+    side.classList.add('code-only')
+    panelLabel()
+    fit()
+  }
   if (!remote) {
     safe(async () => {
       const req = chatRequest

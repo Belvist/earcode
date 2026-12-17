@@ -205,6 +205,8 @@ export function studio({
       if (which === 'canvas' && $('#bench').clientWidth <= 760) side.classList.add('collapsed')
     }
     for (const b of modes.children) b.setAttribute('aria-pressed', String(b.dataset.surface === which))
+    const selectedMode = modes.querySelector('[aria-pressed="true"] span')
+    if (selectedMode) $('#editorViewChoice span').textContent = selectedMode.textContent
     if (user && which === 'web' && blank && !compact()) launch.focus()
     if (which !== 'code') {
       requestAnimationFrame(() => {

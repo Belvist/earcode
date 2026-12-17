@@ -1,4 +1,5 @@
-FROM rust:1-slim AS runner
+# Keep the glibc baseline at Debian 12 on both supported architectures.
+FROM rust:1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS runner
 WORKDIR /app
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY src/ src/

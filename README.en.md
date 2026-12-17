@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="https://raw.githubusercontent.com/Belvist/earcode/v0.3.2/ui/icon-192.png" width="52" height="52" align="center" alt=""> EarCode
+  <img src="https://raw.githubusercontent.com/Belvist/earcode/v0.3.3/ui/icon-192.png" width="52" height="52" align="center" alt=""> EarCode
 </h1>
 
 <p align="center">
@@ -17,17 +17,19 @@
 
 ## Download
 
-**[EarCode 0.3.2](https://github.com/Belvist/earcode/releases/tag/v0.3.2)**
+[Editor layout, agent coordination and app controls](docs/WORKSPACE.md)
+
+**[EarCode 0.3.3](https://github.com/Belvist/earcode/releases/tag/v0.3.3)**
 
 | System | Download | Start here |
 |---|---|---|
-| macOS 13.5+ · Apple Silicon | **[DMG](https://github.com/Belvist/earcode/releases/download/v0.3.2/EARAI-0.3.2-macOS-arm64-local.dmg)** | [Install on Mac](#installation-on-apple-silicon) |
-| Linux · x86-64 | **[tar.gz · x86-64](https://github.com/Belvist/earcode/releases/download/v0.3.2/EARAI-0.3.2-linux-x86_64.tar.gz)** | [Web server](#linux-arm64-and-x86-64) |
-| Linux · ARM64 | **[tar.gz · ARM64](https://github.com/Belvist/earcode/releases/download/v0.3.2/EARAI-0.3.2-linux-arm64.tar.gz)** | [Web server](#linux-arm64-and-x86-64) |
+| macOS 13.5+ · Apple Silicon | **[DMG](https://github.com/Belvist/earcode/releases/download/v0.3.3/EARAI-0.3.3-macOS-arm64-local.dmg)** | [Install on Mac](#installation-on-apple-silicon) |
+| Linux · x86-64 | **[tar.gz · x86-64](https://github.com/Belvist/earcode/releases/download/v0.3.3/EARAI-0.3.3-linux-x86_64.tar.gz)** | [Web server](#linux-arm64-and-x86-64) |
+| Linux · ARM64 | **[tar.gz · ARM64](https://github.com/Belvist/earcode/releases/download/v0.3.3/EARAI-0.3.3-linux-arm64.tar.gz)** | [Web server](#linux-arm64-and-x86-64) |
 
-[SHA256SUMS](https://github.com/Belvist/earcode/releases/download/v0.3.2/SHA256SUMS) · [Source ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.2/EARAI-source.zip) · [macOS updater ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.2/EARAI-macOS-arm64-local.zip) · [0.3.2 build checks](https://github.com/Belvist/earcode/actions/runs/49886740430)
+[SHA256SUMS](https://github.com/Belvist/earcode/releases/download/v0.3.3/SHA256SUMS) · [Source ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.3/EARAI-source.zip) · [macOS updater ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.3/EARAI-macOS-arm64-local.zip) · [0.3.3 build checks](https://github.com/Belvist/earcode/actions/runs/49886740430)
 
-**Already installed?** Open **Settings → Updates**. Version 0.3.2 keeps the old EARAI filenames, `earai` command and profile directory for compatibility.
+**Already installed?** Open **Settings → Updates**. Version 0.3.3 keeps the old EARAI filenames, `earai` command and profile directory for compatibility.
 
 **On Mac**, the app is ad hoc signed and not notarized by Apple. Gatekeeper may block it. If so, [build from source](#build-and-verify).
 
@@ -38,11 +40,11 @@ Download `SHA256SUMS` for the same release. In your download folder, run the com
 
 ```sh
 # macOS
-shasum -a 256 EARAI-0.3.2-macOS-arm64-local.dmg
+shasum -a 256 EARAI-0.3.3-macOS-arm64-local.dmg
 # Linux x86-64
-sha256sum EARAI-0.3.2-linux-x86_64.tar.gz
+sha256sum EARAI-0.3.3-linux-x86_64.tar.gz
 # Linux ARM64
-sha256sum EARAI-0.3.2-linux-arm64.tar.gz
+sha256sum EARAI-0.3.3-linux-arm64.tar.gz
 ```
 
 Compare the output with the line for that filename in `SHA256SUMS`. If the hashes differ, do not open the file. A checksum from the same release detects corruption but does not authenticate the publisher.
@@ -51,9 +53,9 @@ Compare the output with the line for that filename in `SHA256SUMS`. If the hashe
 
 ## Example: fixing a seat assignment bug
 
-In this earlier 12A demo, the agent edits `seats.py` to return `None` when a flight is full. [Watch MP4](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.12/EARAI-12A.mp4) · [How we recorded it](https://github.com/Belvist/earcode/blob/v0.3.2/promo/flight/README.md)
+In this earlier 12A demo, the agent edits `seats.py` to return `None` when a flight is full. [Watch MP4](https://github.com/Belvist/earcode/releases/download/v0.3.0-rc.12/EARAI-12A.mp4) · [How we recorded it](https://github.com/Belvist/earcode/blob/v0.3.3/promo/flight/README.md)
 
-![Seat selection code and five passing tests in an earlier EarCode build named EARAI](https://raw.githubusercontent.com/Belvist/earcode/v0.3.2/promo/flight/assets/fixed.png)
+![Seat selection code and five passing tests in an earlier EarCode build named EARAI](https://raw.githubusercontent.com/Belvist/earcode/v0.3.3/promo/flight/assets/fixed.png)
 
 EarCode runs a Rust engine with a native macOS window and an embedded Chromium view. Phones, tablets and other computers connect to a running host through a paired browser over HTTPS. Model weights and Docker are separate.
 
@@ -61,7 +63,7 @@ EarCode runs a Rust engine with a native macOS window and an embedded Chromium v
 
 Choose **Agent** for short or long tasks. Type an update while it works and press **Enter** to change the current task. The square button stops work. **Continue** prepares an editable draft after an interruption. The agent can ask up to three helpers to work in parallel. Each proposed edit goes through the main agent.
 
-Switch between up to three active chats above the conversation. Run tasks in parallel or [queue one after another](https://github.com/Belvist/earcode/blob/v0.3.2/docs/RC23.md). **Settings → Updates** lets you include beta releases or use stable releases only.
+Switch between up to three active chats above the conversation. Run tasks in parallel or [queue one after another](https://github.com/Belvist/earcode/blob/v0.3.3/docs/RC23.md). **Settings → Updates** lets you include beta releases or use stable releases only.
 
 ## Installation on Apple Silicon
 
@@ -90,7 +92,7 @@ Browser access remains opt-in per request. Opening a local site yourself and gra
 
 ## EarCode Lab
 
-With protected writes enabled, only `Verified` authorizes a patch. Independent checking currently supports simple Python unittest examples with integer inputs and expected integer results. Node, Rust and other Python reports can still be inspected, but a passing project log alone cannot authorize protected writes. [Coverage and limitations](https://github.com/Belvist/earcode/blob/v0.3.2/docs/SECURITY_MATRIX.md).
+With protected writes enabled, only `Verified` authorizes a patch. Independent checking currently supports simple Python unittest examples with integer inputs and expected integer results. Node, Rust and other Python reports can still be inspected, but a passing project log alone cannot authorize protected writes. [Coverage and limitations](https://github.com/Belvist/earcode/blob/v0.3.3/docs/SECURITY_MATRIX.md).
 
 Press **⌘4 → Try the discount example** for two real Python test runs on temporary code. This works without a model. In a patch card, use **Test before applying → Compare**. The same test runs in separate containers on the original and proposed contents. Reject a failed patch or send its report back for revision. Inspect the output first, especially with cloud providers.
 

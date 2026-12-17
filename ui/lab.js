@@ -17,12 +17,12 @@ export function guide({ dialog, state }) {
  </div>`,
   )
 }
-function status(result) {
+function status(result, human = false) {
   const passed = result.evidence?.passed || 0
   const count = result.evidence?.discovered
   const incomplete = result.evidence?.suite && (passed === 0 || (count != null && count !== passed))
   const label = result.exit
-    ? 'Exit ' + result.exit
+    ? (human ? 'Ошибка · код ' : 'Exit ') + result.exit
     : incomplete
       ? 'Неполный отчёт'
       : passed
@@ -33,7 +33,7 @@ function status(result) {
 function log(label, result) {
   return `<section><div>${label}<span>${result.ms} ms</span></div>${status(result)}<pre tabindex="0">${esc(result.output.trim() || 'Нет вывода')}</pre></section>`
 }
-export async function openLab({ id, runScope, state, api, dialog, safe, saveSettings, modal }) {
+export async function openLab({ id, runScope, state, api, dialog, safe, saveSettings, modal, reviewChanged }) {
   // This dialog can outlive the selected chat or its stream.
   const scope = { ...runScope, id, root: state.root, private: state.private === true }
   const key = scope.root + '|' + id
@@ -43,6 +43,9 @@ export async function openLab({ id, runScope, state, api, dialog, safe, saveSett
       .find((el) => el.dataset.value === id)
       ?.closest('.review')
   const prev = previous.get(key)
+  let receiptForView = null
+  // WebKit does not focus a button on mouse click; remember the actual Lab opener.
+  target()?.querySelector('.labCompare').focus({ preventScroll: true })
   dialog(
     id ? 'Проверить до применения' : 'Лаборатория',
     `<div id="lab">
@@ -207,6 +210,12 @@ export async function openLab({ id, runScope, state, api, dialog, safe, saveSett
     () => {
       const request = running
       if (request) api('lab_stop', request).catch(() => {})
+      const review = receiptForView
+      // Closing Lab returns to the same decision. Never shift another chat or steal keyboard focus.
+      if (review) requestAnimationFrame(() => {
+        if (review.isConnected && target() === review && !modal.open)
+          review.querySelector('.ledgerDecision').scrollIntoView({ block: 'nearest' })
+      })
     },
     { once: true },
   )
@@ -240,10 +249,16 @@ export async function openLab({ id, runScope, state, api, dialog, safe, saveSett
       previous.set(key, { ...result, cachedAt: Date.now() })
       const review = target()
       if (review) {
+        receiptForView = review
         const summary = review.querySelector('.labSummary')
-        summary.hidden = false
-        summary.innerHTML = `<div>${status(result.before)} ${icon('ArrowRight', 13)} ${status(result.after)}</div><button data-do="revise" data-value="${esc(id)}">Отправить отчёт модели</button>`
+        const rows = [
+          ['Исходник', result.before],
+          ['С правкой', result.after],
+        ].filter(([, run]) => run)
+        summary.innerHTML = `<dl class="ledgerResults">${rows.map(([label, run]) => `<div><dt>${label}</dt><dd>${status(run, true)}</dd></div>`).join('')}</dl><button data-do="revise" data-value="${esc(id)}">Отправить отчёт модели</button>`
+        review.querySelector('.ledgerVerdict').textContent = result.allowed ? 'Можно применить' : 'Применение заблокировано'
         review.querySelector('[data-do=approve]').disabled = !result.allowed
+        reviewChanged?.()
       }
       if (panel.isConnected) {
         draw(result)

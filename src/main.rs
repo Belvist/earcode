@@ -1,6 +1,7 @@
 mod agent;
 mod bridge;
 mod browser;
+mod computer;
 mod devices;
 mod lab;
 mod model;
@@ -284,7 +285,7 @@ impl Shared {
         );
         Ok(
             json!({"version":env!("CARGO_PKG_VERSION"),"root":project.root,"files":files,"settings":prefs.settings,"recent":prefs.recent,
-            "chats":chats,"driver":model::launcher().is_some()}),
+            "desktop":cfg!(target_os="macos"),"chats":chats,"driver":model::launcher().is_some()}),
         )
     }
 }
@@ -447,6 +448,7 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
         None => Some(app.browser.clone()),
     };
     let value = match op {
+        "desktop_access" if peer.is_none() => json!({"trusted":computer::trusted()}),
         "runs" if peer.is_none() => app.runs.lock().unwrap().listing(),
         "watch" if peer.is_none() => {
             return app
@@ -1232,6 +1234,20 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                 app.update(|p| p.cloud_confirmed = Some(cfg.endpoint.clone()))?;
             }
             cfg.memory &= !cfg.cloud() && peer.is_none();
+            if let Some(name) = v.get("desktop") {
+                cfg.desktop = Some(computer::grant(
+                    name.as_str().context("Expected desktop app")?,
+                    &cfg.endpoint,
+                    peer.is_none()
+                        && cfg.mode == "agent"
+                        && project.private.is_none()
+                        && !sharing
+                        && v.get("after_turn").is_none()
+                        && v["root"]
+                            .as_str()
+                            .is_some_and(|s| std::path::Path::new(s) == project.root),
+                )?);
+            }
             cfg.show_project_file = peer.is_none() && cfg.mode == "agent";
             if v["long_task"] == true {
                 ensure!(
@@ -1336,6 +1352,7 @@ fn surface() -> Router<App> {
         .route("/EARAI.png",get(||async{([("content-type","image/png")],include_bytes!("../ui/EARAI.png").as_slice())}))
         .route("/cyrillic.woff2",get(||async{([("content-type","font/woff2")],include_bytes!("../ui/cyrillic.woff2").as_slice())}))
         .route("/latin.woff2",get(||async{([("content-type","font/woff2")],include_bytes!("../ui/latin.woff2").as_slice())}))
+        .route("/golos-text.woff2",get(||async{([("content-type","font/woff2")],include_bytes!("../ui/golos-text.woff2").as_slice())}))
         .route("/mono-latin.woff2",get(||async{([("content-type","font/woff2")],include_bytes!("../ui/mono-latin.woff2").as_slice())}))
         .route("/mono-cyrillic.woff2",get(||async{([("content-type","font/woff2")],include_bytes!("../ui/mono-cyrillic.woff2").as_slice())}))
         .route("/icon-192.png",get(||async{([("content-type","image/png")],include_bytes!("../ui/icon-192.png").as_slice())}))

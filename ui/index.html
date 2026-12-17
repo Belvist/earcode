@@ -77,7 +77,13 @@
             <i data-icon="Globe"></i><span>Веб</span>
           </button>
         </nav>
+        <button id="editorViewChoice" class="editorPreviewControl" type="button" data-do="editorViews" aria-controls="popup" aria-expanded="false" title="Переключить вид">
+          <span>Код</span><i data-icon="ChevronDown"></i>
+        </button>
         <div class="headerActions">
+          <button id="editorCommands" class="editorPreviewControl" type="button" data-do="editorCommands" aria-controls="popup" aria-expanded="false" title="Команды (⌘K)">
+            <i data-icon="Search"></i><span>Команды</span><kbd>⌘ K</kbd>
+          </button>
           <button id="status" data-do="status">Подключение…</button>
           <button id="workspaceTools" type="button" class="ownerOnly" data-do="workspaceTools" aria-label="Инструменты" title="Инструменты" aria-controls="popup" aria-expanded="false">
             <i data-icon="Ellipsis"></i><span>Инструменты</span>
@@ -188,6 +194,7 @@
               <button data-do="zoom" title="Развернуть чат" id="zoom" data-icon="Maximize2"></button>
               <button data-do="history" title="История чатов" data-icon="History"></button>
               <button data-do="new" id="new" title="Новый чат (⌘N)" data-icon="SquarePen"></button>
+              <button id="editorChatMore" class="editorPreviewControl" type="button" data-do="editorChatMore" aria-controls="popup" aria-expanded="false" title="Действия чата" data-icon="Ellipsis"></button>
             </div>
             <nav id="runTabs" hidden aria-label="Активные задачи"></nav>
             <div id="conversation" class="empty">
@@ -201,8 +208,7 @@
                   <button type="button" data-do="taskDetail" hidden>К деталям</button>
                 </div>
                 <div id="reviewNotice" role="status" hidden>
-                  <span>Нужно ваше решение</span>
-                  <button type="button" data-do="reviewJump">К действию</button>
+                  <button type="button" data-do="reviewJump">К предложению</button>
                 </div>
                 <div id="pendingInstruction" role="status" hidden></div>
                 <label id="waiver" hidden title="Не отменяет обязательную проверку проекта или ошибку запуска"><input type="checkbox" id="withoutTests"> Разрешить без тестов только для этой задачи</label>
@@ -212,7 +218,10 @@
                   <button id="showThread" data-do="panel" title="Развернуть чат (⌘I)">
                     <span class="mark"></span>
                   </button>
-                  <div id="attachments"></div>
+                  <div id="composerFiles" aria-label="Файлы к запросу" role="group">
+                    <div id="attachments"></div>
+                    <div id="quickAttach"></div>
+                  </div>
                   <textarea
                     id="prompt"
                     placeholder="Спросить EarCode или описать задачу…"
@@ -228,12 +237,11 @@
                       data-do="attach"
                       data-icon="Paperclip"
                     ></button>
-                    <div id="quickAttach"></div>
                     <button id="webAccess" hidden title="Отключить браузер для следующего запроса">
                       <i data-icon="Globe"></i>Веб<i data-icon="X"></i>
                     </button>
-                    <button id="mode" data-do="mode"></button>
-                    <button id="model" data-do="model"></button>
+                    <button id="mode" data-do="mode" aria-controls="popup" aria-expanded="false"></button>
+                    <button id="model" data-do="model" aria-controls="popup" aria-expanded="false"></button>
                     <select id="effortQuick" aria-label="Режим размышления" title="Режим размышления"><option value="off">Выкл</option><option value="low">Низкий</option><option value="medium">Средний</option><option value="high">Высокий</option><option value="xhigh">XHigh</option><option value="max">Макс</option></select>
                     <button
                       data-do="history"
@@ -242,7 +250,9 @@
                       title="История чатов"
                     ></button>
                     <div class="spacer"></div>
-                    <button hidden id="steer" data-do="steer" data-icon="ArrowUp" title="Уточнить задачу (Enter)" aria-label="Уточнить задачу"></button>
+                    <button hidden id="steer" data-do="steer" title="Уточнить задачу (Enter)" aria-label="Уточнить задачу">
+                      <i data-icon="ArrowUp"></i><span class="composeActionLabel">Уточнить</span>
+                    </button>
                     <button
                       id="send"
                       title="Отправить (Enter)"

@@ -8,6 +8,77 @@ import tempfile
 from playwright.sync_api import sync_playwright
 
 
+def check_settings_controls(page):
+    # Dismiss the picker before the dialog, then choose with the keyboard.
+    page.click("#modelId")
+    page.wait_for_selector('#modelList [data-model="fixture"]')
+    page.keyboard.press("Escape")
+    assert page.locator("#modal").is_visible() and page.locator("#modelList").is_hidden()
+    page.keyboard.press("ArrowDown")
+    assert page.get_attribute("#modelId", "aria-activedescendant") == "prefModel0"
+    page.keyboard.press("Enter")
+    assert page.input_value("#modelId") == "fixture"
+    assert page.get_attribute("#modelId", "aria-expanded") == "false"
+    assert page.locator("#modelId").evaluate("(el) => el === document.activeElement")
+
+    # The compact tab row must not cut off a tab; WebKit native selects used
+    # to render at half the height of the surrounding text fields.
+    for tab in range(7):
+        page.click(f"#prefTab{tab}")
+        page.wait_for_selector(f"#prefPanel{tab}")
+        assert page.evaluate("""() =>
+          [...document.querySelectorAll('#preferences nav, .prefPages, .prefFooter')].every(
+            el => el.scrollWidth <= el.clientWidth + 1) &&
+          [...document.querySelectorAll('#preferences select')].every(
+            el => !el.offsetWidth || el.getBoundingClientRect().height >= 38)
+        """), tab
+    page.click("#prefTab0")
+
+
+def check_settings_requests(page):
+    page.evaluate("""() => {
+      const original = window.fetch.bind(window);
+      const reply = (body, status=200) => new Response(JSON.stringify(body), {status});
+      window.bridgeActions = [];
+      window.fetch = async (path, options) => {
+        if (path === '/api/bridge') {
+          window.bridgeActions.push(JSON.parse(options.body).action);
+          return window.bridgeActions.length === 1
+            ? reply({error:'offline'}, 400) : reply({key:null, url:'http://127.0.0.1'});
+        }
+        if (path !== '/api/memory') return original(path, options);
+        const {query} = JSON.parse(options.body);
+        if (query === 'stale') await new Promise(resolve => window.releaseMemory = resolve);
+        if (query === 'retry' && !window.retried) {
+          window.retried = true;
+          return reply({error:'offline'}, 400);
+        }
+        return reply(query ? [{id:query,title:query,text:'match'}] : []);
+      };
+    }""")
+    page.click("#prefTab5")
+    page.wait_for_selector('#bridgeSwitch:enabled')
+    page.click("#bridgeSwitch")
+    page.wait_for_function("() => window.bridgeActions.length === 2")
+    # A failed status check must not turn Retry into an access grant.
+    assert page.evaluate("window.bridgeActions") == ["status", "status"]
+    page.click("#prefTab3")
+    page.wait_for_selector('#memoryState[data-state="ready"]')
+    page.fill("#recallQuery", "stale")
+    page.wait_for_function("() => !!window.releaseMemory")
+    page.fill("#recallQuery", "retry")
+    page.wait_for_selector('#memoryState[data-state="error"]')
+    page.keyboard.press("Enter")
+    page.wait_for_selector('[data-recall="retry"]')
+    page.evaluate("window.releaseMemory()")
+    page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    assert page.locator('#memoryRows [data-recall]').all_text_contents() == ["retrymatch"]
+    page.fill("#recallQuery", "")
+    assert not page.locator("#memoryRows button").count()
+    page.wait_for_selector('#memoryState[data-state="ready"]')
+    assert page.locator("#memoryState").inner_text() in ("No entries", "Нет записей")
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root, home = Path(tmp).resolve() / "workspace", Path(tmp) / "profile"
     root.mkdir()
@@ -115,6 +186,8 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert page.locator("#settingsDone").inner_text() == "Готово"
                     assert page.locator("#autosaveState").inner_text() == "Настройки сохранены"
                     assert page.locator(".prefPages").evaluate("(el) => el.scrollWidth <= el.clientWidth + 1")
+                check_settings_controls(page)
+                check_settings_requests(page)
                 assert not errors, errors
                 page.close()
             browser.close()
