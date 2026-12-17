@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="Ear">
+<defs>
+  <path id="plume" d="M 36 33 C 43 17 55 11 71 12 C 90 13 103 29 102 46 C 117 51 125 63 124 77 C 123 96 107 108 89 105 C 79 114 61 117 45 109 C 38 106 35 102 32 99 C 14 100 3 87 4 71 C 4.5 62 8 55 14 51 C 14 41 23 31 36 33 Z"/>
+  <radialGradient id="orb" gradientUnits="userSpaceOnUse" cx="62" cy="43" r="79">
+    <stop stop-color="#FFFFFF"/>
+    <stop offset=".36" stop-color="#FAF9F6"/>
+    <stop offset=".67" stop-color="#F3F2EF"/>
+    <stop offset=".88" stop-color="#E6E6E5"/>
+    <stop offset="1" stop-color="#D6D8D9"/>
+  </radialGradient>
+  <radialGradient id="lift" gradientUnits="userSpaceOnUse" cx="24" cy="60" r="32">
+    <stop stop-color="#FFF9F1" stop-opacity=".64"/>
+    <stop offset="1" stop-color="#FFF9F1" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="puff" gradientUnits="userSpaceOnUse" cx="110" cy="65" r="33">
+    <stop stop-color="#FFFCF8" stop-opacity=".54"/>
+    <stop offset="1" stop-color="#FFFCF8" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="bounce" gradientUnits="userSpaceOnUse" cx="68" cy="131" r="33">
+    <stop stop-color="#FFFEFA" stop-opacity=".86"/>
+    <stop offset="1" stop-color="#FFFEFA" stop-opacity="0"/>
+  </radialGradient>
+  </defs>
+<g transform="translate(64 113)"><g transform="scale(1 1)"><g transform="translate(-64 -113)"><use xlink:href="#plume" fill="url(#orb)"/>
+    <use xlink:href="#plume" fill="url(#lift)"/>
+    <use xlink:href="#plume" fill="url(#puff)"/>
+    <use xlink:href="#plume" fill="url(#bounce)"/>
+    <g fill="#272523"><g transform="translate(0 0)"><g transform="rotate(-7 68 63)"><ellipse cx="54" cy="63" rx="6.3" ry="9.6" id="eye-1"/><ellipse cx="81" cy="63" rx="6.3" ry="9.6" id="eye-2"/></g></g></g></g></g></g></svg>

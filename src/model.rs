@@ -626,6 +626,13 @@ impl Settings {
         };
         let mut stream = Decoder {
             tools_enabled: allow_tools,
+            document: response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.split(';').next())
+                .filter(|v| v.trim().eq_ignore_ascii_case("application/json"))
+                .map(|_| Vec::new()),
             ..Default::default()
         };
         let mut received = 0usize;
@@ -662,7 +669,7 @@ impl Settings {
             }
             received += chunk.len();
             ensure!(received <= 12 * 1024 * 1024, "Model response too large");
-            let done = stream.push(&chunk, &mut update)?;
+            let done = stream.push_body(&chunk, &mut update)?;
             if let Some(tx) = &protocol.analysis
                 && (done
                     || last_analysis.is_none_or(|t: std::time::Instant| {
@@ -677,9 +684,7 @@ impl Settings {
                 break;
             }
         }
-        // Some compatible providers send one JSON reply without a trailing
-        // newline. Decode it before deciding whether the connection was lost.
-        stream.push(b"\n", &mut update)?;
+        stream.end_body(&mut update)?;
         if !stream.ended && retries_left > 0 {
             if !stream.text.is_empty() {
                 update("");
@@ -1456,6 +1461,7 @@ impl std::error::Error for OutputLimit {}
 
 #[derive(Default)]
 struct Decoder {
+    document: Option<Vec<u8>>,
     analysis: String,
     reported: Option<String>,
     usage: Option<Usage>,
@@ -1482,6 +1488,36 @@ impl Decoder {
         (!body.is_empty())
             .then(|| &body[body.ceil_char_boundary(body.len().saturating_sub(8192))..])
     }
+    // Some gateways ignore stream=true and return a complete JSON document.
+    // Buffer only that framing; keep emitting SSE deltas immediately, even
+    // if the gateway incorrectly labelled its event stream application/json.
+    fn push_body(&mut self, bytes: &[u8], update: &mut impl FnMut(&str)) -> Result<bool> {
+        if let Some(body) = &mut self.document {
+            if !body.is_empty() || bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
+                ensure!(
+                    body.len() + bytes.len() <= 2_000_000,
+                    "Слишком длинный ответ"
+                );
+                body.extend_from_slice(bytes);
+                return Ok(false);
+            }
+            if bytes.iter().all(u8::is_ascii_whitespace) {
+                return Ok(false);
+            }
+            self.document = None;
+        }
+        self.push(bytes, update)
+    }
+    fn end_body(&mut self, update: &mut impl FnMut(&str)) -> Result<()> {
+        if let Some(body) = self.document.take().filter(|b| !b.is_empty()) {
+            let value = serde_json::from_slice(&body)
+                .context("Ожидался JSON-ответ OpenAI Chat Completions")?;
+            self.record(value, update)?;
+        } else {
+            self.push(b"\n", update)?;
+        }
+        Ok(())
+    }
     // Decode after complete records arrive. A TCP chunk can split a UTF-8 character.
     fn push(&mut self, bytes: &[u8], update: &mut impl FnMut(&str)) -> Result<bool> {
         self.buf.extend_from_slice(bytes);
@@ -1506,121 +1542,128 @@ impl Decoder {
             }
             let data: Value =
                 serde_json::from_str(line).context("Ожидался поток OpenAI Chat Completions")?;
-            if self.reported.is_none()
-                && let Some(id) = data["model"].as_str().map(str::trim)
-                && !id.is_empty()
-            {
-                let label = if id.starts_with('/') || id.contains('\\') {
-                    id.rsplit(['/', '\\']).next().unwrap_or(id)
-                } else {
-                    id
-                };
-                self.reported = Some(label.chars().take(300).collect());
+            self.record(data, update)?;
+        }
+        Ok(false)
+    }
+    fn record(&mut self, data: Value, update: &mut impl FnMut(&str)) -> Result<()> {
+        if self.reported.is_none()
+            && let Some(id) = data["model"].as_str().map(str::trim)
+            && !id.is_empty()
+        {
+            let label = if id.starts_with('/') || id.contains('\\') {
+                id.rsplit(['/', '\\']).next().unwrap_or(id)
+            } else {
+                id
+            };
+            self.reported = Some(label.chars().take(300).collect());
+        }
+        if let Some(error) = data.get("error") {
+            if error["code"] == 503 {
+                bail!(
+                    "Сервер модели остановился. Проверьте нагрузку на компьютер и подключитесь заново."
+                );
             }
-            if let Some(error) = data.get("error") {
-                if error["code"] == 503 {
-                    bail!(
-                        "Сервер модели остановился. Проверьте нагрузку на компьютер и подключитесь заново."
-                    );
-                }
-                bail!("Сервер модели вернул ошибку")
+            bail!("Сервер модели вернул ошибку")
+        }
+        if let (Some(prompt), Some(output)) = (
+            data["usage"]["prompt_tokens"].as_u64(),
+            data["usage"]["completion_tokens"].as_u64(),
+        ) {
+            self.usage = Some(Usage {
+                prompt,
+                output,
+                estimated: false,
+            })
+        }
+        let choice = &data["choices"][0];
+        if let Some(note) = choice["delta"]["reasoning_content"]
+            .as_str()
+            .or_else(|| choice["delta"]["reasoning_summary"].as_str())
+        {
+            self.analysis.push_str(note);
+            if self.analysis.len() > 8192 {
+                self.analysis
+                    .drain(..self.analysis.ceil_char_boundary(self.analysis.len() - 8192));
             }
-            if let (Some(prompt), Some(output)) = (
-                data["usage"]["prompt_tokens"].as_u64(),
-                data["usage"]["completion_tokens"].as_u64(),
-            ) {
-                self.usage = Some(Usage {
-                    prompt,
-                    output,
-                    estimated: false,
-                })
+        }
+        if let Some(reason) = choice["finish_reason"].as_str() {
+            self.ended = true;
+            match reason {
+                "stop" => (),
+                "length" => self.truncated = true,
+                "tool_calls" => self.tool_finish = true,
+                _ => self.abnormal_finish = true,
             }
-            let choice = &data["choices"][0];
-            if let Some(note) = choice["delta"]["reasoning_content"]
-                .as_str()
-                .or_else(|| choice["delta"]["reasoning_summary"].as_str())
-            {
-                self.analysis.push_str(note);
-                if self.analysis.len() > 8192 {
-                    self.analysis
-                        .drain(..self.analysis.ceil_char_boundary(self.analysis.len() - 8192));
-                }
+        } else if choice["message"].is_object() {
+            self.ended = true;
+        }
+        if let Some(delta) = choice["delta"]["content"]
+            .as_str()
+            .or_else(|| choice["message"]["content"].as_str())
+        {
+            ensure!(
+                self.text.len() + delta.len() <= 1_000_000,
+                "Слишком длинный ответ"
+            );
+            self.text.push_str(delta);
+            if !delta.is_empty() {
+                update(&self.text);
             }
-            if let Some(reason) = choice["finish_reason"].as_str() {
-                self.ended = true;
-                match reason {
-                    "stop" => (),
-                    "length" => self.truncated = true,
-                    "tool_calls" => self.tool_finish = true,
-                    _ => self.abnormal_finish = true,
-                }
-            } else if choice["message"].is_object() {
-                self.ended = true;
-            }
-            if let Some(delta) = choice["delta"]["content"]
-                .as_str()
-                .or_else(|| choice["message"]["content"].as_str())
-            {
-                self.text.push_str(delta);
-                if !delta.is_empty() {
-                    update(&self.text);
-                }
-            }
-            {
-                let source = choice["delta"]["tool_calls"]
-                    .as_array()
-                    .filter(|a| !a.is_empty())
-                    .or_else(|| choice["message"]["tool_calls"].as_array());
-                if let Some(calls) = source {
-                    for (slot, call) in calls.iter().enumerate() {
-                        let entry = self
-                            .tools
-                            .entry(call["index"].as_u64().map_or(slot, |index| index as usize))
-                            .or_default();
-                        if let Some(name) = call["function"]["name"].as_str() {
-                            // Fragments append; cumulative snapshots
-                            // (longer, or exact repeat) replace; stale
-                            // shorter snapshots are ignored.
-                            if !name.is_empty()
-                                && (entry.0.is_empty()
-                                    || name == entry.0
-                                    || (name.len() > entry.0.len()
-                                        && name.starts_with(entry.0.as_str())))
-                            {
-                                entry.0 = name.to_string();
-                            } else if !entry.0.starts_with(name) {
-                                entry.0.push_str(name);
+        }
+        {
+            let source = choice["delta"]["tool_calls"]
+                .as_array()
+                .filter(|a| !a.is_empty())
+                .or_else(|| choice["message"]["tool_calls"].as_array());
+            if let Some(calls) = source {
+                for (slot, call) in calls.iter().enumerate() {
+                    let entry = self
+                        .tools
+                        .entry(call["index"].as_u64().map_or(slot, |index| index as usize))
+                        .or_default();
+                    if let Some(name) = call["function"]["name"].as_str() {
+                        // Fragments append; cumulative snapshots
+                        // (longer, or exact repeat) replace; stale
+                        // shorter snapshots are ignored.
+                        if !name.is_empty()
+                            && (entry.0.is_empty()
+                                || name == entry.0
+                                || (name.len() > entry.0.len()
+                                    && name.starts_with(entry.0.as_str())))
+                        {
+                            entry.0 = name.to_string();
+                        } else if !entry.0.starts_with(name) {
+                            entry.0.push_str(name);
+                        }
+                    }
+                    match &call["function"]["arguments"] {
+                        Value::String(args) => {
+                            let complete_object = serde_json::from_str::<Value>(&entry.1)
+                                .is_ok_and(|v| v.is_object());
+                            let snapshot = !args.is_empty()
+                                && (entry.1.is_empty()
+                                    || args == &entry.1
+                                    || (args.len() > entry.1.len()
+                                        && args.starts_with(entry.1.as_str())));
+                            let replaces_object = complete_object
+                                && !args.is_empty()
+                                && serde_json::from_str::<Value>(args).is_ok_and(|v| v.is_object());
+                            if snapshot || replaces_object {
+                                entry.1 = args.clone();
+                            } else if !complete_object && !entry.1.starts_with(args.as_str()) {
+                                entry.1.push_str(args);
                             }
                         }
-                        match &call["function"]["arguments"] {
-                            Value::String(args) => {
-                                let complete_object = serde_json::from_str::<Value>(&entry.1)
-                                    .is_ok_and(|v| v.is_object());
-                                let snapshot = !args.is_empty()
-                                    && (entry.1.is_empty()
-                                        || args == &entry.1
-                                        || (args.len() > entry.1.len()
-                                            && args.starts_with(entry.1.as_str())));
-                                let replaces_object = complete_object
-                                    && !args.is_empty()
-                                    && serde_json::from_str::<Value>(args)
-                                        .is_ok_and(|v| v.is_object());
-                                if snapshot || replaces_object {
-                                    entry.1 = args.clone();
-                                } else if !complete_object && !entry.1.starts_with(args.as_str()) {
-                                    entry.1.push_str(args);
-                                }
-                            }
-                            other @ (Value::Object(_) | Value::Array(_) | Value::Number(_)) => {
-                                entry.1 = other.to_string()
-                            }
-                            _ => {}
+                        other @ (Value::Object(_) | Value::Array(_) | Value::Number(_)) => {
+                            entry.1 = other.to_string()
                         }
+                        _ => {}
                     }
                 }
             }
         }
-        Ok(false)
+        Ok(())
     }
     fn has_abnormal_finish(&self) -> bool {
         self.abnormal_finish
@@ -1862,6 +1905,55 @@ mod tests {
         );
         Ok(())
     }
+    #[test]
+    fn buffered_document_and_mislabelled_sse() -> Result<()> {
+        let raw = br#"{
+          "choices": [{"message":{"content":"Ready now."},"finish_reason":"stop"}],
+          "usage": {"prompt_tokens": 5, "completion_tokens": 2}
+        }"#;
+        for size in [1, 7, raw.len()] {
+            let mut d = Decoder {
+                document: Some(Vec::new()),
+                ..Default::default()
+            };
+            let mut emitted = vec![];
+            for chunk in raw.chunks(size) {
+                assert!(!d.push_body(chunk, &mut |v| emitted.push(v.to_owned()))?);
+            }
+            assert!(emitted.is_empty());
+            d.end_body(&mut |v| emitted.push(v.to_owned()))?;
+            assert_eq!(emitted, ["Ready now."]);
+            assert_eq!(d.usage.unwrap().output, 2);
+            assert_eq!(d.finish()?, "Ready now.");
+        }
+        let mut d = Decoder {
+            document: Some(Vec::new()),
+            ..Default::default()
+        };
+        let mut emitted = vec![];
+        d.push_body(b"  ", &mut |_| {})?;
+        d.push_body(
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"Ready now.\"}}]}\n\n",
+            &mut |v| emitted.push(v.to_owned()),
+        )?;
+        assert_eq!(emitted, ["Ready now."]);
+        assert!(d.push_body(b"data: [DONE]\n\n", &mut |_| {})?);
+        d.end_body(&mut |_| {})?;
+        assert_eq!(d.finish()?, "Ready now.");
+        // A truncated JSON document may not expose a successful-looking prefix.
+        let mut d = Decoder {
+            document: Some(Vec::new()),
+            ..Default::default()
+        };
+        d.push_body(&raw[..raw.len() - 1], &mut |_| {})?;
+        assert!(
+            d.end_body(&mut |_| panic!("partial document was displayed"))
+                .is_err()
+        );
+        assert!(!d.ended);
+        Ok(())
+    }
+
     #[test]
     fn split_sse() -> Result<()> {
         let mut s = Decoder {

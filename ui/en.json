@@ -1,4 +1,10 @@
 {
+  "Управление компьютером пока недоступно: в этой версии нельзя выбрать конкретное окно": "Computer control is unavailable in this version because you cannot select a specific window",
+  "Менять разрешения macOS или перезапускать EarCode не нужно": "You do not need to change macOS permissions or restart EarCode",
+  "Вернуться к сообщению": "Back to message",
+  "Не удалось прочитать сохранённые уточнения. Текущий черновик не изменён": "Saved follow-ups could not be read. Your current draft was not changed",
+  "Сохранённые уточнения добавлены в черновик. Их доставку до прерывания нельзя подтвердить": "Saved follow-ups were added to the draft. Their delivery before the interruption could not be confirmed",
+  "Проверьте числовое поле": "Check the numeric field",
   "Адрес API провайдера": "API endpoint",
   "Ключ API провайдера": "API key",
   "Не удалось проверить состояние локального": "Could not check the status of the local",
@@ -767,6 +773,10 @@
   "Прочитан файл": "Read file",
   "Ход работы": "Activity",
   "Вы": "You",
+  "Вложение недоступно": "Attachment unavailable",
+  "Файл проекта": "Project file",
+  "Без предпросмотра": "No preview",
+  "Открыть файл проекта": "Open project file",
   "Правка ждёт подтверждения": "Edit awaiting approval",
   "Правку нужно проверить": "Edit needs validation",
   "Команда ждёт разрешения": "Command awaiting approval",
@@ -793,5 +803,13 @@
   "Для компьютера выберите запуск сразу": "Computer control requires Start now",
   "Действие на компьютере ждёт разрешения": "Computer action awaiting approval",
   "Локальное приложение. Проверьте окно и действие. Откат проекта не затронет приложение": "Local app. Check the window and action. Project rollback will not undo it",
-  "чёрный": "black"
+  "чёрный": "black",
+  "Универсальный доступ. Включите": "Accessibility. Enable",
+  "Универсальный доступ": "Accessibility",
+  "На новых версиях ищите раздел «Управление устройством и доступ к данным": "On newer versions look for “Device Management and Data Access",
+  "Включите разрешение для этой копии": "Enable access for this copy",
+  "Если её нет, нажмите «+» и выберите приложение с таким именем в": "If it is missing, click “+” and choose the app with this name in",
+  "После включения вернитесь сюда. Доступ проверится автоматически": "Come back after enabling access. EarCode will check automatically",
+  "Не удалось проверить доступ. Попробуйте снова": "Could not check access. Try again",
+  "Проверить снова": "Check again"
 }

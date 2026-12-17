@@ -71,6 +71,11 @@ void ec_reply_free(char *s) { free(s); }
 
 char *ec_computer(void **slot,const char *appName,int index,const char *text) {
  @autoreleasepool {
+    // A new inspection supersedes the previous snapshot even if it fails;
+    // an attempted action consumes it even if trust or the target changed.
+    // Session::execute has already retired the corresponding Rust target IDs.
+    ECWindow *saved = CFBridgingRelease(*slot);
+    *slot = NULL;
     if (!AXIsProcessTrusted()) FAIL("Allow Accessibility for EarCode in System Settings first.");
     NSString *name=[NSString stringWithUTF8String:appName];
     NSString *bundle=@{@"Calculator":@"com.apple.calculator",@"TextEdit":@"com.apple.TextEdit",@"Preview":@"com.apple.Preview"}[name];
@@ -93,16 +98,13 @@ char *ec_computer(void **slot,const char *appName,int index,const char *text) {
                 [queue addObjectsFromArray:CFBridgingRelease(children)];
         }
         if (![win isEqual:windowFor(app)]) FAIL("Window changed during inspection.");
-        ECWindow *saved=[ECWindow new];
-        saved.title=label(win,kAXTitleAttribute);
-        saved.process=app; saved.name=name; saved.window=win; saved.elements=elements; saved.labels=labels;
-        saved.expires=[NSDate dateWithTimeIntervalSinceNow:120];
-        ec_free(*slot);
-        *slot=(__bridge_retained void *)saved;
-        return reply(@{@"controls":labels,@"window":saved.title});
+        ECWindow *fresh=[ECWindow new];
+        fresh.title=label(win,kAXTitleAttribute);
+        fresh.process=app; fresh.name=name; fresh.window=win; fresh.elements=elements; fresh.labels=labels;
+        fresh.expires=[NSDate dateWithTimeIntervalSinceNow:120];
+        *slot=(__bridge_retained void *)fresh;
+        return reply(@{@"controls":labels,@"window":fresh.title});
     }
-    ECWindow *saved=(__bridge ECWindow *)*slot;
-    ec_free(*slot); *slot=NULL;
     if (!saved || ![saved.name isEqual:name] || saved.process.terminated ||
         saved.process.processIdentifier!=app.processIdentifier || saved.expires.timeIntervalSinceNow<=0 ||
         ![saved.title isEqual:label(win,kAXTitleAttribute)] || ![saved.window isEqual:win] || (NSUInteger)index>=saved.elements.count) FAIL("Window changed or expired. Inspect again.");

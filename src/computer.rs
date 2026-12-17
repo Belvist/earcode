@@ -22,6 +22,22 @@ pub struct Proposal {
     target: Option<usize>,
     text: Option<String>,
 }
+// The system lists the app bundle, not necessarily the brand in its window.
+pub fn permission_app_name() -> String {
+    #[cfg(target_os = "macos")]
+    if let Ok(path) = std::env::current_exe()
+        && let Some(name) = path.ancestors().find_map(|part| {
+            let is_bundle = part.extension().and_then(|e| e.to_str()) == Some("app");
+            is_bundle
+                .then(|| part.file_name().and_then(|n| n.to_str()))
+                .flatten()
+        })
+    {
+        return name.to_owned();
+    }
+    "EarCode.app".to_owned()
+}
+
 pub fn trusted() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -32,24 +48,25 @@ pub fn trusted() -> bool {
         false
     }
 }
-pub fn grant(name: &str, endpoint: &str, owner: bool) -> Result<Arc<Session>> {
-    ensure!(
-        owner && matches!(name, "Calculator" | "TextEdit" | "Preview"),
-        "Desktop app unavailable"
-    );
-    let url = reqwest::Url::parse(endpoint)?;
-    ensure!(
-        matches!(url.host_str(), Some("127.0.0.1" | "[::1]")),
-        "Desktop requires a numeric loopback model endpoint"
-    );
-    ensure!(
-        trusted(),
-        "Enable Accessibility for EarCode on this Mac first"
-    );
-    Ok(Arc::new(Session {
-        name: name.into(),
-        state: Mutex::default(),
-    }))
+// The current client can select an application, not one specific window.
+const SELECTION_UNAVAILABLE: &str =
+    "Computer Use is unavailable until you can choose an exact window.";
+
+/// Report capability separately from OS permission. Do not probe the OS when
+/// the capability cannot be used, including through stale clients.
+pub fn access_report() -> Value {
+    const EXACT_WINDOW_CONTROL_AVAILABLE: bool = false;
+    json!({
+        "exact_window_control_available": EXACT_WINDOW_CONTROL_AVAILABLE,
+        "trusted": EXACT_WINDOW_CONTROL_AVAILABLE.then(trusted),
+        "app_name": permission_app_name(),
+    })
+}
+
+pub fn grant(_name: &str, _endpoint: &str, _owner: bool) -> Result<Arc<Session>> {
+    // Fail closed at the server, not just in the picker. Never recover the
+    // application-name grant from prefs, a previous turn, or a stale client.
+    anyhow::bail!(SELECTION_UNAVAILABLE)
 }
 impl Session {
     pub fn name(&self) -> &str {
@@ -210,6 +227,19 @@ mod native {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn app_names_cannot_grant_even_for_owner_on_loopback() {
+        for app in ["Calculator", "TextEdit", "Preview"] {
+            for endpoint in ["http://127.0.0.1:8080/v1", "http://[::1]:8080/v1"] {
+                let error = grant(app, endpoint, true).err().expect("release must deny");
+                assert_eq!(error.to_string(), SELECTION_UNAVAILABLE);
+            }
+        }
+        let status = access_report();
+        assert_eq!(status["exact_window_control_available"], false);
+        assert_eq!(status["trusted"], Value::Null);
+    }
+
     #[test]
     fn owner_only_scoped_one_shot_targets() {
         assert!(grant("Terminal", "http://127.0.0.1:8080/v1", true).is_err());

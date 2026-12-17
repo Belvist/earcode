@@ -448,7 +448,7 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
         None => Some(app.browser.clone()),
     };
     let value = match op {
-        "desktop_access" if peer.is_none() => json!({"trusted":computer::trusted()}),
+        "desktop_access" if peer.is_none() => computer::access_report(),
         "runs" if peer.is_none() => app.runs.lock().unwrap().listing(),
         "watch" if peer.is_none() => {
             return app
@@ -747,7 +747,26 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             json!(true)
         }
         "list" => json!(project.list()?),
-        "chat" => project.get(param(&v, "id")?)?.public(),
+        "chat" => {
+            let id = param(&v, "id")?;
+            let chat = project.get(id)?;
+            let mut view = chat.public();
+            if peer.is_none()
+                && project.private.is_none()
+                && chat.id == id
+                && !app.runs.lock().unwrap().contains_chat(id)
+                && let Some(last) = view["turns"]
+                    .as_array_mut()
+                    .and_then(|turns| turns.last_mut())
+            {
+                match agent::manual_draft_tail(&project, &chat) {
+                    Ok(tail) if !tail.is_empty() => last["manual_draft_tail"] = json!(tail),
+                    Err(_) => last["manual_draft_incomplete"] = json!(true),
+                    Ok(_) => {}
+                }
+            }
+            view
+        }
         "rename" => {
             let _lock = idle()?;
             let mut c = project.get(param(&v, "id")?)?;

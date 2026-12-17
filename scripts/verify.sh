@@ -7,6 +7,7 @@ app=$(dirname "$(dirname "$(dirname "$EARAI_EXE")")")
 [[ -x "$EARAI_EXE" && "$app" == *.app ]] || exit 1
 [[ -z "${PYTHONOPTIMIZE:-}" ]] || { echo "Run without PYTHONOPTIMIZE" >&2; exit 1; }
 codesign --verify --strict --deep "$app"
+bash scripts/check-computer-use-native.sh
 cargo fmt --check
 cargo test --locked -j 3
 cargo clippy --locked --all-targets -j 3 -- -D warnings

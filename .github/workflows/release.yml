@@ -3,7 +3,8 @@ name: release
 # Publishing: bump Cargo version (+ plist build), merge to main, then
 #   git tag v0.3.0-rc.N && git push origin v0.3.0-rc.N
 # This workflow builds every platform and publishes the GitHub release
-# with regenerated SHA256SUMS. Manual dispatch builds a DRAFT release.
+# with regenerated SHA256SUMS. Manual dispatch defaults to artifact-only builds.
+# Set build_only to false to create a draft for a commit already on main.
 
 on:
   # A version PR builds downloadable Linux candidates with read-only
@@ -16,9 +17,14 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version without v (must match Cargo.toml); creates a draft release'
+        description: 'Version without v (must match Cargo.toml)'
         required: true
         type: string
+      build_only:
+        description: 'Build and test this revision without creating or changing a release'
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -28,10 +34,13 @@ jobs:
     if: github.event_name != 'pull_request'
     uses: ./.github/workflows/verify.yml
   source:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && !(github.event_name == 'workflow_dispatch' && inputs.build_only)
     runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.revision.outputs.commit }}
     steps:
       - name: Require a commit on main
+        id: revision
         env:
           REF_SHA: ${{ github.sha }}
           GH_TOKEN: ${{ github.token }}
@@ -39,7 +48,13 @@ jobs:
           git init --object-format=sha256 .
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
           git fetch --no-tags origin refs/heads/main
-          git merge-base --is-ancestor "$REF_SHA" FETCH_HEAD
+          MAIN_COMMIT=$(git rev-parse 'FETCH_HEAD^{commit}')
+          if ! git cat-file -e "$REF_SHA^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$REF_SHA"
+          fi
+          SOURCE_COMMIT=$(git rev-parse "$REF_SHA^{commit}")
+          git merge-base --is-ancestor "$SOURCE_COMMIT" "$MAIN_COMMIT"
+          printf 'commit=%s\n' "$SOURCE_COMMIT" >> "$GITHUB_OUTPUT"
   macos:
     if: github.event_name != 'pull_request'
     runs-on: macos-latest
@@ -145,7 +160,7 @@ jobs:
           path: dist/EARAI-*-linux-${{ matrix.arch }}.tar.gz
 
   release:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && !(github.event_name == 'workflow_dispatch' && inputs.build_only)
     needs: [source, verify, macos, linux]
     runs-on: ubuntu-latest
     permissions:
@@ -172,15 +187,37 @@ jobs:
           | Linux ARM64 | [Server archive](https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/EARAI-${VERSION}-linux-arm64.tar.gz) |
           | Source code | [Source ZIP](https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/EARAI-source.zip) |
 
-          **Install:** macOS — open the DMG and move \`EARAI.app\` to Applications (ad-hoc signed build: if Gatekeeper blocks launch, right-click → Open). Linux — extract the archive for your architecture and run \`./earai --web /path/to/project\`. **Already installed EarCode?** The header pill appears when a newer release exists in your channel, or use Settings → Updates. Verify downloads with SHA256SUMS below.
+          **Install:** macOS — open the DMG and move \`EarCode.app\` to Applications (ad-hoc signed; not notarized). Linux — extract the archive for your architecture and run \`./earai --web /path/to/project\`. **Already installed EarCode?** The header pill appears when a newer release exists in your channel, or use Settings → Updates. Verify downloads with SHA256SUMS below.
+
+          **Computer Use:** native window inspection and input are disabled in this build.
 
           [Context windows and long conversations](https://github.com/${GITHUB_REPOSITORY}/blob/v${VERSION}/docs/CONTEXT.md) · [Agent runtime, verification policy and upgrade notes](https://github.com/${GITHUB_REPOSITORY}/blob/v${VERSION}/docs/RC23.md)
           EOF
           cd dist && ls | grep -v '^SHA256SUMS$' | sort | xargs shasum -a 256 > SHA256SUMS && cat SHA256SUMS
+      - name: Check that the release tag matches the build
+        env:
+          VERSION: ${{ needs.macos.outputs.version }}
+          SOURCE_COMMIT: ${{ needs.source.outputs.commit }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          TAG="refs/tags/v${VERSION}"
+          git check-ref-format "$TAG"
+          [[ "$SOURCE_COMMIT" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
+          REFS=$(git ls-remote --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$TAG" "$TAG^{}")
+          if [[ -z "$REFS" && "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then exit 0; fi
+          DIRECT=$(awk -v ref="$TAG" '$2 == ref { print $1 }' <<< "$REFS")
+          PEELED=$(awk -v ref="$TAG^{}" '$2 == ref { print $1 }' <<< "$REFS")
+          if [[ -z "$DIRECT" || "${PEELED:-$DIRECT}" != "$SOURCE_COMMIT" ]]; then
+            echo "Release tag is missing or does not point to the commit that was built." >&2
+            exit 1
+          fi
+
       - name: Publish release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: v${{ needs.macos.outputs.version }}
+          target_commitish: ${{ needs.source.outputs.commit }}
           name: EarCode ${{ needs.macos.outputs.version }}
           body_path: notes.md
           draft: ${{ github.event_name == 'workflow_dispatch' }}

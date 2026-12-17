@@ -56,6 +56,10 @@ struct LinkScope {
 }
 
 impl Registry {
+    pub fn contains_chat(&self, id: &str) -> bool {
+        self.0.contains_key(id)
+    }
+
     pub fn listing(&self) -> Value {
         Value::Array(self.0.iter().map(|(id,r)|json!({"id":id,"turn_id":r.turn,"waiting":r.waiting,"claims":r.claims,"title":r.title,"review":r.pending,"sharing":r.sharing.is_some(),"relink_required":r.relink_required})).collect())
     }

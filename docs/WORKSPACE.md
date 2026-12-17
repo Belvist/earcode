@@ -14,13 +14,7 @@ Linking requires a matching project, model and endpoint. Notes are untrusted obs
 
 ## Computer controls on macOS
 
-This experimental feature supports **Calculator, TextEdit and Preview** in their standard system locations. It requires a local model on 127.0.0.1 or [::1]. Open an app and leave its main window visible. In EarCode, select **Agent → Computer**, choose the app and send one task immediately. Keep the chat unlinked. Private chats, remote devices, cloud and queued starts are excluded.
-
-macOS requires Accessibility permission for the specific build. The operating system grant is broader than the feature. Remove it in System Settings when no longer needed. An ad hoc signed update may require new consent. There is no automated permission request.
-
-Each inspection and action requires a separate owner decision, including in autonomous mode. Inspection can reveal the main window title, available control labels, the Calculator display and a TextEdit insertion point to the local model. This information can become part of project history. Keep sensitive documents closed. EarCode uses the Accessibility API. It does not send desktop screenshots or global keystrokes. Controls expire after two minutes or one attempted action. Inspect again after a press or insertion. A selection in TextEdit blocks insertion. The agent must verify the effect separately. Project undo does not undo native application actions.
-
-Computer tasks do not resume automatically. Linux retains the embedded Chromium browser and has no native desktop controller in this version.
+Computer Use is disabled in this version. EarCode cannot use this feature to inspect a native app window or send mouse or keyboard input. No macOS Accessibility permission is required for it. The embedded browser remains separate from native desktop control.
 
 ## Reproduction
 

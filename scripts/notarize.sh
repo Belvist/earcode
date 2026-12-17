@@ -23,7 +23,7 @@ dest="dist/EARAI-$version-macOS-arm64.dmg"
 stage=$(mktemp -d "$PWD/target/notary-XXXXXX")
 trap 'if [[ -n "${stage:-}" && "$stage" == "$PWD"/target/* ]]; then rm -rf "$stage"; fi' EXIT
 mkdir "$stage/image"
-app="$stage/image/EARAI.app"
+app="$stage/image/EarCode.app"
 ditto EARAI.app "$app"
 EARAI_EXE="$app/Contents/MacOS/earai" ./scripts/verify.sh
 require_identity "$app"
@@ -37,7 +37,7 @@ submit "$stage/app.zip" "$app"
 spctl --assess --type execute --verbose=2 "$app"
 ln -s /Applications "$stage/image/Applications"
 dmg="$stage/EARAI.dmg"
-hdiutil create -quiet -volname EARAI -srcfolder "$stage/image" -format UDZO -o "$dmg"
+hdiutil create -quiet -volname EarCode -srcfolder "$stage/image" -format UDZO -o "$dmg"
 codesign --timestamp --sign "$EARAI_SIGN_IDENTITY" "$dmg"
 submit "$dmg" "$dmg"
 hdiutil verify -quiet "$dmg"

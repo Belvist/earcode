@@ -1,4 +1,12 @@
 import { message } from './messages.js'
+import languageLogos from './language-logos.js'
+import { cloudExpression } from './cloud-expression.js'
+import earIdle from './earcode-cloud.svg'
+import earThinking from './earcode-cloud-thinking.svg'
+import earThinkingStill from './earcode-cloud-thinking-still.svg'
+import earChecking from './earcode-cloud-checking.svg'
+import earCheckingStill from './earcode-cloud-checking-still.svg'
+import earRelief from './earcode-cloud-relief.svg'
 import { taskLifecycle } from './task-lifecycle.js'
 import { doctor, introduction } from './start.js'
 import { openLab, guide } from './lab.js'
@@ -9,29 +17,27 @@ let updateProbedAt = 0
 let updateTag = ''
 let updateProbing = false
 let team = 0
-let desktopNext = ''
 function desktopEligible() {
   return !remote && state.desktop && !state.private && !shareNext && state.settings.mode === 'agent' &&
     /^https?:\/\/(127\.0\.0\.1|\[::1\])(:\d+)?\//.test(state.settings.endpoint)
 }
-async function desktopChooser() {
+// No exact-window picker exists in this client version. Never silently grant
+// the current app or ask for system permissions for a feature we cannot use.
+function desktopChooser() {
   idle()
   if (!desktopEligible()) return
-  const ownerChat=chat, root=state.root
-  const access=await api('desktop_access')
-  if (chat!==ownerChat || root!==state.root || busy || !desktopEligible()) return
-  if (!access.trusted) {
-    dialog('Компьютер', '<p>Откройте системные настройки macOS → Конфиденциальность и безопасность → Универсальный доступ. Разрешите доступ для EarCode и перезапустите приложение.</p>')
-    return
-  }
-  dialog('Компьютер', '<p>Откройте нужное окно. Только на следующую задачу. Локальная модель увидит заголовок и кнопки. Каждое действие требует подтверждения. Действия в приложении не отменяются вместе с правками проекта.</p>' +
-    '<select id="desktopChoice" aria-label="Приложение"><option value="">Выключено</option><option>Calculator</option><option>TextEdit</option><option>Preview</option></select>' + bottom('Готово'), () => {
-    if (chat!==ownerChat || root!==state.root || busy || !desktopEligible()) return
-    desktopNext=$('#desktopChoice').value
-    modal.close()
-    renderControls()
-  })
-  $('#desktopChoice').value=desktopNext
+  const ownerChat = chat, root = state.root, view = chatRequest
+  dialog('Компьютер', `<div id="desktopUnavailable" role="note">
+    <p>Управление компьютером пока недоступно: в этой версии нельзя выбрать конкретное окно.</p>
+    <p>Менять разрешения macOS или перезапускать EarCode не нужно.</p>
+    <div class="line bottom"><button class="solid" type="submit">Вернуться к сообщению</button></div>
+  </div>`, () => modal.close())
+  const content = $('#desktopUnavailable')
+  modal.addEventListener('close', () => {
+    if (!modal.open && modal.contains(content) && ownerChat === chat && root === state.root && view === chatRequest)
+      input.focus({preventScroll:true})
+  }, {once:true})
+  content.querySelector('button').focus()
 }
 let liveView = null, activeJobs = [], shareNext = false, jobRequest = 0
 applyFont()
@@ -50,8 +56,10 @@ import {
   reviewCard,
   prose,
   fileIcon,
+  treeFileKind,
   nameOf,
 } from './render.js'
+document.body.insertAdjacentHTML('beforeend', languageLogos)
 const $ = (s) => document.querySelector(s),
   $$ = (s) => [...document.querySelectorAll(s)]
 const popup = $('#popup'),
@@ -65,14 +73,16 @@ const launchLab = location.search === '?lab'
 const previewQuery = new URLSearchParams(location.search)
 let editorPreviewRequested = !remote && previewQuery.get('layout') === 'editor-preview'
 const blackPreviewRequested = editorPreviewRequested && previewQuery.get('tone') === 'black'
+const earEnabled = !remote && previewQuery.get('avatar') !== 'off'
+
 const editorPreview = () => editorPreviewRequested && innerWidth >= 1100
 side.classList.toggle('editor-preview', editorPreviewRequested)
-document.documentElement.classList.toggle('editor-preview-black', blackPreviewRequested)
 const token = remote ? 'paired' : location.hash.slice(1) || sessionStorage.getItem('earai')
 if (token && !remote) {
   sessionStorage.setItem('earai', token)
   const previewPath = '/?layout=editor-preview' + (blackPreviewRequested ? '&tone=black' : '')
-  history.replaceState(null, '', editorPreviewRequested ? previewPath : '/')
+  const path = editorPreviewRequested ? previewPath : '/'
+  history.replaceState(null, '', earEnabled ? path : path + (editorPreviewRequested ? '&' : '?') + 'avatar=off')
 }
 const local = 'http://127.0.0.1:8080/v1',
   narrow = () => innerWidth <= 960,
@@ -119,6 +129,17 @@ async function api(op, args = {}, stream = false, signal) {
     target.stopRequested = true
     return
   }
+  const pausing = op === 'stop' && earEnabled && editorPreviewRequested ? liveView : null
+  if (pausing) {
+    pausing.avatarPausing = true
+    updateReviewEntry()
+  }
+  const failedToStop = () => {
+    if (pausing && liveView === pausing && !pausing.stopRequested) {
+      pausing.avatarPausing = false
+      updateReviewEntry()
+    }
+  }
   const timeout = remote && op === 'access' ? new AbortController() : null
   const timer = timeout && setTimeout(() => timeout.abort(), 6000)
   const res = await fetch('/api/' + op, {
@@ -135,8 +156,12 @@ async function api(op, args = {}, stream = false, signal) {
       session: remote ? state.session : undefined,
       ...args,
     }),
+  }).catch((error) => {
+    failedToStop()
+    throw error
   }).finally(() => clearTimeout(timer))
   if (!res.ok) {
+    failedToStop()
     if (remote && res.status === 403 && state.session && op !== 'pair') locked()
     const msg = await res.text()
     let parsed
@@ -310,7 +335,7 @@ function applyTheme() {
     state.settings.theme === 'dark' ||
     (state.settings.theme === 'system' && matchMedia('(prefers-color-scheme:dark)').matches)
   document.documentElement.classList.toggle('dark', dark)
-  $('meta[name=theme-color]').content = dark ? '#151515' : '#f7f7f7'
+  $('meta[name=theme-color]').content = dark ? '#000000' : '#f7f7f7'
   editor?.navigation.repaint()
   native?.postMessage(dark ? 'dark' : 'light')
   $('#theme').innerHTML = icon(dark ? 'Sun' : 'Moon', 18)
@@ -459,10 +484,9 @@ function renderControls() {
   meter()
   const { mode, model } = state.settings,
     [ic, text] = modes[mode]
-  if (!desktopEligible()) desktopNext=''
   $('#mode').innerHTML =
     icon(autonomous ? 'Zap' : ic, 17) +
-    (autonomous ? 'Авто' : text) + (desktopNext ? ' · ' + esc(desktopNext) : '') +
+    (autonomous ? 'Авто' : text) +
     (team && mode !== 'chat' ? ' +' + team : '') +
     icon('ChevronDown', 14)
   $('#model').innerHTML =
@@ -771,17 +795,17 @@ function renderSources() {
       .join('')
 }
 function toggleFolder(path) {
-  const focused = document.activeElement?.matches('#tree [data-do=folder]') &&
-    document.activeElement.dataset.value === path
   folders.has(path) ? folders.delete(path) : folders.add(path)
   renderFiles()
-  if (focused) $('#tree [data-do=folder][data-value="' + CSS.escape(path) + '"]')?.focus({ preventScroll: true })
 }
 function renderFiles() {
+  const root = $('#tree')
+  const focused = root.contains(document.activeElement) ? document.activeElement.dataset : null
+  const focus = focused ? [focused.do, focused.value] : null
   renderSources()
   if (state.loadMessage && !state.files.length) {
     $('#filecount').textContent = ''
-    $('#tree').innerHTML = `<div class="empty-note">${esc(state.loadMessage)}</div>`
+    root.innerHTML = `<div class="empty-note">${esc(state.loadMessage)}</div>`
     return
   }
   const n = state.files.length
@@ -806,19 +830,34 @@ function renderFiles() {
       }
     })
   }
-  const walk = (node, prefix = '', depth = 0) =>
-    [...node]
+  const active = currentFile?.path
+  const walk = (node, prefix = '', depth = 0) => {
+    const entries = [...node]
       .sort((a, b) => Number(!!b[1]) - Number(!!a[1]))
       .map(([name, children]) => {
-        const path = prefix + name,
-          open = folders.has(path),
-          p = esc(path)
-        return children
-          ? `<button class="row" aria-expanded="${open}" style="--depth:${depth}" data-do="folder" data-value="${p}">${icon(open ? 'ChevronDown' : 'ChevronRight', 14, 'tree-arrow')}${icon(open ? 'FolderOpen' : 'Folder', 16, 'folder')}<span>${esc(name)}</span></button>${open ? walk(children, path + '/', depth + 1) : ''}`
-          : `<div class="row file ${currentFile?.path === path ? 'selected' : ''}" role="button" tabindex="0" ${currentFile?.path === path ? 'aria-current="true"' : ''} style="--depth:${depth}" data-do="file" data-value="${p}" title="${p}">${fileIcon(name)}<span>${esc(name)}</span><button type="button" class="attach" data-do="add" data-value="${p}" title="Добавить в запрос" aria-label="Прикрепить ${esc(name)}">${icon('Plus', 15)}</button></div>`
+        const path = prefix + name
+        const p = esc(path), label = esc(name), level = `--tree-depth:${Math.min(depth, 5)}`
+        if (children) {
+          const open = folders.has(path), activeBranch = active?.startsWith(path + '/')
+          return `<li class="tree-node" style="${level}"><button type="button" tabindex="0" class="row tree-item tree-folder${activeBranch ? ' has-current' : ''}" aria-expanded="${open}" data-do="folder" data-value="${p}" title="${p}">${icon(open ? 'ChevronDown' : 'ChevronRight', 14, 'tree-arrow')}<span class="tree-glyph" aria-hidden="true">${icon(open ? 'FolderOpen' : 'Folder', 16, 'folder')}</span><span class="tree-name">${label}</span></button>${open ? walk(children, path + '/', depth + 1) : ''}</li>`
+        }
+        const selected = active === path
+        const kind = treeFileKind(path)
+        const fileType = kind.name ? ' · ' + esc(kind.name) : ''
+        return `<li class="tree-node tree-file-row" style="${level}"><button type="button" tabindex="0" class="row file tree-item${selected ? ' selected' : ''}" ${selected ? 'aria-current="true"' : ''} data-do="file" data-value="${p}" title="${p}${fileType}" aria-label="${label}${fileType}"><span class="tree-glyph" aria-hidden="true">${kind.glyph}</span><span class="tree-name">${label}</span></button><button type="button" tabindex="0" class="attach tree-attach" data-do="add" data-value="${p}" title="Добавить в запрос" aria-label="Прикрепить ${label}">${icon('Plus', 14)}</button></li>`
       })
       .join('')
-  $('#tree').innerHTML = walk(tree) || '<div class="empty-note">В проекте пока нет файлов</div>'
+    return `<ul class="tree-list" role="list" ${depth === 0 ? 'aria-label="Файлы проекта"' : ''}>${entries}</ul>`
+  }
+  root.innerHTML = tree.size ? walk(tree) : '<div class="empty-note">В проекте пока нет файлов</div>'
+  // Keep focus on the same disclosure, file, or attachment after a re-render.
+  if (focus?.[0] && focus[1] && !side.classList.contains('collapsed')) {
+    const [action, path] = focus
+    const target = root.querySelector(`[data-do="${CSS.escape(action)}"][data-value="${CSS.escape(path)}"]`)
+    // The secondary button becomes visible when its file row owns focus.
+    if (action === 'add') target?.previousElementSibling?.focus({ preventScroll: true })
+    target?.focus({ preventScroll: true })
+  }
 }
 let scanID = 0
 async function refresh(initial = false) {
@@ -1006,7 +1045,6 @@ function leaveRun() {
   renderControls()
 }
 function newChat() {
-  desktopNext = ''
   leaveRun()
   ++chatRequest
   switchChat(null)
@@ -1040,7 +1078,6 @@ async function refreshJobs(background = false) {
   }
 }
 async function loadChat(id) {
-  desktopNext = ''
   if (!id) return newChat()
   if (!liveView?.background || !liveView.id) idle()
   const req = ++chatRequest
@@ -1071,7 +1108,6 @@ function init(data) {
   if (!remote && !previewQuery.has('layout')) {
     editorPreviewRequested = ['editor','black'].includes(state.settings.layout)
     side.classList.toggle('editor-preview', editorPreviewRequested)
-    document.documentElement.classList.toggle('editor-preview-black', state.settings.layout === 'black')
   }
   if (remote && state.settings) {
     let theme
@@ -1372,7 +1408,7 @@ function renderTabs() {
     .map((path) => {
       const active = currentFile?.path === path
       const label = tabs.some((p) => p !== path && nameOf(p) === nameOf(path)) ? path : nameOf(path)
-      return `<div class="fileTab ${active ? 'current' : ''} ${dirtyFiles.has(path) ? 'modified' : ''}"><button data-do="tab" data-value="${esc(path)}" aria-pressed="${active}" title="${esc(path)}">${fileIcon(path)}<span class="truncate">${esc(label)}</span></button>${btn('closeTab', 'X', 'Закрыть ' + nameOf(path), path)}</div>`
+      return `<div class="fileTab ${active ? 'current' : ''} ${dirtyFiles.has(path) ? 'modified' : ''}"><button data-do="tab" data-value="${esc(path)}" aria-pressed="${active}" title="${esc(path)}">${treeFileKind(path).glyph}<span class="truncate">${esc(label)}</span></button>${btn('closeTab', 'X', 'Закрыть ' + nameOf(path), path)}</div>`
     })
     .join('')
   if (!currentFile)
@@ -1466,7 +1502,7 @@ function showFile(edit = false, draft = null) {
     </div>`
   $('#fileInfo').innerHTML = `<button id="coordinates" data-do="line" title="Перейти к строке (⌃G)"></button>
     <div class="spacer"></div><span class="encoding">UTF-8</span><span class="encoding">${content.includes('\r\n') ? 'CRLF' : 'LF'}</span>
-    <button data-do="symbols" title="Перейти к символу (⌘⇧O)">${fileIcon(path)}${languageFor(path)[1]}</button>`
+    <button data-do="symbols" title="Перейти к символу (⌘⇧O)">${treeFileKind(path).glyph}${languageFor(path)[1]}</button>`
   drawer
     .querySelector('[data-do=map]')
     .setAttribute('aria-pressed', String(!side.classList.contains('no-map')))
@@ -1754,6 +1790,63 @@ function paintTurnPhase(node, turn, review = null) {
   const [phase, label] = agentTurnPhase(turn, review, activity) || ['', '']
   if (status.dataset.phase !== phase) status.dataset.phase = phase
   if (status.textContent !== label) status.textContent = label
+  const ear = node.querySelector('.agentCloud')
+  if (ear) {
+    const view = liveView?.task === turn ? liveView : null
+    drawEar(ear, cloudExpression(phase, activity, view, turn))
+  }
+}
+const earUri = svg => 'data:image/svg+xml;base64,' + svg
+const earStyles = {
+  idle: [earUri(earIdle)],
+  thinking: [earUri(earThinkingStill), earUri(earThinking)],
+  checking: [earUri(earCheckingStill), earUri(earChecking)],
+  relief: [earUri(earRelief)],
+}
+function drawEar(portrait, expression) {
+  if (portrait.dataset.expression === expression) return
+  const [still, animated] = earStyles[expression]
+  const source = portrait.querySelector('source')
+  if (animated) {
+    source.srcset = animated
+    source.media = '(prefers-reduced-motion: no-preference)'
+  } else {
+    source.media = 'not all'
+    source.removeAttribute('srcset')
+  }
+  portrait.querySelector('img').src = still
+  portrait.dataset.expression = expression
+}
+const earPortrait = `<picture class="agentCloud" data-expression="idle" aria-hidden="true"><source media="not all"><img src="${earStyles.idle[0]}" width="22" height="22" alt="" draggable="false"></picture>`
+// These are references to files in the project, not hosted attachments.
+function messageFile(path, counts) {
+  if (typeof path !== 'string' || /^[a-z][a-z0-9+.-]*:/i.test(path) ||
+      /[\\\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(path) ||
+      path.split('/').some((part) => !part || part === '.' || part === '..')) {
+    return `<span class="sentFile">${icon('File', 18)}Вложение недоступно</span>`
+  }
+  const filename = nameOf(path)
+  const label = counts.get(filename) > 1 ? path : filename
+  const suffix = filename.match(/\.([a-z0-9]{1,10})$/i)?.[1]?.toUpperCase() || ''
+  const image = /^(PNG|JPE?G|GIF|WEBP|AVIF|HEIC|HEIF|TIFF?|BMP|ICO|SVG)$/.test(suffix)
+  const binary = image || /^(PDF|DOCX?|XLSX?|PPTX?|ZIP|GZ|WOFF2?|TTF)$/.test(suffix)
+  const type = suffix || 'Файл проекта'
+  const glyph = binary ? icon(image ? 'Image' : 'FileText', 18) : fileIcon(path)
+  const body = `<span class="sentGlyph" aria-hidden="true">${glyph}</span><span class="sentName"><bdi>${esc(label)}</bdi><small>${esc(type)}${binary ? ' · ' + 'Без предпросмотра' : ''}</small></span>`
+  if (binary) return `<span class="sentFile">${body}</span>`
+  return `<button type="button" class="sentFile" data-do="file" data-value="${esc(path)}" aria-label="Открыть файл проекта: ${esc(label)}">${body}</button>`
+}
+function userMessage(turn) {
+  const files = Array.isArray(turn.files) ? turn.files : []
+  const counts = new Map()
+  for (const path of files) {
+    if (typeof path !== 'string') continue
+    const name = nameOf(path)
+    counts.set(name, (counts.get(name) || 0) + 1)
+  }
+  const cards = files.length ? `<div class="sentFiles">${files.map((p) => messageFile(p, counts)).join('')}</div>` : ''
+  const prompt = turn.prompt ? `<span class="userPrompt" dir="auto">${esc(turn.prompt)}</span>` : ''
+  return `<div class="userBubble"><span class="turnAuthor">Вы</span>${cards}${prompt}</div>`
 }
 const pageSize = 16
 let historyStart = 0
@@ -1782,10 +1875,8 @@ function olderPage() {
     const resume = t.mode === 'agent' && i === chat.turns.length - 1 && (interrupted || ['incomplete', 'failed', 'rolled_back'].includes(t.outcome))
     const agentTimeline = editorPreviewRequested && t.mode === 'agent'
     node.className = agentTimeline ? 'turn agentTurn' : 'turn'
-    const userPrompt = agentTimeline
-      ? `<span class="turnAuthor">Вы</span><span class="userPrompt">${esc(t.prompt)}</span>` : esc(t.prompt)
-    node.innerHTML = `<div class="user"><div>${userPrompt}</div>${t.files.length ? `<div class="tags">${t.files.map((f) => `<button class="tag" data-do="file" data-value="${esc(f)}">${fileIcon(f)}<span class="truncate">${esc(nameOf(f))}</span></button>`).join('')}</div>` : ''}</div>
-      <div class="byline line">${agentTimeline ? '<span class="turnAuthor">EarCode</span><span class="turnState" role="status"></span>' : '<span class="mark"></span>EarCode'}<button data-do="responseInfo" data-value="${i}" title="Сведения о модели"${agentTimeline ? ' aria-label="Сведения о модели"' : ''}><span class="truncate">${esc(modelName(t.reported_model || t.model))}</span>${icon('ChevronDown', 12)}</button></div>
+    node.innerHTML = `<div class="user">${userMessage(t)}</div>
+      <div class="byline line">${agentTimeline ? (earEnabled ? earPortrait : '') + '<span class="turnAuthor">EarCode</span><span class="turnState" role="status"></span>' : '<span class="mark"></span>EarCode'}<button data-do="responseInfo" data-value="${i}" title="Сведения о модели"${agentTimeline ? ' aria-label="Сведения о модели"' : ''}><span class="truncate">${esc(modelName(t.reported_model || t.model))}</span>${icon('ChevronDown', 12)}</button></div>
       <div class="compactInfo">${compactInfo(t)}</div><div class="steps">${stepHistory(t.steps, groups)}</div>${editLink(t)}${proof(t)}
       <div class="prose"></div><div class="progress"></div>
       ${!busy && t.disconnected ? `<div class="notice taskNotice" tabindex="-1">Задача может ещё выполняться. Переподключение не отправит запрос заново.${btn('reconnectRun', 'RotateCcw', 'Переподключиться к задаче', i, 'Переподключиться')}</div>` : t.error || interrupted ? `<div class="notice taskNotice" tabindex="-1">${interrupted && !t.error ? 'Задача прервана. Проверьте состояние файлов перед продолжением.' : esc(message(t.error))}${resume ? btn('resume', 'RotateCcw', 'Подготовить продолжение', i, 'Подготовить продолжение') + '<small class="continuationHint">Черновик откроется в поле ввода. Задача не запустится сама.</small>' : btn('retry', 'RotateCcw', 'Вернуть запрос в поле ввода', i, 'Повторить')}</div>` : ''}
@@ -2114,12 +2205,9 @@ async function send(confirmed = '', remember = false) {
   const allowUntested = autonomous && !remote && $('#withoutTests').checked
   $('#withoutTests').checked = false
   const afterTurn = $('#startAfter').hidden ? undefined : $('#startAfter').value || undefined
-  if (desktopNext && afterTurn) throw Error('Для компьютера выберите запуск сразу')
-  const desktop = desktopEligible() ? desktopNext || undefined : undefined
-  desktopNext = ''
-  return runView({prompt, desktop, confirmed, remember, target, sharing: shareNext, allowUntested, afterTurn})
+  return runView({prompt, confirmed, remember, target, sharing: shareNext, allowUntested, afterTurn})
 }
-async function runView({prompt, desktop, confirmed, remember, target, source, sharing, allowUntested, afterTurn}) {
+async function runView({prompt, confirmed, remember, target, source, sharing, allowUntested, afterTurn}) {
   ++chatRequest
   const view = liveView = {
     background: !!source || (!remote && !state.private && state.settings.mode === 'agent'),
@@ -2170,7 +2258,6 @@ async function runView({prompt, desktop, confirmed, remember, target, source, sh
       'send',
       {
         background: view.background,
-        desktop,
         sharing: view.background && sharing,
         after_turn: view.background ? afterTurn : undefined,
         allow_untested: allowUntested || undefined,
@@ -2841,7 +2928,7 @@ async function act(el) {
           .filter(([k]) => !remote || state.edit || k !== 'agent')
           .map(([k, [ic, l, d]]) => item('chooseMode', l, ic, k, d, k === state.settings.mode))
           .join('') +
-          (desktopEligible() ? item('desktop', 'Компьютер', 'Monitor', '', desktopNext, !!desktopNext) : '') +
+          (desktopEligible() ? item('desktop', 'Компьютер', 'Monitor') : '') +
           ($('#autonomy').hidden
             ? ''
             : '<hr>' + item('autonomy', $('#autonomy').title, 'Zap', '', '', autonomous)),
@@ -2991,12 +3078,17 @@ async function act(el) {
       {
         const turn = chat.turns[v]
         const restore = () => {
+          if (turn.manual_draft_incomplete)
+            return toast('Не удалось прочитать сохранённые уточнения. Текущий черновик не изменён.')
           attachments = turn.files.slice()
           tags()
           const updates = turn.steps.filter((s) => s.kind === 'instruction').map((s) => s.result)
-          const brief = [turn.prompt, ...updates].join('\n\n')
+          const recovered = turn.manual_draft_tail || []
+          const brief = [turn.prompt, ...updates, ...recovered].join('\n\n')
           setPrompt(op === 'resume' ? 'Продолжи задачу. Сначала проверь текущее состояние файлов и незавершённые шаги.\n\n' + brief : brief)
-          if (turn.steps.some((s) => s.kind === 'instruction' && s.state === 'skipped'))
+          if (recovered.length)
+            toast('Сохранённые уточнения добавлены в черновик. Их доставку до прерывания нельзя подтвердить.')
+          else if (turn.steps.some((s) => s.kind === 'instruction' && s.state === 'skipped'))
             toast('Уточнения, которые не были переданы модели, включены в черновик для вашей проверки.')
         }
         if (input.value || attachments.length)
@@ -3105,14 +3197,14 @@ document.addEventListener('keydown', (e) => {
     web.mode(['code', 'canvas', 'web'][+key - 1])
     return
   }
-  const treeRow = e.target.closest('#tree .row')
+  const treeRow = e.target.closest('#tree .tree-item')
   if (
     treeRow &&
     e.target === treeRow &&
     ['arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'home', 'end', ' '].includes(key)
   ) {
     e.preventDefault()
-    const rows = $$('#tree .row')
+    const rows = $$('#tree .tree-item')
     const index = rows.indexOf(treeRow)
     const path = treeRow.dataset.value
     const folder = treeRow.dataset.do === 'folder'

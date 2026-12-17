@@ -11,7 +11,9 @@ stage=$(mktemp -d "$PWD/target/export-XXXXXX")
 trap 'if [[ -n "${stage:-}" && "$stage" == "$PWD"/target/* ]]; then rm -rf "$stage"; fi' EXIT
 disk="$stage/image"
 mkdir "$disk"
-ditto "$app" "$disk/EARAI.app"
+# The installable image uses the product name. Established updater versions
+# still require EARAI.app as the ZIP root, and keep the existing install path.
+ditto "$app" "$disk/EarCode.app"
 ln -s /Applications "$disk/Applications"
 cp README.md README.en.md LAB.md RELEASE.md "$disk/"
 mkdir -p "$disk/docs"
@@ -19,7 +21,7 @@ cp docs/RC7.md docs/RC12.md docs/RC15.md docs/RC19.md docs/WORKSPACE.md docs/age
 dmg="EARAI-$version-macOS-arm64-local.dmg"
 binary=EARAI-macOS-arm64-local.zip
 source=EARAI-source.zip
-hdiutil create -quiet -volname EARAI -srcfolder "$disk" -format UDZO -o "$stage/$dmg"
+hdiutil create -quiet -volname EarCode -srcfolder "$disk" -format UDZO -o "$stage/$dmg"
 hdiutil verify -quiet "$stage/$dmg"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$stage/$binary"
 # Only reproducible sources and manuals. Never export profiles, caches, Git or recordings.

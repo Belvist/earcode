@@ -7,6 +7,9 @@
 @property(strong) NSURL *url;
 @property BOOL hasDrafts;
 @property BOOL english;
+@property BOOL workspaceLoaded;
+@property(strong) WKNavigation *workspaceLoad;
+@property(strong) NSStackView *loadNotice;
 @end
 
 @implementation EARAI
@@ -51,14 +54,75 @@
     self.web=[[WKWebView alloc] initWithFrame:frame configuration:config];
     self.web.navigationDelegate=self;
     self.window.contentView=self.web;
-    [self.web loadRequest:[NSURLRequest requestWithURL:self.url]];
+    self.english = ![NSLocale.preferredLanguages.firstObject hasPrefix:@"ru"];
+    [self retryWorkspace:nil];
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {return NO;}
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)visible {
-    if (!visible) [self.window makeKeyAndOrderFront:nil];
-    return YES;
+    // This is a user-initiated Dock/Finder reopen. "Visible" can include
+    // an obscured window; the user's intention is to see the workspace.
+    NSWindow *window = self.window;
+    if (!window) return YES; // Let AppKit finish the initial launch.
+    if (sender.isHidden) [sender unhide:nil];
+    if (window.isMiniaturized) [window deminiaturize:nil];
+    [window makeKeyAndOrderFront:nil];
+    // Never steal focus from a project-picker or confirmation sheet.
+    [window.attachedSheet makeKeyAndOrderFront:nil];
+    return NO; // The existing single workspace handled this reopen.
+}
+// A WK process can die without ever producing a JS/UI error. Render recovery
+// natively, and never replay a chat message, grant, or tool call. Retry just GETs
+// the original ephemeral loopback owner URL; never log or display that URL.
+- (void)retryWorkspace:(id)sender {
+    [self.loadNotice removeFromSuperview];
+    self.loadNotice = nil;
+    self.workspaceLoaded = NO;
+    self.workspaceLoad = [self.web loadRequest:[NSURLRequest requestWithURL:self.url]];
+}
+- (void)showLoadNotice {
+    if (self.loadNotice) return;
+    NSTextField *title = [NSTextField labelWithString:self.english ? @"The workspace isn’t responding" : @"Рабочая область не отвечает"];
+    title.font = [NSFont systemFontOfSize:16 weight:NSFontWeightSemibold];
+    NSTextField *detail = [NSTextField labelWithString:self.english ? @"Reopen the workspace without resending your task." : @"Можно открыть рабочую область заново, не отправляя задачу повторно."];
+    NSButton *retry = [NSButton buttonWithTitle:self.english ? @"Reload workspace" : @"Открыть заново" target:self action:@selector(retryWorkspace:)];
+    NSStackView *notice = [NSStackView stackViewWithViews:@[title, detail, retry]];
+    notice.orientation = NSUserInterfaceLayoutOrientationVertical;
+    notice.alignment = NSLayoutAttributeCenterX;
+    notice.spacing = 10;
+    notice.edgeInsets = NSEdgeInsetsMake(18, 18, 18, 18);
+    notice.translatesAutoresizingMaskIntoConstraints = NO;
+    notice.wantsLayer = YES;
+    notice.layer.backgroundColor = self.window.backgroundColor.CGColor;
+    notice.layer.cornerRadius = 12;
+    [self.web addSubview:notice];
+    [NSLayoutConstraint activateConstraints:@[
+        [notice.centerXAnchor constraintEqualToAnchor:self.web.centerXAnchor],
+        [notice.centerYAnchor constraintEqualToAnchor:self.web.centerYAnchor]
+    ]];
+    self.loadNotice = notice;
+}
+- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+    if (navigation != self.workspaceLoad) return;
+    self.workspaceLoaded = YES;
+    [self.loadNotice removeFromSuperview];
+    self.loadNotice = nil;
+}
+- (void)workspaceLoadFailed:(WKNavigation *)navigation error:(NSError *)error {
+    if (navigation != self.workspaceLoad || self.workspaceLoaded) return;
+    if ([error.domain isEqualToString:NSURLErrorDomain] && error.code == NSURLErrorCancelled) return;
+    [self showLoadNotice];
+}
+- (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self workspaceLoadFailed:navigation error:error];
+}
+- (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self workspaceLoadFailed:navigation error:error];
+}
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+    self.workspaceLoaded = NO;
+    [self showLoadNotice];
 }
 - (BOOL)confirmDiscard {
     if (!self.hasDrafts) return YES;

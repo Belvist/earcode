@@ -27,7 +27,7 @@
 | Linux · x86-64 | **[tar.gz · x86-64](https://github.com/Belvist/earcode/releases/download/v0.3.3/EARAI-0.3.3-linux-x86_64.tar.gz)** | [Web server](#linux-arm64-and-x86-64) |
 | Linux · ARM64 | **[tar.gz · ARM64](https://github.com/Belvist/earcode/releases/download/v0.3.3/EARAI-0.3.3-linux-arm64.tar.gz)** | [Web server](#linux-arm64-and-x86-64) |
 
-[SHA256SUMS](https://github.com/Belvist/earcode/releases/download/v0.3.3/SHA256SUMS) · [Source ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.3/EARAI-source.zip) · [macOS updater ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.3/EARAI-macOS-arm64-local.zip) · [0.3.3 build checks](https://github.com/Belvist/earcode/actions/runs/49886740430)
+[SHA256SUMS](https://github.com/Belvist/earcode/releases/download/v0.3.3/SHA256SUMS) · [Source ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.3/EARAI-source.zip) · [macOS updater ZIP](https://github.com/Belvist/earcode/releases/download/v0.3.3/EARAI-macOS-arm64-local.zip)
 
 **Already installed?** Open **Settings → Updates**. Version 0.3.3 keeps the old EARAI filenames, `earai` command and profile directory for compatibility.
 
@@ -67,17 +67,19 @@ Switch between up to three active chats above the conversation. Run tasks in par
 
 ## Installation on Apple Silicon
 
-Use macOS 13.5 or later. Close older versions before sharing the same profile. The DMG contains a locally signed app for evaluation. Copy `EARAI.app` to Applications. This build bundles Node.js, Chromium Headless Shell and Playwright. Docker with local images is required for Lab and agent commands. The editor and chat can run without Docker.
+Use macOS 13.5 or later. Close older versions before sharing the same profile. The DMG contains a locally signed app for evaluation. Copy `EarCode.app` to Applications. This build bundles Node.js, Chromium Headless Shell and Playwright. Docker with local images is required for Lab and agent commands. The editor and chat can run without Docker.
 
 ## First task
 
-1. Launch `EARAI.app`. Click **English** in the welcome screen, or use **⌘, → Интерфейс → Язык · Language → English → Сохранить**. A new profile opens Playground with a discount bug and two tests. Save any open drafts before switching languages. Use **⌘O** to select a small project you trust.
+1. Launch EarCode. Click **English** in the welcome screen, or use **⌘, → Интерфейс → Язык · Language → English → Сохранить**. A new profile opens Playground with a discount bug and two tests. Save any open drafts before switching languages. Use **⌘O** to select a small project you trust.
 2. Open **Settings → Models**. Pick a running local service, click **Check**, select a model ID and save. The Qwen4 shortcut requires a separate local driver. LM Studio and Ollama must already be serving their OpenAI-compatible endpoints.
 3. Open a file. Select the relevant code and add it to a new chat. Start with **Plan** and ask “Where does this value come from? Propose a regression test before changing it.” Switch to **Agent** to approve a specific patch. Use **Chat** for questions with only your supplied context.
 4. Inspect the diff, current file and full command before approving. Use a disposable checkout. Approved agent commands run on a disposable offline Docker snapshot. The manual terminal still runs as your account. For untrusted projects disable agent commands in **Security**. Automatic undo only covers file-tool edits whose contents still match.
 5. To test a site, press **⌘3**, enter a URL, then enable agent access in the browser toolbar for one request. In manual mode, each action needs approval. Avoid entering secrets.
 
 ## Updates and recovery
+
+The built-in updater keeps the existing application path, including the old filename `EARAI.app`. To install under the new name, quit the old copy and install `EarCode.app` from the DMG. Do not run both copies with the same profile. Computer Use is disabled in this version and does not require Accessibility permission.
 
 - **Settings → Updates** checks GitHub for newer packages for this platform with a SHA256SUMS file. Save drafts first. An update preserves the profile. macOS keeps an adjacent `.old-….app` copy. Linux keeps an `earai.previous-…` executable and requires manual restart. Quit EarCode before switching back. A checksum from the same release does not authenticate the publisher.
 - **Restore settings** swaps the last two saved engine configurations. This excludes keys, project permissions and browser-local font size. The editor can undo one manual save per file for up to 12 files in the current project session. The Changes panel handles agent edits separately. Both require matching file contents.

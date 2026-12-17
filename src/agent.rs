@@ -1,6 +1,6 @@
 mod live;
 mod progress;
-pub(crate) use live::Inbox;
+pub(crate) use live::{Inbox, manual_draft_tail};
 mod recall;
 pub(crate) mod recovery;
 pub(crate) use crate::transaction::{

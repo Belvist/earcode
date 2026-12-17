@@ -338,6 +338,79 @@ export function fileIcon(path) {
     : icon('File', 15)
   return `<i class="fileicon">${glyph}</i>`
 }
+// These are fixed source identifiers, never raw filenames. The definitions in
+// language-logos.js are mounted once, even for a very large expanded tree.
+function languageLogo(id) {
+  return `<svg aria-hidden="true" class="language-logo" data-language="${id}" width="17" height="17" viewBox="0 0 128 128"><use href="#ec-${id}"/></svg>`
+}
+const treeKinds = new Map()
+function register(suffixes, name, glyph) {
+  for (const ext of suffixes.split(' ')) treeKinds.set(ext, { name, glyph })
+}
+for (const [suffixes, name, logo] of [
+  ['js cjs mjs', 'JavaScript', 'javascript'],
+  ['ts cts mts', 'TypeScript', 'typescript'],
+  ['jsx', 'JavaScript JSX', 'react'],
+  ['tsx', 'TypeScript JSX', 'react'],
+  ['py pyw pyi', 'Python', 'python'],
+  ['rs', 'Rust', 'rust'],
+  ['htm html', 'HTML', 'html5'],
+  ['css', 'CSS', 'css3'],
+  ['bash', 'Bash', 'bash'],
+  ['vue', 'Vue', 'vuejs'],
+  ['swift', 'Swift', 'swift'],
+  ['go', 'Go', 'go-wordmark'],
+  ['cc cpp cxx hpp hxx', 'C++', 'cplusplus'],
+  ['c', 'C', 'c'],
+  ['cs', 'C#', 'csharp'],
+  ['java', 'Java', 'java'],
+  ['kt kts', 'Kotlin', 'kotlin'],
+  ['zig', 'Zig', 'zig'],
+  ['rb', 'Ruby', 'ruby'],
+  ['lua', 'Lua', 'lua'],
+  ['php', 'PHP', 'php'],
+  ['dart', 'Dart', 'dart'],
+  ['ex exs', 'Elixir', 'elixir'],
+  ['jl', 'Julia', 'julia'],
+  ['r', 'R', 'r'],
+  ['hs', 'Haskell', 'haskell'],
+  ['svelte', 'Svelte', 'svelte'],
+  ['scala', 'Scala', 'scala'],
+]) register(suffixes, name, languageLogo(logo))
+
+// Generic formats and ambiguous extensions should not imply a particular vendor.
+for (const [suffixes, name, symbol] of [
+  ['json webmanifest', 'JSON', 'FileJson'],
+  ['yaml yml', 'YAML', 'FileCog'],
+  ['toml', 'TOML', 'FileCog'],
+  ['csv', 'CSV', 'Table2'],
+  ['sql', 'SQL', 'Database'],
+  ['xml', 'XML', 'CodeXml'],
+  ['md markdown', 'Markdown', 'FileText'],
+  ['sh zsh', 'Shell', 'SquareTerminal'],
+  ['h', 'C/C++', 'FileCode'],
+  ['m', 'Objective-C', 'FileCode'],
+]) register(suffixes, name, icon(symbol, 16, 'format-' + suffixes.split(' ')[0]))
+
+const treeNamedKinds = new Map([
+  ['package.json', 'npm · JSON'],
+  ['package-lock.json', 'npm lockfile · JSON'],
+  ['cargo.toml', 'Cargo · TOML'],
+  ['cargo.lock', 'Cargo lockfile · TOML'],
+  ['dockerfile', 'Dockerfile'],
+  ['makefile', 'Makefile'],
+])
+export function treeFileKind(path) {
+  const file = nameOf(path).toLowerCase()
+  const dot = file.lastIndexOf('.')
+  const ext = dot > 0 ? file.slice(dot + 1) : ''
+  if (specialFiles.has(file)) return { name: treeNamedKinds.get(file) || '', glyph: fileIcon(path) }
+  const known = treeKinds.get(ext)
+  if (known) return known
+  if (extensions.has(ext)) return { name: ext.toUpperCase(), glyph: fileIcon(path) }
+  // Bare names and unfamiliar extensions do not imply a language.
+  return { name: '', glyph: icon('File', 15) }
+}
 export function highlight(text, lang) {
   if (text.length > 90000 || !lang || !hljs.getLanguage(lang)) return esc(text)
   try {

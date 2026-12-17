@@ -16,6 +16,7 @@ function translate(source) {
 const options = {
   entryPoints: ['ui/app.js'],
   bundle: true,
+  loader: { '.svg': 'base64' },
   target: ['safari16', 'chrome110'],
   legalComments: 'eof',
   minify: true,

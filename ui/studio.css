@@ -2453,13 +2453,22 @@ header #find {
   --work-round: 11px;
 }
 :root.dark {
-  /* Graphite chrome: luminance separates layers; hues remain for code and status. */
-  --work-chrome: #151515;
-  --work-pane: #202020;
-  --work-surface: #292929;
-  --work-active: #363636;
+  /* One neutral-black appearance for every layout and system-dark. Separate
+     working surfaces by a little luminance, without changing status colors. */
+  --work-chrome: #000;
+  --work-pane: #0d0d0d;
+  --work-surface: #1b1b1b;
+  --work-active: #2b2b2b;
+  --work-composer: #2b2b2b;
+  --classic-composer: #292929;
+  --classic-composer-focus: #363636;
   --work-action: #ededed;
   --work-action-text: #202020;
+  --bg: var(--work-chrome);
+  --side: var(--work-chrome);
+  --bar: var(--work-chrome);
+  --panel: #141414;
+  --active-line: #181818;
   --pref-select-arrow: url("data:image/svg+xml,%3Csvg width='16' height='16' viewBox='0 0 16 16' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='m4 6 4 4 4-4' fill='none' stroke='%23a3a3a3' stroke-width='1.65' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   accent-color: var(--work-action);
 }
@@ -2527,13 +2536,13 @@ header #find {
   border-color: transparent;
 }
 #shell #composeWrap #composer {
-  background: var(--work-surface);
+  background: var(--classic-composer, var(--work-surface));
   border-color: transparent;
   border-radius: var(--work-round);
 }
 #shell #composeWrap #composer:focus-within {
   border-color: transparent;
-  background: var(--work-active);
+  background: var(--classic-composer-focus, var(--work-active));
 }
 #shell #composeWrap #bar #send { border-radius: var(--work-soft); }
 #shell #reviewNotice:not([hidden]) {
@@ -2698,16 +2707,76 @@ header #find {
 #shell #side { box-shadow: none; }
 #shell #side :is(.explorerTitle, #taskTools) button { border-radius: var(--work-soft); }
 #shell #side #linkTasks[aria-pressed='true'] { background: var(--work-active); box-shadow: none; }
-#shell #tree { padding-inline: 6px; }
-#shell #tree .row {
-  min-height: 26px;
+#shell #tree { padding-inline: 6px; overflow-x: hidden; }
+#shell #tree .tree-list { margin: 0; padding: 0; list-style: none; }
+#shell #tree .tree-node {
+  --tree-shift: calc(var(--tree-depth, 0) * 12px);
+  --tree-disclosure: 15px;
+  --tree-action: 25px;
+  position: relative;
+}
+#shell #tree .tree-item {
+  min-height: 27px;
   border-radius: var(--work-soft);
   margin-block: 1px;
+  padding-inline: calc(4px + var(--tree-shift)) 5px;
+  gap: 0;
 }
-#shell #tree .row::before { content: none; }
-#shell #tree .row:is(.selected, :hover) { background: var(--work-active); }
-#shell #tree .row:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
-#shell #tree .row .attach { padding: 3px; border-radius: var(--work-soft); }
+#shell #tree .tree-item::before { content: none; }
+#shell #tree .tree-item .tree-arrow {
+  width: var(--tree-disclosure);
+  height: 13px;
+  margin: 0;
+  color: var(--muted);
+}
+#shell #tree .tree-item .tree-glyph {
+  flex: 0 0 20px;
+  display: grid;
+  place-items: center;
+  margin-inline-end: 6px;
+  color: var(--muted);
+}
+/* Let WebKit use the full remaining row, not a subpixel-tight text box. */
+#shell #tree .tree-name { flex: 1; min-width: 0; }
+#shell #tree .tree-item .folder { fill: none; stroke: currentColor; }
+#shell #tree .tree-folder { font-weight: 640; }
+#shell #tree .tree-folder:is([aria-expanded='true'], .has-current) :is(.tree-glyph, .tree-name) { color: var(--text); }
+#shell #tree .tree-item.file {
+  padding-inline: calc(4px + var(--tree-shift) + var(--tree-disclosure)) var(--tree-action);
+}
+/* Scope brand treatments to file navigation. Keep composer attachments neutral. */
+#shell .language-logo[data-language='rust'] { fill: var(--text); }
+#shell .language-logo:is([data-language='go-wordmark'], [data-language='php']) { width: 20px; height: 20px; }
+/* Some original marks have dark paint intended for white backgrounds. */
+:root.dark #shell .language-logo[data-language='bash'] { filter: brightness(3.8); }
+:root.dark #shell .language-logo:is([data-language='java'], [data-language='haskell']) { filter: brightness(1.85); }
+:root.dark #shell .language-logo[data-language='lua'] { filter: brightness(1.65); }
+@media (max-width: 375px) {
+  #shell #fileInfo button[data-do='symbols'] > svg { display: none; }
+}
+#shell #tree .tree-item.selected { font-weight: 580; }
+#shell #tree .tree-item:is(.selected, :hover) { background: var(--work-active); }
+#shell #tree :is(.tree-item, .tree-attach):focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+}
+#shell #tree .tree-attach {
+  position: absolute;
+  inset: 2px 2px 2px auto;
+  width: calc(var(--tree-action) - 4px);
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: var(--work-soft);
+  color: var(--muted);
+  visibility: hidden;
+}
+#shell #tree .tree-file-row:is(:hover, :focus-within) > .tree-attach { visibility: visible; }
+#shell #tree .tree-attach:is(:hover, :focus-visible) { background: var(--work-surface); color: var(--text); }
+@media (max-width: 960px), (pointer: coarse) {
+  #shell #tree .tree-node { --tree-action: 31px; }
+  #shell #tree .tree-attach { visibility: visible; }
+}
 #shell #outline .symbol { border-radius: var(--work-soft); }
 #shell #room .chatHead { gap: 3px; }
 #shell #room .chatHead > button {
@@ -3008,24 +3077,6 @@ header #find {
   }
 }
 
-/* Keep the explicit owner-only black palette at every width. The desktop
-   preview layout has its own width checks; saved theme and paired UI are unchanged. */
-:root.dark.editor-preview-black {
-  --work-chrome: #000;
-  --work-pane: #101010;
-  --work-surface: #1b1b1b;
-  --work-composer: #2b2b2b;
-  --work-active: #2b2b2b;
-  --bg: #101010;
-  --side: #000;
-  --bar: #000;
-  --panel: #191919;
-  --active-line: #181818;
-}
-:root.dark.editor-preview-black body {
-  background: var(--work-chrome);
-}
-
 /* An owner-preview agent turn is a short chronological record. The native
    disclosures still expose logs and the complete diff; only its layout changes. */
 #shell.editor-preview:not(.code-only) #room {
@@ -3085,6 +3136,13 @@ header #find {
   gap: 10px;
   margin: 0 0 5px;
 }
+/* Ear is a decorative portrait; the accessibility status remains text. */
+#shell.editor-preview #room #messages .agentTurn > .byline .agentCloud {
+  flex: 0 0 22px;
+  margin-inline-end: -5px;
+  pointer-events: none;
+}
+#shell.editor-preview .agentCloud img { display: block; }
 #shell.editor-preview #room #messages .agentTurn > .byline .turnAuthor {
   flex: none;
 }
@@ -3230,4 +3288,164 @@ header #find {
 #popup[data-visual-viewport] {
   max-width: var(--preview-popup-width);
   max-height: min(60vh, var(--preview-popup-height));
+}
+
+/* One hierarchy for conversation text. Code and the input keep their own metrics. */
+#shell #messages {
+  --thread-meta: 12px;
+  --thread-user: 13px;
+  --thread-answer: 14px;
+  font-family: Onest, var(--ui);
+}
+#shell #room #messages .turn > .prose {
+  font-size: var(--thread-answer);
+  line-height: 22px;
+}
+#shell:not(.code-only) #room #messages .turn > .user > .userBubble:first-child {
+  display: block;
+  width: fit-content;
+  min-width: min(96px, 100%);
+  max-width: min(91%, 34rem);
+  margin-inline-start: auto;
+  padding: 10px 14px;
+  text-align: start;
+  white-space: normal;
+  border-radius: 17px;
+  background: var(--work-active);
+  font-size: var(--thread-user);
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+:root.dark #shell:not(.code-only) #room #messages .turn > .user > .userBubble:first-child {
+  background: color-mix(in srgb, var(--work-chrome) 86%, var(--text));
+}
+#shell #messages .userBubble :is(.turnAuthor, .sentName small) {
+  display: block;
+  color: var(--muted);
+  font-size: var(--thread-meta);
+  font-weight: 500;
+  line-height: 17px;
+}
+#shell #messages .userBubble .turnAuthor { padding-block-end: 3px; }
+#shell #messages .userBubble .userPrompt {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+#shell #messages .userBubble .sentFiles + .userPrompt { margin-block-start: 8px; }
+#shell #messages .userBubble .sentFiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+#shell #messages .userBubble .sentFile {
+  display: flex;
+  flex: 1 1 124px;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 5px 9px;
+  border-radius: 11px;
+  background: var(--work-pane);
+  text-align: start;
+  white-space: normal;
+}
+#shell #messages .userBubble .sentGlyph {
+  display: grid;
+  place-items: center;
+  flex: 0 0 18px;
+}
+#shell #messages .userBubble .sentName {
+  display: block;
+  min-width: 0;
+  font-weight: 550;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+#shell #messages .userBubble button.sentFile:hover { background: var(--work-surface); }
+#shell #messages .userBubble button.sentFile:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+}
+
+/* Apply the bundled Cyrillic/Latin Onest faces consistently in Settings. */
+#modal:has(#preferences) {
+  font-family: Onest, var(--ui);
+  letter-spacing: normal;
+}
+#modal:has(#preferences) h2 { font-size: 18px; font-weight: 600; letter-spacing: normal; }
+#preferences h3 { font-weight: 600; letter-spacing: normal; }
+#preferences :is(nav button, select, input:not([type='checkbox'], [type='range']), .prefControl button) {
+  border-radius: var(--work-round);
+}
+#preferences :is(label, .prefControl, .prefActions) { overflow-wrap: anywhere; }
+#preferences label.optionRow > span { min-width: 0; overflow-wrap: anywhere; }
+#preferences #sample { max-width: 100%; overflow: auto; }
+@media (min-width: 761px) {
+  #preferences :is(select, input:not([type='checkbox'], [type='range'])) {
+    min-height: 38px;
+  }
+}
+#shell.editor-preview :where(#sourceCode .cm-scroller) {
+  font-size: var(--editorFont, 13px);
+  line-height: max(20px, 1.5em);
+}
+
+/* Browser chrome is an EarCode surface; never restyle the page it displays. */
+:root.dark #shell { --studio: var(--work-chrome); }
+:root.dark #webDeck :is(.webTabsRow, #webNav) {
+  background: var(--work-chrome);
+  border-color: transparent;
+  box-shadow: none;
+}
+:root.dark #webDeck .webTab {
+  height: 27px;
+  margin-inline: 2px;
+  border: 0;
+  border-radius: var(--work-soft);
+}
+:root.dark #webDeck .webTab.showing { background: var(--work-surface); }
+:root.dark #webDeck :is(.webField, #launchPage .webField) {
+  background: var(--work-surface);
+  border: 0;
+  border-radius: var(--work-round);
+  box-shadow: none;
+}
+:root.dark #webDeck :is(button, .webField):focus-visible,
+:root.dark #webDeck .webField:focus-within {
+  outline: 2px solid var(--faint);
+  outline-offset: -2px;
+}
+
+/* Diagnostics uses the same quiet panel layers as Settings. */
+:root.dark #modal:has(#diagnostics) {
+  background: var(--panel);
+  border-color: transparent;
+  padding: clamp(14px, 3vw, 22px);
+  font-family: Onest, var(--ui);
+}
+:root.dark #diagnostics .diagRow {
+  background: var(--work-surface);
+  border: 0;
+  border-radius: var(--work-round);
+  min-width: 0;
+  margin-block: 5px;
+  padding: 8px 11px;
+}
+:root.dark #diagnostics .diagRow svg { flex: none; }
+:root.dark #diagnostics .bottom {
+  gap: 6px;
+  flex-wrap: wrap;
+}
+:root.dark #diagnostics .secondary {
+  background: var(--work-surface);
+  border-color: transparent;
+}
+:root.dark #modal:has(#diagnostics) button:focus-visible {
+  outline: 2px solid var(--faint);
+  outline-offset: 2px;
 }

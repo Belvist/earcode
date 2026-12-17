@@ -51,6 +51,9 @@ export function preferences({
   initial = 0,
 }) {
   const s = state.settings
+  // Existing black-layout profiles keep their saved value. Palette is an
+  // independent theme preference, so the UI presents one Editor layout.
+  const editorLayout = s.layout === 'black' ? 'black' : 'editor'
   const modal = document.querySelector('#modal')
   const $ = (id) => modal.querySelector('#' + id)
   let body, lastSavedJson = null, autosaveTimer, autosaveBusy = false, closing = false
@@ -100,6 +103,15 @@ export function preferences({
     clearTimeout(autosaveTimer)
     while (autosaveBusy && activeDialog()) await new Promise((r) => setTimeout(r, 50))
     if (!activeDialog()) return false
+    // An empty required number is an edit in progress, not a request to save zero.
+    // Read ValidityState without firing 'invalid' or moving the user's focus.
+    const invalid = [...body.querySelectorAll('input[type="number"]')].find(
+      (field) => field.willValidate && !field.validity.valid,
+    )
+    if (invalid) {
+      setSaveState(`Проверьте числовое поле: ${invalid.labels[0]?.textContent.trim() || invalid.id}`, 'error')
+      return false
+    }
     let next
     try {
       next = collectSettings()
@@ -240,7 +252,7 @@ export function preferences({
         )}</select>
         <label for="layoutChoice">Рабочая область</label>
         <select id="layoutChoice">${options([
-          ['classic', 'Классическая'], ['editor', 'Редактор'], ['black', 'Редактор · чёрный']
+          ['classic', 'Классическая'], [editorLayout, 'Редактор']
         ], s.layout || 'classic')}</select>
         <small>При смене вида окно перезагрузится. Сначала сохраните правки и черновики.</small>
         <label for="fontSize">Размер шрифта редактора</label>

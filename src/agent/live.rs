@@ -132,6 +132,55 @@ fn journal_path(
     ))))
 }
 
+// A crashed owner run can leave an acknowledged follow-up in its receipt
+// journal before it enters the chat snapshot. Manual continuation must not
+// silently omit it, even when automatic restart is disabled. This projection
+// is for the owner's draft only: never mark the instruction delivered, mutate
+// the chat, or replay it to a model.
+pub(crate) fn manual_draft_tail(project: &Project, chat: &Chat) -> Result<Vec<String>> {
+    let Some(turn) = chat.turns.last().filter(|turn| {
+        turn.detached
+            && turn.mode == "agent"
+            && (turn.outcome.is_none() || turn.recovered_for_resume)
+    }) else {
+        return Ok(Vec::new());
+    };
+    let Some(path) = journal_path(project, &chat.id, turn.steer_lineage.as_deref())? else {
+        return Ok(Vec::new());
+    };
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    #[derive(Deserialize)]
+    struct Receipt {
+        message_id: String,
+        result: String,
+    }
+    let receipts: Vec<Receipt> = serde_json::from_slice(&bytes)?;
+    ensure!(receipts.len() <= 32, "Invalid receipt journal");
+    let mut represented: std::collections::BTreeSet<String> = turn
+        .steps
+        .iter()
+        .filter(|step| step["kind"] == "instruction")
+        .filter_map(|step| step["message_id"].as_str().map(str::to_owned))
+        .collect();
+    let mut missing = Vec::new();
+    for receipt in receipts {
+        ensure!(
+            Uuid::parse_str(&receipt.message_id)?.to_string() == receipt.message_id
+                && !receipt.result.is_empty()
+                && receipt.result.len() <= 6000,
+            "Invalid receipt"
+        );
+        if represented.insert(receipt.message_id) {
+            missing.push(receipt.result);
+        }
+    }
+    Ok(missing)
+}
+
 fn remove_lineage(project: &Project, chat: &str, lineage: &str) {
     if let Ok(Some(path)) = journal_path(project, chat, Some(lineage)) {
         if !path.exists() && !path.with_extension("json.tmp").exists() {
