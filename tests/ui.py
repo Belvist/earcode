@@ -1,4 +1,5 @@
 """Run after cargo build --release. Uses a disposable project and an in-process model stub."""
+from editor_controls import chat_action, command
 import http.server
 import json
 import os
@@ -84,6 +85,12 @@ with tempfile.TemporaryDirectory() as temporary, http.server.ThreadingHTTPServer
             p.on("dialog",lambda d:d.dismiss())
             p.goto(url)
             def action(name):
+                if name == 'new':
+                    return chat_action(p, name, '#new')
+                if name == 'changes':
+                    return command(p, name, '#changeButton')
+                if name == 'search':
+                    return command(p, name, '#find')
                 p.locator('[data-do="'+name+'"]:visible').first.click()
             def send(text):
                 p.fill('#prompt',text)
@@ -194,12 +201,15 @@ with tempfile.TemporaryDirectory() as temporary, http.server.ThreadingHTTPServer
                 p.locator('.notice').get_by_text('Остановлено',exact=False).or_(p.locator('.notice')).first.wait_for()
                 done()
                 assert 'Project files' not in str(calls[-1])
-                action('workspaceTools')
-                p.click('#termButton')
+                if p.locator('#editorCommands').is_visible():
+                    command(p, 'terminal', '#termButton')
+                else:
+                    action('workspaceTools')
+                    p.click('#termButton')
                 p.fill('#command','printf hello')
                 p.press('#command','Enter')
                 p.wait_for_selector('#termLog:has-text("код 0")')
-                action('terminal')
+                p.locator('#terminal [data-do=terminal]').click()
                 action('search')
                 p.fill('#query','Проверь')
                 p.press('#query','Enter')

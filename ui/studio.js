@@ -286,9 +286,16 @@ export function studio({
     if (target?.tagName === 'BUTTON') mode(target.dataset.surface)
   }
   modes.onclick = onMode
-  new ResizeObserver(([entry]) => {
-    const w = entry.contentRect.width
-    if (side.dataset.surface === 'canvas' && w > 0 && w <= 760) mode(ticket ? 'web' : 'code', false)
+  // Switching surface changes the size of the observed bench. Apply the
+  // switch after the current resize delivery and recheck the latest width.
+  let benchFrame = 0
+  new ResizeObserver(() => {
+    if (benchFrame || side.dataset.surface !== 'canvas') return
+    benchFrame = requestAnimationFrame(() => {
+      benchFrame = 0
+      const w = $('#bench').clientWidth
+      if (side.dataset.surface === 'canvas' && w > 0 && w <= 760) mode(ticket ? 'web' : 'code', false)
+    })
   }).observe($('#bench'))
   let lastWidth = innerWidth
   window.addEventListener('resize', () => {
@@ -339,7 +346,7 @@ export function studio({
     control('zoom').textContent = size === 'fit' ? zoom + '%' : (size === 'phone' ? '390' : '1440') + 'px'
     home.hidden = !blank
     if (document.activeElement !== address)
-      address.value = addressDraft?.tab === tab ? addressDraft.value : active()?.url || ''
+      address.value = addressDraft && addressDraft.tab === tab ? addressDraft.value : active()?.url || ''
     for (const op of ['size', 'pick', 'capture', 'compare']) control(op).hidden = blank
     control('compare').disabled = !comparable()
     control('capture').classList.toggle('saved', !!record)
@@ -700,7 +707,7 @@ export function studio({
     field.addEventListener('input', () => {
       if (navigation?.field === field)
         navigation.draft = { value: field.value, start: field.selectionStart, end: field.selectionEnd }
-      else if (field === address && addressDraft?.tab === tab) addressDraft.value = field.value
+      else if (field === address && addressDraft && addressDraft.tab === tab) addressDraft.value = field.value
     })
   }
   address.onfocus = () => address.select()

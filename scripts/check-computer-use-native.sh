@@ -11,3 +11,6 @@ trap 'rm -rf -- "$tmp"' EXIT
 xcrun clang -fobjc-arc -O2 -Wall -Werror -framework AppKit -framework ApplicationServices \
   tests/computer_snapshot_lifetime.m -o "$tmp/check"
 "$tmp/check"
+xcrun clang -fobjc-arc -O2 -Wall -Werror -framework AppKit -framework ApplicationServices \
+  tests/computer_window.m -o "$tmp/window"
+"$tmp/window"

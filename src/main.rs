@@ -110,6 +110,7 @@ struct Core {
     driver: AsyncMutex<()>,
     bridge: Mutex<Option<bridge::Grant>>,
     browser: Arc<browser::Browser>,
+    desktop_picker: Mutex<computer::Picker>,
     browser_receipts: Mutex<BrowserReceipts>,
     sessions: Mutex<browser::Sessions>,
 }
@@ -285,7 +286,7 @@ impl Shared {
         );
         Ok(
             json!({"version":env!("CARGO_PKG_VERSION"),"root":project.root,"files":files,"settings":prefs.settings,"recent":prefs.recent,
-            "desktop":cfg!(target_os="macos"),"chats":chats,"driver":model::launcher().is_some()}),
+            "desktop":cfg!(target_os="macos"),"window_picker":cfg!(target_os="macos"),"chats":chats,"driver":model::launcher().is_some()}),
         )
     }
 }
@@ -448,7 +449,24 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
         None => Some(app.browser.clone()),
     };
     let value = match op {
-        "desktop_access" if peer.is_none() => computer::access_report(),
+        "desktop_access" if peer.is_none() => {
+            let scope = computer::Scope::new(
+                &project.root,
+                &cfg,
+                &v,
+                app.temporary.lock().unwrap().is_none(),
+            )?;
+            let operation = v["action"].as_str().unwrap_or("status").to_owned();
+            let owner = app.clone();
+            tokio::task::spawn_blocking(move || {
+                owner
+                    .desktop_picker
+                    .lock()
+                    .unwrap()
+                    .access(&operation, scope)
+            })
+            .await??
+        }
         "runs" if peer.is_none() => app.runs.lock().unwrap().listing(),
         "watch" if peer.is_none() => {
             return app
@@ -1280,19 +1298,19 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                 app.update(|p| p.cloud_confirmed = Some(cfg.endpoint.clone()))?;
             }
             cfg.memory &= !cfg.cloud() && peer.is_none();
-            if let Some(name) = v.get("desktop") {
-                cfg.desktop = Some(computer::grant(
-                    name.as_str().context("Expected desktop app")?,
-                    &cfg.endpoint,
-                    peer.is_none()
-                        && cfg.mode == "agent"
-                        && project.private.is_none()
-                        && !sharing
-                        && v.get("after_turn").is_none()
-                        && v["root"]
-                            .as_str()
-                            .is_some_and(|s| std::path::Path::new(s) == project.root),
-                )?);
+            if let Some(id) = v.get("desktop") {
+                let scope = computer::Scope::new(
+                    &project.root,
+                    &cfg,
+                    &v,
+                    peer.is_none() && project.private.is_none(),
+                )?;
+                cfg.desktop = Some(
+                    app.desktop_picker
+                        .try_lock()
+                        .map_err(|_| anyhow::anyhow!("Window picker busy"))?
+                        .grant(id.as_str().context("Expected window ticket")?, &scope)?,
+                );
             }
             cfg.show_project_file = peer.is_none() && cfg.mode == "agent";
             if v["long_task"] == true {
@@ -1527,6 +1545,7 @@ async fn start() -> Result<(String, bool)> {
             driver: AsyncMutex::default(),
             bridge: Mutex::default(),
             browser: Arc::default(),
+            desktop_picker: Mutex::default(),
             browser_receipts: Mutex::default(),
             sessions: Mutex::default(),
         }),

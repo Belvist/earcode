@@ -14,7 +14,11 @@ Linking requires a matching project, model and endpoint. Notes are untrusted obs
 
 ## Computer controls on macOS
 
-Computer Use is disabled in this version. EarCode cannot use this feature to inspect a native app window or send mouse or keyboard input. No macOS Accessibility permission is required for it. The embedded browser remains separate from native desktop control.
+On macOS, use **Agent → Computer** with a model on numeric loopback. Grant Accessibility in System Settings only to the copy you intend to run. The picker shows the executable path when access is missing. Choose a visible Calculator, TextEdit or Preview window. Minimize identically named windows first. The chip can be removed before sending. A selection expires after five minutes, applies to one immediate owner turn and is never persisted. Private, linked, queued and paired turns cannot receive it.
+
+Each inspection or action requires owner approval, including in autonomous mode. The agent can inspect named controls, see the Calculator display, press a supported button, adjust a vertical scrollbar or insert text at an empty TextEdit selection. A press invalidates the control list. Inspect again to confirm the effect. Closing, minimizing or renaming the window invalidates the target. A system permission alone does not pick a window. No screenshots, global input, application launch, file dialogs or password entry are provided. Project undo cannot reverse app actions. Window titles and approved control labels can appear in the local conversation, so avoid sensitive documents.
+
+For live acceptance, start Calculator in basic mode at zero. Select it from the picker and request one press of 7 followed by verification. Check the three approvals, including the exact digit, then check the display. Repeat with a closed window before pressing. The action must fail without reaching a replacement window. Run `bash scripts/check-computer-use-native.sh` for the separate synthetic window regressions, which do not exercise TCC.
 
 ## Reproduction
 

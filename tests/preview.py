@@ -80,7 +80,8 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),F
                 page.wait_for_selector('#status.online', state='attached')
                 assert page.evaluate('''async () => {
                   await document.fonts.ready;
-                  return Array.from(document.fonts).some(f => f.family.includes('Onest') && f.status === 'loaded');
+                  const family = getComputedStyle(document.querySelector('#shell > header')).fontFamily;
+                  return family.startsWith('Onest') && Array.from(document.fonts).some(f => f.family.includes('Onest') && f.status === 'loaded');
                 }'''), 'The locally bundled UI font must actually load'
                 if not page.locator('#tree').is_visible():
                     page.click('#expand')
@@ -115,11 +116,18 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),F
                       const change = document.querySelector('.changeLedger');
                       const surface = getComputedStyle(change);
                       const chat = getComputedStyle(document.querySelector('#panelButton'));
-                      return parseFloat(surface.borderTopWidth) === 0 &&
-                             parseFloat(surface.borderRadius) > 0 &&
-                             chat.borderTopColor === 'rgba(0, 0, 0, 0)' &&
+                      const diff = getComputedStyle(change.querySelector(':scope > pre'));
+                      const transparent = 'rgba(0, 0, 0, 0)';
+                      const hasNoPaintedBorder = style => ['Top', 'Right', 'Bottom', 'Left'].every(side =>
+                        parseFloat(style['border' + side + 'Width']) === 0 ||
+                        style['border' + side + 'Color'] === transparent);
+                      return surface.backgroundColor === transparent &&
+                             hasNoPaintedBorder(surface) &&
+                             hasNoPaintedBorder(chat) &&
+                             diff.backgroundColor !== transparent &&
+                             parseFloat(diff.borderTopLeftRadius) > 0 &&
                              !change.querySelector('.ledgerIndex');
-                    }'''), 'The review uses a single tonal surface without idle outlines or step numbering'
+                    }'''), 'The review is on the thread canvas with a rounded diff and no outlines or step numbering'
                     snap('diff' if n else 'initial')
                     page.click('.labCompare')
                     page.wait_for_selector('#labRun:enabled')

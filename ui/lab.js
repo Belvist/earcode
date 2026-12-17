@@ -31,7 +31,10 @@ function status(result, human = false) {
   return `<strong class="${result.exit ? 'labError' : incomplete || !passed ? '' : 'labOK'}">${label}</strong>`
 }
 function log(label, result) {
-  return `<section><div>${label}<span>${result.ms} ms</span></div>${status(result)}<pre tabindex="0">${esc(result.output.trim() || 'Нет вывода')}</pre></section>`
+  const raw = result.output.trim()
+  const summary = result.evidence?.harness ? raw.replace(/\n?EARAI_HARNESS [^\n]+$/, '').trim() : raw
+  const diagnostic = raw !== summary ? `<details><summary>Отчёт запуска</summary><pre tabindex="0">${esc(raw)}</pre></details>` : ''
+  return `<section><div>${label}<span>${result.ms} ms</span></div>${status(result,true)}<pre tabindex="0">${esc(summary || 'Нет вывода')}</pre>${diagnostic}</section>`
 }
 export async function openLab({ id, runScope, state, api, dialog, safe, saveSettings, modal, reviewChanged }) {
   // This dialog can outlive the selected chat or its stream.
@@ -51,7 +54,11 @@ export async function openLab({ id, runScope, state, api, dialog, safe, saveSett
     `<div id="lab">
   <div class="labProject">${icon('FolderClosed', 15)} <b>${esc(state.root.split('/').pop())}</b><span>${id ? 'Сравнение двух копий' : 'Копия сохранённых файлов'}</span></div>
   <div id="labEngines"></div>
-  <div class="labLimits">${icon('ShieldCheck', 15)} Docker <i></i> Без сети <i></i> <span id="labMem">1 GB</span> <i></i> 2 CPU <i></i> 120 s</div>
+  <div class="labLimits"></div>
+  <div id="labLocal" hidden>
+    <div><b>Локальная песочница</b><span id="labTime" role="status"></span></div>
+    <small>Команды работают в отдельной копии. Изменения в ней удаляются после проверки. Доступа к сети и установке пакетов нет.</small>
+  </div>
   <div id="depPanel" hidden></div>
   <div class="labLine">${icon('SquareTerminal', 17)}<input id="labCommand" spellcheck="false" aria-label="Команда" autocomplete="off" maxlength="4096" placeholder="Команда" required><button type="submit" id="labRun" class="solid" disabled>${id ? 'Сравнить' : 'Запустить'} ${icon('ArrowRight', 15)}</button><button hidden class="secondary" type="button" id="labStop">Остановить</button></div>
   <div id="labLogs" aria-live="polite"><p>Проверка окружения…</p></div>
@@ -68,6 +75,12 @@ export async function openLab({ id, runScope, state, api, dialog, safe, saveSett
     use = $('#labDefault')
   const info = await api('lab_info')
   if (!panel.isConnected || !modal.open) return
+  $('#labLocal').hidden = !info.local
+  $('.labLimits').innerHTML = icon('ShieldCheck', 15) + (info.local
+    ? ' macOS <i></i> Без сети <i></i> Временная копия <i></i> 120 s'
+    : ' Docker <i></i> Без сети <i></i> <span id="labMem">1 GB</span> <i></i> 2 CPU <i></i> 120 s')
+  const timer = $('#labTime')
+  const pythonAvailable = info.images.some(i => i.key === 'python' && i.available)
   let running = null,
     active
   const def = state.settings.runtime === 'auto' ? info.auto : state.settings.runtime
@@ -87,7 +100,7 @@ export async function openLab({ id, runScope, state, api, dialog, safe, saveSett
   $('#labEngines').innerHTML = info.images
     .map(
       (i) =>
-        `<button type="button" data-runtime="${i.key}"><b>${runtimeName[i.key]}</b><small>${esc(i.image)}</small></button>`,
+        `<button type="button" data-runtime="${i.key}"><b>${info.local ? ({python:'Python 3',node:'Node.js',rust:'Rust'})[i.key] : runtimeName[i.key]}</b><small>${info.local ? (i.available ? 'Готово' : 'Недоступно') : esc(i.image)}</small></button>`,
     )
     .join('')
   const engines = Array.from(panel.querySelectorAll('[data-runtime]'))
@@ -104,7 +117,7 @@ export async function openLab({ id, runScope, state, api, dialog, safe, saveSett
   const depPanel = $('#depPanel')
   function showDeps() {
     const deps = active.deps
-    depPanel.hidden = id || (active.available && !deps)
+    depPanel.hidden = info.local || !!id || (active.available && !deps)
     if (depPanel.hidden) return
     const pull = !active.available
     const prepared = deps?.ready
@@ -154,9 +167,10 @@ export async function openLab({ id, runScope, state, api, dialog, safe, saveSett
     engines.forEach((el) => el.setAttribute('aria-pressed', el.dataset.runtime === k))
     input.value = active.command
     example.dataset.ready = '1'
-    example.disabled = false
+    example.disabled = !pythonAvailable
+    timer.textContent = active.available ? 'Можно запускать' : 'Нет среды'
     showDeps()
-    $('#labMem').textContent = k === 'rust' ? '2 GB' : '1 GB'
+    if (!info.local) $('#labMem').textContent = k === 'rust' ? '2 GB' : '1 GB'
     start.disabled = !active.available
     use.hidden = !!id || k === def || !active.available
     $('#labNote').textContent = k === def ? 'Среда агента' : ''
@@ -222,6 +236,12 @@ export async function openLab({ id, runScope, state, api, dialog, safe, saveSett
   async function run(form, sample = false) {
     if (!active || running || (!sample && (start.disabled || !input.value.trim()))) return
     if (sample) select('python')
+    if (!active.available) return
+    const began = performance.now()
+    const elapsed = () => ((performance.now() - began) / 1000).toFixed(1)
+    const updateTime = () => { timer.textContent = 'Проверка · ' + elapsed() + ' s' }
+    updateTime()
+    const tick = setInterval(updateTime, 1000)
     example.disabled = requireTests.disabled = true
     const request = { ...scope, lab_run_id: crypto.randomUUID() }
     running = request
@@ -276,13 +296,16 @@ export async function openLab({ id, runScope, state, api, dialog, safe, saveSett
       logs.replaceChildren()
       if (panel.isConnected) throw e
     } finally {
+      clearInterval(tick)
+      timer.textContent = 'Время · ' + elapsed() + ' s'
       if (running === request) {
         running = null
         start.hidden = false
         stop.hidden = true
         use.hidden = !!id || active.key === def
         input.disabled = false
-        example.disabled = requireTests.disabled = false
+        example.disabled = !pythonAvailable
+        requireTests.disabled = false
         engines.forEach((el) => (el.disabled = !!id && info.required && el.dataset.runtime !== def))
       }
     }
