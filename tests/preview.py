@@ -80,7 +80,8 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),F
                 page.wait_for_selector('#status.online', state='attached')
                 assert page.evaluate('''async () => {
                   await document.fonts.ready;
-                  return Array.from(document.fonts).some(f => f.family.includes('Onest') && f.status === 'loaded');
+                  const family = getComputedStyle(document.querySelector('#shell > header')).fontFamily;
+                  return family.startsWith('Onest') && Array.from(document.fonts).some(f => f.family.includes('Onest') && f.status === 'loaded');
                 }'''), 'The locally bundled UI font must actually load'
                 if not page.locator('#tree').is_visible():
                     page.click('#expand')
