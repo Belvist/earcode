@@ -86,7 +86,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.set_default_timeout(12000)
             page.goto(url)
-            page.wait_for_selector("#status.online")
+            page.wait_for_selector("#status.online", state='attached')
             assert "8,192" in page.inner_text("#context"), page.inner_text("#context")
             status = api("status")
             assert status["context"] == 8192 and status["trained"] == 1048576

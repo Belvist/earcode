@@ -1,4 +1,4 @@
-# EarCode 0.3.3
+# EarCode 0.3.4
 
 ## Workspace and appearance
 

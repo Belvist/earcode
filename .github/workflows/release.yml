@@ -101,6 +101,20 @@ jobs:
           python3 tests/service_restart.py
       - name: Build release artifacts
         run: ./scripts/release.sh
+      - name: Verify native upgrade from public 0.3.3
+        if: steps.ver.outputs.version == '0.3.4'
+        shell: bash
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          staging="$(mktemp -d)"
+          baseline="https://github.com/Belvist/earcode/releases/download/v0.3.3"
+          curl -fsSL --retry 3 "$baseline/EARAI-macOS-arm64-local.zip" -o "$staging/EARAI-macOS-arm64-local.zip"
+          curl -fsSL --retry 3 "$baseline/SHA256SUMS" -o "$staging/SHA256SUMS"
+          zip="$PWD/dist/EARAI-macOS-arm64-local.zip"
+          sha="$(shasum -a 256 "$zip" | awk '{print $1}')"
+          python3 tests/exact_native_upgrade.py --baseline-zip "$staging/EARAI-macOS-arm64-local.zip" \
+            --baseline-sums "$staging/SHA256SUMS" --candidate-zip "$zip" --candidate-sha256 "$sha"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: macos

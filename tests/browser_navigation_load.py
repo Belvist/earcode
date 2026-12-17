@@ -2,6 +2,7 @@
 
 EARAI_EXE=target/release/earai python3 tests/browser_navigation_load.py --waves 8
 """
+from editor_controls import select_surface
 import argparse
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -188,7 +189,7 @@ def main(waves, engine):
                 try:
                     page = browser.new_page(viewport={"width": 1360, "height": 836})
                     page.goto(url)
-                    page.click('button[data-surface=canvas]')
+                    select_surface(page, 'canvas')
                     scenario(page, server, origin, waves)
                 finally:
                     browser.close()

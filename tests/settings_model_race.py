@@ -66,7 +66,7 @@ with tempfile.TemporaryDirectory() as tmp:
               };
             })()""")
             page.goto(url)
-            page.wait_for_selector("#status.online")
+            page.wait_for_selector("#status.online", state='attached')
             page.click('[data-do="settings"]:visible')
             page.evaluate("""() => {
               const endpoint = document.querySelector('#address');

@@ -1,4 +1,5 @@
 """A detached agent's approved editor open must not affect the selected chat."""
+from editor_controls import chat_action
 import json
 import os
 from pathlib import Path
@@ -85,7 +86,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
               };
             })()""")
             page.goto(url)
-            page.wait_for_selector("#status.online")
+            page.wait_for_selector("#status.online", state='attached')
             page.click('#tree [data-value="b.txt"]')
             page.click('#drawer [data-do="edit"]')
             page.locator('#drawer .cm-content').press("Home")
@@ -98,7 +99,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             page.press("#prompt", "Enter")
             page.wait_for_function("() => document.querySelector('#prompt').placeholder.includes('running task')")
             chat_b = runs(base, token)[0]["id"]
-            page.click("#new")
+            chat_action(page, 'new', '#new')
             page.fill("#prompt", "task-a")
             page.press("#prompt", "Enter")
             page.wait_for_selector(".review [data-do=approve]")

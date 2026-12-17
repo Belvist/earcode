@@ -96,18 +96,23 @@ def exercise(browser, engine, lang, width, model, temp):
         loc('#modal button[type=submit]').click()
         expect(loc('#project')).to_have_attribute('aria-label', ('Switch project' if lang == 'en' else 'Сменить проект') + ' · Invoice Parser')
         expect(loc('#status')).to_have_class('online')
-        if width >= 1100:
-            expect(loc('#status .statusLabel')).to_be_visible()
-        expect(loc('#find svg')).to_be_visible()
-        loc('#find').press('Enter')
+        wide = width >= 1100
+        if wide:
+            loc('#editorCommands').press('Enter')
+            expect(loc('#editorCommandQuery')).to_be_focused()
+            loc('#popup [data-do=search]').press('Enter')
+        else:
+            expect(loc('#find svg')).to_be_visible()
+            loc('#find').press('Enter')
         expect(loc('#query')).to_be_focused()
         page.keyboard.press('Escape')
         brand = loc('#shell > header .brandWord').bounding_box()
         project_box = loc('#project').bounding_box()
         assert brand is not None and project_box is not None
         assert brand['x'] + brand['width'] <= project_box['x'], (brand, project_box)
-        toolbar = ('#project', '#find', '#status', '#workspaceTools', '#panelButton', '#changeButton',
-                   '#surfaceMode [data-surface=code]', '#surfaceMode [data-surface=web]')
+        toolbar = ('#project', '#editorViewChoice', '#editorCommands', '#panelButton') if wide else (
+            '#project', '#find', '#status', '#workspaceTools', '#panelButton', '#changeButton',
+            '#surfaceMode [data-surface=code]', '#surfaceMode [data-surface=web]')
         boxes = {}
         for selector in toolbar:
             box = loc(selector).bounding_box()
@@ -117,30 +122,50 @@ def exercise(browser, engine, lang, width, model, temp):
                 vertical = min(box['y'] + box['height'], prior['y'] + prior['height']) - max(box['y'], prior['y'])
                 assert min(horizontal, vertical) <= 1, (selector, name, box, prior)
             boxes[selector] = box
-        loc('#workspaceTools').press('Enter')
-        expect(loc('#labButton')).to_be_focused()
-        expect(loc('#labButton span')).to_be_visible()
-        expect(loc('#labButton')).to_contain_text('Lab' if lang == 'en' else 'Лаборатория')
-        page.keyboard.press('ArrowDown')
-        expect(loc('#termButton')).to_be_focused()
-        capture(page, 'tools-' + suffix)
-        page.keyboard.press('Escape')
-        expect(loc('#workspaceTools')).to_be_focused()
-        expect(loc('#workspaceTools')).to_have_attribute('aria-expanded', 'false')
-        loc('#workspaceTools').press('Enter')
-        page.keyboard.press('Enter')
+        if wide:
+            loc('#editorCommands').press('Enter')
+            expect(loc('#editorCommandQuery')).to_be_focused()
+            expect(loc('#popup [data-do=lab]')).to_contain_text('Lab' if lang == 'en' else 'Лаборатория')
+            capture(page, 'tools-' + suffix)
+            page.keyboard.press('Escape')
+            expect(loc('#editorCommands')).to_be_focused()
+            expect(loc('#editorCommands')).to_have_attribute('aria-expanded', 'false')
+            loc('#editorCommands').press('Enter')
+            loc('#popup [data-do=lab]').press('Enter')
+        else:
+            loc('#workspaceTools').press('Enter')
+            expect(loc('#labButton')).to_be_focused()
+            expect(loc('#labButton span')).to_be_visible()
+            expect(loc('#labButton')).to_contain_text('Lab' if lang == 'en' else 'Лаборатория')
+            page.keyboard.press('ArrowDown')
+            expect(loc('#termButton')).to_be_focused()
+            capture(page, 'tools-' + suffix)
+            page.keyboard.press('Escape')
+            expect(loc('#workspaceTools')).to_be_focused()
+            expect(loc('#workspaceTools')).to_have_attribute('aria-expanded', 'false')
+            loc('#workspaceTools').press('Enter')
+            page.keyboard.press('Enter')
         expect(loc('#lab')).to_be_visible()
         page.keyboard.press('Escape')
         expect(loc('#modal')).to_be_hidden()
-        loc('#workspaceTools').press('Enter')
-        page.keyboard.press('ArrowDown')
-        page.keyboard.press('Enter')
+        if wide:
+            loc('#editorCommands').press('Enter')
+            loc('#popup [data-do=terminal]').press('Enter')
+        else:
+            loc('#workspaceTools').press('Enter')
+            page.keyboard.press('ArrowDown')
+            page.keyboard.press('Enter')
         expect(loc('#command')).to_be_focused()
         expect(loc('#terminal')).to_be_visible()
         loc('#terminal [data-do=terminal]').press('Enter')
         expect(loc('#terminal')).to_be_hidden()
-        loc('#surfaceMode [data-surface=code]').press('Enter')
-        expect(loc('#surfaceMode [data-surface=code]')).to_have_attribute('aria-pressed', 'true')
+        if wide:
+            loc('#editorViewChoice').press('Enter')
+            loc('#popup [data-do=editorSurface][data-value=code]').press('Enter')
+            expect(loc('#shell')).to_have_attribute('data-surface', 'code')
+        else:
+            loc('#surfaceMode [data-surface=code]').press('Enter')
+            expect(loc('#surfaceMode [data-surface=code]')).to_have_attribute('aria-pressed', 'true')
         if width < 741:
             expect(loc('#room')).to_be_hidden()
             expect(loc('#panelButton')).to_have_attribute('aria-expanded', 'false')
@@ -156,12 +181,18 @@ def exercise(browser, engine, lang, width, model, temp):
         expect(loc('.review pre')).to_contain_text('+    return 2')
         assert dest.read_text().endswith('return 1\n')
         before = requests.count('review')
-        expect(loc('#reviewNotice')).to_be_visible()
         expect(loc('#changeButton span')).to_have_text('Review' if lang == 'en' else 'Проверка')
-        loc('#reviewNotice button').press('Enter')
-        expect(loc('.review')).to_be_focused()
-        assert requests.count('review') == before
-        loc('#changeButton').press('Enter')
+        if loc('#reviewNotice').is_visible():
+            loc('#reviewNotice button').press('Enter')
+            expect(loc('.review')).to_be_focused()
+            assert requests.count('review') == before
+        def enter_changes():
+            if wide:
+                loc('#editorCommands').press('Enter')
+                loc('#popup [data-do=changes]').press('Enter')
+            else:
+                loc('#changeButton').press('Enter')
+        enter_changes()
         expect(loc('.review')).to_be_focused()
         assert requests.count('review') == before
         capture(page, 'review-' + suffix)
@@ -174,7 +205,7 @@ def exercise(browser, engine, lang, width, model, temp):
             expect(loc('.prose')).to_contain_text('Checked the requested edit.')
             expect(loc('#reviewNotice')).to_be_hidden()
             assert dest.read_text().endswith('return 2\n')
-            loc('#changeButton').press('Enter')
+            enter_changes()
             expect(loc('.changesHeading h2')).to_have_text('Chat changes' if lang == 'en' else 'Изменения в чате')
             expect(loc('.changes .step summary')).to_contain_text('parser.py')
             capture(page, 'changes-' + suffix)

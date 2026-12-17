@@ -1,4 +1,5 @@
 """Measure displayed frames during sustained scrolling, including how fast the last input arrives."""
+from editor_controls import select_surface
 import json, os, subprocess, tempfile, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -30,7 +31,7 @@ with tempfile.TemporaryDirectory() as tmp,ThreadingHTTPServer(('127.0.0.1',0),Pa
             b=(pw.chromium if os.getenv("CHROMIUM") else pw.webkit).launch()
             p=b.new_page(viewport={'width':1320,'height':810},device_scale_factor=int(os.getenv("DPR","1")),has_touch=bool(os.getenv('CHROMIUM')))
             p.goto(app.stdout.readline().strip())
-            p.click('button[data-surface=canvas]')
+            select_surface(p, 'canvas')
             p.fill('#launchUrl',f'http://127.0.0.1:{site.server_port}')
             p.press('#launchUrl','Enter')
             p.wait_for_selector('#livePage[src]')
@@ -60,7 +61,7 @@ with tempfile.TemporaryDirectory() as tmp,ThreadingHTTPServer(('127.0.0.1',0),Pa
             if os.getenv('CHROMIUM'):
                 # Exercise real touch input and require a live scroll before lifting the finger.
                 p.set_viewport_size({'width':390,'height':844})
-                p.click('button[data-surface=web]')
+                select_surface(p, 'web')
                 p.wait_for_selector('#livePage:visible')
                 p.wait_for_timeout(650)
                 box=p.locator('#livePage').bounding_box()

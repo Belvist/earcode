@@ -1,4 +1,5 @@
 """Change only appearance while a real model request is held in flight."""
+from editor_controls import chat_action
 import json
 import os
 from pathlib import Path
@@ -82,7 +83,7 @@ def run(browser, endpoint, base, lang, width, temporary=False):
         if temporary:
             if width > 740:
                 l('#panelButton').click()
-            l('#temporary').click()
+            chat_action(page, 'private', '#temporary')
             l('#modal button[type=submit]').click()
             expect(l('#temporary')).to_have_attribute('aria-pressed','true')
         prompt = l('#prompt')

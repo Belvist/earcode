@@ -173,8 +173,8 @@ def case(browser, server, layout, settings_theme, widths):
                     settings.click()
                     loc("#prefTab1").click()
                     choice=loc("#layoutChoice")
-                    expect(choice).to_have_value(layout)
-                    assert choice.locator("option").all_text_contents()==["Classic","Editor"]
+                    expect(choice).to_have_count(0)
+                    assert loc("#themeChoice option").all_text_contents()==["Light","Black"]
                     expect(loc("#themeChoice")).to_have_value(settings_theme)
                     assert loc("#preferences").evaluate("el=>el.scrollWidth <= el.clientWidth + 2")
                     if layout=="black":

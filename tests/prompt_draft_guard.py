@@ -1,4 +1,5 @@
 """Project transitions and quit protect unsent composers; drafts remain in memory only."""
+from editor_controls import chat_action, command
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -61,7 +62,7 @@ def exercise(browser, root, provider, native):
         ))
         page.goto(url)
         loc = page.locator
-        expect(loc("#status.online")).to_be_visible()
+        expect(loc("#status.online")).to_have_count(1)
         prompt = loc("#prompt")
         tag = loc("#attachments [data-do=remove]")
 
@@ -104,7 +105,7 @@ def exercise(browser, root, provider, native):
         prompt.fill(named)
         quit_guard(True)
         attach("first.py")
-        loc("#new").click()
+        chat_action(page, 'new', '#new')
         expect(prompt).to_have_value("")
         expect(tag).to_have_count(0)
         quit_guard(True)  # Only an inactive chat has a draft.
@@ -126,7 +127,7 @@ def exercise(browser, root, provider, native):
         tag.click()
         expect(tag).to_have_count(0)
         quit_guard(True)  # The new-chat attachment still exists.
-        loc("#new").click()
+        chat_action(page, 'new', '#new')
         expect(tag).to_have_attribute("data-value", "second.py")
         tag.click()
         expect(tag).to_have_count(0)
@@ -149,7 +150,7 @@ def exercise(browser, root, provider, native):
         expect(prompt).to_have_value(named)
         expect(tag).to_have_attribute("data-value", "first.py")
         quit_guard(True)
-        loc("#new").click()
+        chat_action(page, 'new', '#new')
         expect(prompt).to_have_value(unnamed)
         expect(tag).to_have_attribute("data-value", "second.py")
 
@@ -166,7 +167,7 @@ def exercise(browser, root, provider, native):
         choose(a)
         expect(loc("#project")).to_have_attribute("title", str(a))
         expect(prompt).to_have_value("")
-        loc("#recent").click()
+        command(page, 'history', '#recent')
         loc('#popup [data-do=chat]').click()
         expect(loc("#crumb")).to_have_text("Seed the existing chat.")
         expect(prompt).to_have_value("")

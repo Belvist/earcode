@@ -1,4 +1,5 @@
 """Exercise two real before/after runs, agent revision and applying only the verified patch."""
+from editor_controls import command
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import json, os, subprocess, tempfile, threading
@@ -76,18 +77,21 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),F
                 page.screenshot(path=target/f'ear-lab-{lang}-{name}.png')
             try:
                 page.goto(url)
-                page.wait_for_selector('#status.online')
+                page.wait_for_selector('#status.online', state='attached')
                 assert page.evaluate('''async () => {
                   await document.fonts.ready;
-                  return Array.from(document.fonts).some(f => f.family.includes('Golos Text') && f.status === 'loaded');
+                  return Array.from(document.fonts).some(f => f.family.includes('Onest') && f.status === 'loaded');
                 }'''), 'The locally bundled UI font must actually load'
                 if not page.locator('#tree').is_visible():
                     page.click('#expand')
                 page.click('#tree .file:has-text("cart.py")')
                 page.wait_for_selector('.cm-line')
                 snap('main')
-                page.click('#workspaceTools')
-                page.click('#labButton')
+                if page.locator('#editorCommands').is_visible():
+                    command(page, 'lab', '#labButton')
+                else:
+                    page.click('#workspaceTools')
+                    page.click('#labButton')
                 page.wait_for_selector('#labRun:enabled')
                 snap('empty')
                 page.click('#labSample')

@@ -88,7 +88,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
               };
             })()""")
             page.goto(url)
-            page.wait_for_selector("#status.online")
+            page.wait_for_selector("#status.online", state='attached')
             page.fill("#prompt", "Adjust price")
             page.press("#prompt", "Enter")
             review = page.locator(".review .labCompare")

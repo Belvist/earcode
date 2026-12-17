@@ -1,4 +1,5 @@
 """Exercise the editor, panes and small layouts with a disposable copy of source files."""
+from editor_controls import chat_action, command, file_action, select_surface
 from pathlib import Path
 import os
 import shutil
@@ -35,6 +36,12 @@ with tempfile.TemporaryDirectory() as tmp:
                 page.wait_for_timeout(180)
                 page.screenshot(path='/tmp/earai-'+name+'.png')
             def action(name):
+                if name in ('map', 'findCode', 'wrap', 'symbols'):
+                    return file_action(page, name)
+                if name == 'zoom':
+                    return chat_action(page, 'zoom', '#zoom')
+                if name == 'changes':
+                    return command(page, 'changes', '#changeButton')
                 page.locator('[data-do="'+name+'"]:visible').first.click()
             def box(selector):
                 return page.locator(selector).first.bounding_box()
@@ -48,7 +55,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 action('refresh')
                 page.wait_for_selector('.cm-lineNumbers')
                 page.wait_for_selector('#toast',state='hidden')
-                page.click('button[data-surface=code]')
+                select_surface(page, 'code')
                 page.mouse.move(0,0)
                 page.locator('#tabs').get_by_text('main.rs').wait_for()
                 assert page.locator('#showThread').is_visible()
@@ -89,9 +96,9 @@ with tempfile.TemporaryDirectory() as tmp:
                 page.click('#tree [data-value="src/agent.rs"]')
                 page.wait_for_selector('#tabs .current:has-text("agent.rs")')
                 assert page.locator('.fileTab').count()==2
-                page.click('#back')
+                command(page, 'back', '#back')
                 page.wait_for_selector('#tabs .current:has-text("main.rs")')
-                page.click('#forward')
+                command(page, 'forward', '#forward')
                 page.wait_for_selector('#tabs .current:has-text("agent.rs")')
                 page.locator('#tabs [data-value="src/main.rs"]').first.click()
                 page.wait_for_timeout(300)

@@ -1,4 +1,5 @@
 """Real isolated Chromium navigation: busy state, draft preservation and persistent errors."""
+from editor_controls import select_surface
 import json
 import os
 from pathlib import Path
@@ -62,7 +63,7 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as unavailable, Threa
 
             page.on("request", record)
             page.goto(url)
-            page.click('button[data-surface=canvas]')
+            select_surface(page, 'canvas')
             page.fill("#launchUrl", site + "/slow")
             page.press("#launchUrl", "Enter")
             page.wait_for_selector('#webNavigationStatus:has-text("Opening page")')

@@ -98,7 +98,7 @@ with tempfile.TemporaryDirectory() as temporary, http.server.ThreadingHTTPServer
                 action('test')
                 p.get_by_text('Сервер подключён',exact=False).wait_for()
                 p.click('#modal .solid')
-                p.wait_for_selector('#status.online')
+                p.wait_for_selector('#status.online', state='attached')
                 # Autosave: toggling a setting persists without the Done button.
                 action('settings')
                 p.click('[data-section="3"]')

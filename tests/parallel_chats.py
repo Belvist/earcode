@@ -1,4 +1,5 @@
 """Exercise two real UI tasks, provider retries, conflicting writes and cold restart."""
+from editor_controls import chat_action
 import json
 import os
 import subprocess
@@ -160,7 +161,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(url)
-            page.wait_for_selector("#status.online")
+            page.wait_for_selector("#status.online", state='attached')
             page.click("#linkTasks")
             page.fill("#prompt", "case-design")
             page.press("#prompt", "Enter")
@@ -180,7 +181,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(
             page.screenshot(path=".preview/parallel-chats.png")
             design = api("runs")[0]["id"]
             page.fill("#prompt", "keep my draft")
-            page.click("#new")
+            chat_action(page, 'new', '#new')
             page.fill("#prompt", "case-logic")
             page.press("#prompt", "Enter")
             page.wait_for_selector(".review")

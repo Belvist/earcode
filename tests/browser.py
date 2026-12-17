@@ -1,4 +1,5 @@
 """Real isolated Chromium driven by EARAI, with a loopback site and local model fixture."""
+from editor_controls import select_surface
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import os, threading, subprocess, tempfile, json
@@ -111,7 +112,7 @@ with tempfile.TemporaryDirectory() as d,ThreadingHTTPServer(('127.0.0.1',0),Test
                 p.wait_for_selector('.cm-lineNumbers')
                 expect(p.locator('#shell')).to_have_attribute('data-surface', 'code')
                 expect(p.locator('#launchUrl')).to_be_hidden()
-                p.click('button[data-surface=canvas]')
+                select_surface(p, 'canvas')
                 expect(p.locator('#launchUrl')).to_be_visible()
                 assert p.is_visible('#codeDeck')
                 p.click('#symbols .symbol:has-text("update")')
@@ -121,7 +122,7 @@ with tempfile.TemporaryDirectory() as d,ThreadingHTTPServer(('127.0.0.1',0),Test
                 p.click('[data-do=test]')
                 p.wait_for_selector('#testResult:has-text("Сервер подключён")')
                 p.click('#modal .solid')
-                p.wait_for_selector('#status.online')
+                p.wait_for_selector('#status.online', state='attached')
                 for raw in ('file:///etc/hosts','javascript:void(0)','data:text/html,x',url.split('#')[0]):
                     assert owner({'action':'open','url':raw}).status==400
                 nav(target)
@@ -224,7 +225,7 @@ with tempfile.TemporaryDirectory() as d,ThreadingHTTPServer(('127.0.0.1',0),Test
                 p.wait_for_selector('.turn:nth-child(2) .prose:has-text("Проверка завершена")')
                 p.wait_for_selector('#send[title^="Отправить"]')
                 p.click('#panelButton')
-                p.click('[data-surface=canvas]')
+                select_surface(p, 'canvas')
                 expect(active_tab).to_have_attribute('data-tab', saved_tab)
                 expect(active_tab).to_have_attribute('title', saved_url)
                 use_comparison_viewport()

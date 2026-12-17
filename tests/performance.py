@@ -1,4 +1,5 @@
 """Measure the time from browser input to decoded pixels. Uses only a loopback test page."""
+from editor_controls import select_surface
 import os, statistics, subprocess, tempfile, threading
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,7 +26,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),S
             engine=pw.webkit.launch()
             p=engine.new_page(viewport={'width':1320,'height':810})
             p.goto(child.stdout.readline().strip())
-            p.click('button[data-surface=canvas]')
+            select_surface(p, 'canvas')
             p.fill('#launchUrl',f'http://127.0.0.1:{site.server_port}')
             p.press('#launchUrl','Enter')
             p.wait_for_selector('#livePage[src]')

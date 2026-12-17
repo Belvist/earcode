@@ -1193,7 +1193,6 @@ enum ThemeTool {
 enum ThemeChoice {
     Light,
     Dark,
-    System,
 }
 
 impl ThemeChoice {
@@ -1201,7 +1200,6 @@ impl ThemeChoice {
         match self {
             Self::Light => "light",
             Self::Dark => "dark",
-            Self::System => "system",
         }
     }
 }
@@ -1560,7 +1558,7 @@ Only on user request you may show a project file using {"tool":"show_file","acti
     }
     if cfg.suggest_theme {
         system.push_str(r#"
-Only when the user asks to change EarCode's appearance, propose {"tool":"suggest_preference","theme":"light|dark|system"} and wait for the owner's decision. No other setting can be changed with this tool."#);
+Only when the user asks to change EarCode's appearance, propose {"tool":"suggest_preference","theme":"light|dark"} and wait for the owner's decision. No other setting can be changed with this tool."#);
     }
     if cfg.browser.is_some() {
         system.push_str(if cfg.web_scope.is_some() {
@@ -3274,7 +3272,7 @@ async fn perform(
                     "Theme proposals are available only in an owner Agent session"
                 );
                 let proposal: ThemeProposal = serde_json::from_value(a.clone())
-                    .context("Expected only a theme: light, dark or system")?;
+                    .context("Expected only a theme: light or dark")?;
                 let next = proposal.theme.as_str();
                 let previous = app.prefs.lock().unwrap().settings.theme.clone();
                 if previous == next {
