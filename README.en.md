@@ -57,7 +57,7 @@ In this earlier 12A demo, the agent edits `seats.py` to return `None` when a fli
 
 ![Seat selection code and five passing tests in an earlier EarCode build named EARAI](https://raw.githubusercontent.com/Belvist/earcode/v0.3.3/promo/flight/assets/fixed.png)
 
-EarCode runs a Rust engine with a native macOS window and an embedded Chromium view. Phones, tablets and other computers connect to a running host through a paired browser over HTTPS. Model weights and Docker are separate.
+EarCode runs a Rust engine with a native macOS window and an embedded Chromium view. Phones, tablets and other computers connect to a running host through a paired browser over HTTPS. Model weights are installed separately.
 
 [Context and long conversations](docs/CONTEXT.md) · ## [Agent controls in the desktop app](docs/RC19.md)
 
@@ -67,19 +67,19 @@ Switch between up to three active chats above the conversation. Run tasks in par
 
 ## Installation on Apple Silicon
 
-Use macOS 13.5 or later. Close older versions before sharing the same profile. The DMG contains a locally signed app for evaluation. Copy `EarCode.app` to Applications. This build bundles Node.js, Chromium Headless Shell and Playwright. Docker with local images is required for Lab and agent commands. The editor and chat can run without Docker.
+Use macOS 13.5 or later. Close older versions before sharing the same profile. The DMG contains a locally signed app for evaluation. Copy `EarCode.app` to Applications. This build bundles Node.js, Chromium Headless Shell and Playwright. On macOS, Lab uses a local offline sandbox. Press **⌘4** to see available runtimes.
 
 ## First task
 
 1. Launch EarCode. Click **English** in the welcome screen, or use **⌘, → Интерфейс → Язык · Language → English → Сохранить**. A new profile opens Playground with a discount bug and two tests. Save any open drafts before switching languages. Use **⌘O** to select a small project you trust.
 2. Open **Settings → Models**. Pick a running local service, click **Check**, select a model ID and save. The Qwen4 shortcut requires a separate local driver. LM Studio and Ollama must already be serving their OpenAI-compatible endpoints.
 3. Open a file. Select the relevant code and add it to a new chat. Start with **Plan** and ask “Where does this value come from? Propose a regression test before changing it.” Switch to **Agent** to approve a specific patch. Use **Chat** for questions with only your supplied context.
-4. Inspect the diff, current file and full command before approving. Use a disposable checkout. Approved agent commands run on a disposable offline Docker snapshot. The manual terminal still runs as your account. For untrusted projects disable agent commands in **Security**. Automatic undo only covers file-tool edits whose contents still match.
+4. Inspect the diff, current file and full command before approving. Use a disposable checkout. Approved agent commands run on a disposable offline snapshot. The manual terminal still runs as your account. For untrusted projects disable agent commands in **Security**. Automatic undo only covers file-tool edits whose contents still match.
 5. To test a site, press **⌘3**, enter a URL, then enable agent access in the browser toolbar for one request. In manual mode, each action needs approval. Avoid entering secrets.
 
 ## Updates and recovery
 
-The built-in updater keeps the existing application path, including the old filename `EARAI.app`. To install under the new name, quit the old copy and install `EarCode.app` from the DMG. Do not run both copies with the same profile. Computer Use is disabled in this version and does not require Accessibility permission.
+The built-in updater keeps the existing application path, including the old filename `EARAI.app`. To install under the new name, quit the old copy and install `EarCode.app` from the DMG. Do not run both copies with the same profile. Select a loopback model and **Agent → Computer** on macOS to pick a single Calculator, TextEdit or Preview window. Accessibility permission and explicit approval of each inspection and action are required. [Scope and limitations](docs/WORKSPACE.md).
 
 - **Settings → Updates** checks GitHub for newer packages for this platform with a SHA256SUMS file. Save drafts first. An update preserves the profile. macOS keeps an adjacent `.old-….app` copy. Linux keeps an `earai.previous-…` executable and requires manual restart. Quit EarCode before switching back. A checksum from the same release does not authenticate the publisher.
 - **Restore settings** swaps the last two saved engine configurations. This excludes keys, project permissions and browser-local font size. The editor can undo one manual save per file for up to 12 files in the current project session. The Changes panel handles agent edits separately. Both require matching file contents.
@@ -88,7 +88,7 @@ The built-in updater keeps the existing application path, including the old file
 
 ## Autonomous mode
 
-On the host, select a trusted project. An explicitly confirmed cloud provider also supports autonomy. Cloud turns can make multiple paid requests and do not run the local independent verifier. Use **Agent → Autonomous mode** below the prompt or the lightning icon in the chat header. Confirm the folder once. The agent can now write files without further approval. Use a disposable checkout. If you need tests before every write, enable the passing-test requirement in Lab first. Autonomous changes require fresh test results by default. **Allow untested edits for this task only** cannot override a failed test or mandatory Lab checks. With mandatory Lab checks enabled, the engine sends failed comparisons back for revision and checks the snapshot before applying a passing patch. Recognized existing test paths and hidden files stay protected. Commands, if enabled, only run in offline Docker copies.
+On the host, select a trusted project. An explicitly confirmed cloud provider also supports autonomy. Cloud turns can make multiple paid requests and do not run the local independent verifier. Use **Agent → Autonomous mode** below the prompt or the lightning icon in the chat header. Confirm the folder once. The agent can now write files without further approval. Use a disposable checkout. If you need tests before every write, enable the passing-test requirement in Lab first. Autonomous changes require fresh test results by default. **Allow untested edits for this task only** cannot override a failed test or mandatory Lab checks. With mandatory Lab checks enabled, the engine sends failed comparisons back for revision and checks the snapshot before applying a passing patch. Recognized existing test paths and hidden files stay protected. Commands, if enabled, only run in offline copies.
 
 Browser access remains opt-in per request. Opening a local site yourself and granting browser access auto-approves only reads, scrolling, find and hover on the original tab and local origin; clicks, fills and selections always require approval. These can have real side effects. Other sites and actions still require review. Escape stops the task. Click the lightning icon again to end the grant. Changing the project, model or mode, or reloading the app clears the grant. Undo only restores eligible file changes.
 
@@ -96,9 +96,9 @@ Browser access remains opt-in per request. Opening a local site yourself and gra
 
 With protected writes enabled, only `Verified` authorizes a patch. Independent checking currently supports simple Python unittest examples with integer inputs and expected integer results. Node, Rust and other Python reports can still be inspected, but a passing project log alone cannot authorize protected writes. [Coverage and limitations](https://github.com/Belvist/earcode/blob/v0.3.3/docs/SECURITY_MATRIX.md).
 
-Press **⌘4 → Try the discount example** for two real Python test runs on temporary code. This works without a model. In a patch card, use **Test before applying → Compare**. The same test runs in separate containers on the original and proposed contents. Reject a failed patch or send its report back for revision. Inspect the output first, especially with cloud providers.
+Press **⌘4 → Try the discount example** for two real Python test runs on temporary code. This works without a model. In a patch card, use **Test before applying → Compare**. The same test runs in separate temporary copies on the original and proposed contents. Reject a failed patch or send its report back for revision. Inspect the output first, especially with cloud providers.
 
-You can require a passing test report for agent writes in the current project. This is opt-in, persists immediately and uses the selected runtime’s standard command. A clean exit with zero reported tests does not satisfy this rule. Tests are still project-controlled and need review. Start Docker and use the image download button in Lab when an image is missing. Choose **Prepare dependencies** for projects with Cargo.lock and Cargo.toml, npm lockfile v3 and package.json, or fully pinned requirements.txt with all transitive wheels. Check the manifests before confirming. A separate networked container receives only those files and contacts public package registries. The cache remains in local Docker images. Test containers have no external network or host mounts. See [LAB.md](LAB.md).
+You can require a passing test report for agent writes in the current project. This is opt-in, persists immediately and uses the selected runtime’s standard command. A clean exit with zero reported tests does not satisfy this rule. Tests are still project-controlled and need review. On macOS the built-in Node runtime, a local Python 3 or a stable rustup toolchain with Command Line Tools run offline. External package installation is unavailable. Use only trusted projects. On Linux, start Docker and use the image download button in Lab when an image is missing. Choose **Prepare dependencies** for projects with Cargo.lock and Cargo.toml, npm lockfile v3 and package.json, or fully pinned requirements.txt with all transitive wheels. Check the manifests before confirming. A separate networked container receives only those files and contacts public package registries. The cache remains in local Docker images. Test containers have no external network or host mounts. See [LAB.md](LAB.md).
 
 Choose **Agents** or **Memory** above the file tree. The version number in the footer opens a feature guide.
 

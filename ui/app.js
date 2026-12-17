@@ -21,9 +21,94 @@ function desktopEligible() {
   return !remote && state.desktop && !state.private && !shareNext && state.settings.mode === 'agent' &&
     /^https?:\/\/(127\.0\.0\.1|\[::1\])(:\d+)?\//.test(state.settings.endpoint)
 }
-// No exact-window picker exists in this client version. Never silently grant
-// the current app or ask for system permissions for a feature we cannot use.
+import { desktopAccessWatch } from './desktop-access-watch.js'
+let desktopNext = null
+const desktopScope = () => JSON.stringify([state.root, chat?.id || '', state.settings.endpoint, state.settings.model, chatRequest])
 function desktopChooser() {
+  idle()
+  if (!desktopEligible()) return
+  const scope = desktopScope()
+  if (!state.window_picker) return desktopUnavailable()
+  dialog('Компьютер', `<section id="desktopChoice">
+    <p>Выберите одно окно для следующего запроса. Агент попросит подтвердить каждый просмотр и действие.</p>
+    <div id="desktopGuide" role="status">Проверяю доступ…</div>
+    <div id="desktopWindows"></div>
+    <div class="line bottom">
+      <button type="button" class="secondary" data-do="close">Отмена</button>
+      <button type="button" class="solid" id="desktopRequest" hidden>Запросить доступ</button>
+      <button type="button" class="secondary" id="desktopRefresh">Проверить снова</button>
+    </div>
+  </section>`)
+  const panel = $('#desktopChoice'), guide = $('#desktopGuide'), list = $('#desktopWindows')
+  const ask = $('#desktopRequest'), refresh = $('#desktopRefresh')
+  const valid = () => modal.open && panel.isConnected && !busy && desktopEligible() && scope === desktopScope()
+  const access = (action, signal) => api('desktop_access', {action, id:chat?.id || ''}, false, signal)
+  const failed = () => {
+    guide.textContent = 'Не удалось проверить доступ. Попробуйте ещё раз.'
+    refresh.disabled = false
+  }
+  async function windows() {
+    if (!valid()) return
+    ask.hidden = true
+    refresh.disabled = true
+    list.replaceChildren()
+    guide.textContent = 'Ищу окна…'
+    try {
+      const result = await access('list')
+      if (!valid()) return
+      if (!result.trusted) return desktopChooser()
+      guide.textContent = result.ambiguous
+        ? 'Окна с одинаковыми заголовками скрыты. Переименуйте документ или сверните лишнее окно.'
+        : result.windows.length ? 'Доступ на один запрос · Только на этом Mac'
+        : 'Откройте видимое окно Калькулятора, TextEdit или Просмотра и обновите список.'
+      refresh.textContent = 'Обновить список'
+      for (const row of result.windows) {
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.className = 'menuitem'
+        const name = [row.app, row.title === row.app ? '' : row.title].filter(Boolean).join(' · ')
+        button.innerHTML = icon('Monitor',16) + '<bdi></bdi>'
+        button.querySelector('bdi').textContent = name
+        button.onclick = () => {
+          if (!valid()) return
+          if (Date.now() >= expiry) return windows()
+          desktopNext = {name, id:row.id, scope, expiry}
+          $('#startAfter').value = ''
+          tags()
+          modal.close()
+        }
+        list.append(button)
+      }
+      const expiry = Date.now() + 295000
+    } catch { if (valid()) failed() }
+    finally { refresh.disabled = false }
+  }
+  const watch = desktopAccessWatch({
+    scope:valid, modal, page:document, win:window, read:signal => access('status',signal),
+    show(info) {
+      guide.textContent = 'В настройках macOS откройте Конфиденциальность и безопасность → Универсальный доступ. Включите доступ для этой копии приложения.' + '\n' + (info.path || info.app_name)
+      ask.hidden = false
+    },
+    ready() { refresh.onclick = windows; void windows() },
+    failed,
+  })
+  ask.onclick = async () => {
+    if (!valid()) return
+    ask.disabled = true
+    try {
+      await access('request')
+      await watch.interact()
+    } catch { if (valid()) failed() }
+    finally { ask.disabled = false }
+  }
+  refresh.onclick = watch.interact
+  modal.addEventListener('close', () => {
+    watch.stop()
+    if (!modal.open && scope === desktopScope()) input.focus({preventScroll:true})
+  }, {once:true})
+  watch.start()
+}
+function desktopUnavailable() {
   idle()
   if (!desktopEligible()) return
   const ownerChat = chat, root = state.root, view = chatRequest
@@ -469,6 +554,10 @@ function usageDetails() {
 }
 const disconnectedTask = () => !busy && chat?.turns.at(-1)?.disconnected === true
 function renderControls() {
+  if (desktopNext && (!desktopEligible() || desktopNext.scope !== desktopScope())) {
+    desktopNext = null
+    tags()
+  }
   const automation = $('#autonomy')
   $('#waiver').hidden = busy || !autonomous || remote || state.settings.mode !== 'agent' || !!state.private
   if (!autonomous) $('#withoutTests').checked = false
@@ -971,6 +1060,10 @@ function tags() {
         `<button type="button" data-do="remove" data-value="${esc(p)}" title="${esc(p)}" aria-label="Убрать из запроса ${esc(nameOf(p))}" class="tag">${fileIcon(p)}<span class="truncate">${esc(nameOf(p))}</span>${icon('X', 13)}</button>`,
     )
     .join('')
+  if (desktopNext) {
+    const name = esc(desktopNext.name)
+    $('#attachments').insertAdjacentHTML('beforeend', `<button type="button" class="tag" data-do="detachDesktop" title="Отключить окно · ${name}">${icon('Monitor',14)}<bdi class="truncate">${name}</bdi>${icon('X',13)}</button>`)
+  }
 }
 function add(path) {
   if (!attachments.includes(path)) {
@@ -1013,6 +1106,7 @@ function hasPromptDrafts() {
 const steerSessions = new Map()
 let chatRequest = 0
 function switchChat(next) {
+  desktopNext = null
   const key = chat?.id || ''
   if (input.value || attachments.length)
     pendingPrompts.set(key, { text: input.value, files: attachments.slice(), version: draftVersion })
@@ -1098,6 +1192,7 @@ async function loadChat(id) {
 }
 const lastSaves = new Map()
 function init(data) {
+  desktopNext = null
   ++jobRequest
   steerSessions.clear()
   activeJobs = []
@@ -2220,9 +2315,17 @@ async function send(confirmed = '', remember = false) {
   const allowUntested = autonomous && !remote && $('#withoutTests').checked
   $('#withoutTests').checked = false
   const afterTurn = $('#startAfter').hidden ? undefined : $('#startAfter').value || undefined
-  return runView({prompt, confirmed, remember, target, sharing: shareNext, allowUntested, afterTurn})
+  if (desktopNext && afterTurn) return toast('Для управления окном выберите запуск сразу')
+  if (desktopNext && (!desktopEligible() || desktopNext.scope !== desktopScope() || Date.now() >= desktopNext.expiry)) {
+    desktopNext = null
+    tags()
+    return toast('Выберите окно ещё раз')
+  }
+  const desktop = desktopNext?.id
+  desktopNext = null
+  return runView({prompt, confirmed, remember, target, sharing: shareNext, allowUntested, afterTurn, desktop})
 }
-async function runView({prompt, confirmed, remember, target, source, sharing, allowUntested, afterTurn}) {
+async function runView({prompt, confirmed, remember, target, source, sharing, allowUntested, afterTurn, desktop}) {
   ++chatRequest
   const view = liveView = {
     background: !!source || (!remote && !state.private && state.settings.mode === 'agent'),
@@ -2272,6 +2375,7 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
     const res = source ? await api('watch', {id: view.id, turn_id: view.turn}, true) : await api(
       'send',
       {
+        desktop,
         background: view.background,
         sharing: view.background && sharing,
         after_turn: view.background ? afterTurn : undefined,
@@ -2438,6 +2542,7 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
             waiting(
               e.step.kind === 'browser'
                 ? 'Работаю со страницей…'
+                : e.step.kind === 'computer' ? 'Работаю с окном…'
                 : e.step.kind === 'run'
                   ? 'Выполняю команду…'
                   : 'Сохраняю файл…',
@@ -2532,7 +2637,14 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
     }
     if (!resynced) {
       if (view.background && view.id && view.turn) t.disconnected = true
-      else t.error = e.message
+      else {
+        t.error = e.message
+        if (desktop && !view.turn && !input.value && !attachments.length) {
+          attachments = t.files.slice()
+          tags()
+          setPrompt(prompt)
+        }
+      }
     } else finished = true
   } finally {
     if (liveView === view) {
@@ -2616,6 +2728,11 @@ async function act(el) {
   if (['chat', 'add', 'file', 'close', 'up', 'settings'].includes(op)) modal.close()
   if (popup.contains(el)) closeMenu(!!editorMenuAnchor())
   switch (op) {
+    case 'detachDesktop':
+      desktopNext = null
+      tags()
+      input.focus()
+      return
     case 'desktop': return desktopChooser()
     case 'doctor':
       if (!remote) return doctor({ state, api, dialog, modal, online: connection.online, check })
@@ -2718,6 +2835,7 @@ async function act(el) {
       return
     case 'linkTasks':
       idle()
+      if (desktopNext) return toast('Сначала отключите окно')
       shareNext = !shareNext
       renderControls()
       toast(shareNext ? 'Новые задачи смогут обмениваться заметками до закрытия сеанса' : 'Обмен для новых задач выключен')

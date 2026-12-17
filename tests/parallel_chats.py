@@ -162,7 +162,12 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(url)
             page.wait_for_selector("#status.online", state='attached')
-            page.click("#linkTasks")
+            if page.locator("#linkTasks").is_visible():
+                page.click("#linkTasks")
+            else:
+                page.click("#editorCommands")
+                page.click('#popup [data-do="linkTasks"]')
+            assert page.locator("#linkTasks").get_attribute("aria-pressed") == "true"
             page.fill("#prompt", "case-design")
             page.press("#prompt", "Enter")
             page.click(".thinking > summary")

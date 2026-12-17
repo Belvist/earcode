@@ -250,7 +250,8 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),F
                 subprocess.run(['git','-C',str(project),'commit','-qm','init'],check=True)
                 t=api('send',prompt='Doctor please',**args)
                 assert any(s.get('title')=='doctor' for s in t['steps']),t['steps']
-                assert any('python' in c and 'pulled' in c for c in calls),calls[-2:]
+                runtime_check = 'python: macOS Lab available, offline snapshot' if os.uname().sysname=='Darwin' else 'python: image python:3.12-slim pulled'
+                assert any(runtime_check in c for c in calls),calls[-2:]
                 t=api('send',prompt='Git please')
                 assert any(s.get('title')=='git status' for s in t['steps']),t['steps']
                 assert any('?? test_total.py' in c for c in calls),calls[-2:]

@@ -3449,3 +3449,16 @@ header #find {
   outline: 2px solid var(--faint);
   outline-offset: 2px;
 }
+
+#desktopGuide { white-space: pre-line; overflow-wrap: anywhere; color: var(--muted); line-height: 1.5; }
+#desktopWindows { max-height: min(40vh, 320px); overflow: auto; margin-block: 10px; }
+#desktopWindows .menuitem { width: 100%; gap: 10px; text-align: start; height: auto; padding: 10px; }
+#desktopWindows bdi { overflow-wrap: anywhere; white-space: normal; }
+
+#labLocal { margin-bottom: 14px; padding: 11px 13px; border: 1px solid var(--edge); border-radius: 8px; }
+#labLocal > div { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+#labLocal small { display: block; color: var(--muted); line-height: 1.45; margin-top: 5px; }
+#labTime { font: 11px var(--mono); color: var(--muted); }
+#lab .labLimits { flex-wrap: wrap; }
+#lab .labSplit details { font-size: 12px; color: var(--muted); margin-top: 10px; }
+#lab .labSplit summary { cursor: pointer; }

@@ -1,4 +1,4 @@
-"""Real Docker runs on an isolated fixture, including cancellation and no fallback."""
+"""Run a real disposable Lab, including cancellation and host isolation."""
 import json, os, pathlib, subprocess, tempfile, threading, time, urllib.request
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
@@ -32,7 +32,31 @@ with tempfile.TemporaryDirectory() as tmp:
         assert r['before'] is None
         return r
     try:
-        print(api('lab_info'),flush=True)
+        info=api('lab_info')
+        print(info,flush=True)
+        if os.uname().sysname == 'Darwin':
+            import shlex, socket
+            assert info["local"] and all("macOS" in i["image"] for i in info["images"])
+            # Even a known absolute path and an active loopback listener must be inaccessible.
+            outside=Path(tmp)/"outside"
+            outside.write_text("owner-only")
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1",0))
+                listener.listen()
+                probe = f"""
+import os, pathlib, socket, errno
+p=pathlib.Path({str(outside.resolve())!r})
+assert not os.environ.get("EARAI_API_KEY")
+for operation in (p.read_text, lambda: p.write_text("bad"),
+                  lambda: pathlib.Path({str(root.resolve())!r}, "price.py").read_text(),
+                  lambda: socket.create_connection({listener.getsockname()!r},timeout=1)):
+    try: operation()
+    except PermissionError as e: assert e.errno in (errno.EPERM, errno.EACCES)
+    else: raise AssertionError("isolation failure")
+print("boundaries enforced")
+"""
+                assert "boundaries enforced" in lab("python","python3 -c "+shlex.quote(probe))["after"]["output"]
+                assert outside.read_text()=="owner-only"
         res=lab('python','python3 -m unittest')
         assert res['after']['evidence']['passed']==1
         lab('python','set -e; test "$(id -u)" != "0"; test ! -f .env; test ! -e other; test -z "$EARAI_API_KEY"; test ! -S /var/run/docker.sock; test ! -e /sys/class/net/eth0; echo x=9 > price.py; touch temporary')

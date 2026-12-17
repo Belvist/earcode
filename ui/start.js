@@ -40,7 +40,7 @@ export function introduction({ state, api, dialog, modal, safe, settings, pick, 
   <p>Откройте папку с кодом. Затем подключите модель и задайте вопрос в чате.</p>
   ${row('firstProject', 'FolderOpen', 'Открыть проект', 'Выберите папку на этом компьютере')}
   ${row('firstModel', 'Cpu', 'Подключить модель', 'Локальный сервер или облачный провайдер')}
-  ${row('firstLab', 'FlaskConical', 'Попробовать лабораторию', 'Сравните две версии кода в Docker')}
+  ${row('firstLab', 'FlaskConical', 'Попробовать лабораторию', 'Сравните две версии кода в песочнице')}
   <div class="firstEnd"><button class="solid" type="button" data-do="close">Перейти в редактор ${icon('ArrowRight', 15)}</button><button type="button" data-do="doctor">Диагностика</button></div>
  </article></div>`,
   )
@@ -74,7 +74,7 @@ export function introduction({ state, api, dialog, modal, safe, settings, pick, 
 export async function doctor({ state, api, dialog, modal, online, check }) {
   dialog(
     'Диагностика',
-    `<div id="diagnostics"><p>Запускаю браузер и проверяю локальные образы…</p></div>`,
+    `<div id="diagnostics"><p>Запускаю браузер и проверяю среды…</p></div>`,
   )
   const panel = modal.querySelector('#diagnostics')
   const [checked, doctorResult] = await Promise.allSettled([
@@ -92,7 +92,7 @@ export async function doctor({ state, api, dialog, modal, online, check }) {
  ${row('Модель', modelOnline ? state.settings.model : 'Проверьте адрес и ключ в разделе моделей', modelOnline)}
  ${row('Браузер', b.ok ? 'Chromium ' + b.version + ' · Node ' + b.node + (b.bundled ? ' · Встроен' : '') : message(b.error || 'Браузер недоступен'), b.ok)}
  ${data.lab.images.map((i) => row(i.image, i.available ? 'Установлен' : message(i.reason), i.available)).join('')}
- <p>Docker нужен для тестов и команд агента. Код и чат доступны без него.</p>
+ <p>Проверки агента запускаются на временной копии. Доступные среды перечислены выше.</p>
  <div class="line bottom"><button type="button" class="secondary" id="diagDownload">Скачать отчёт</button><button class="secondary" type="button" data-do="doctor">Повторить</button><button type="button" class="solid" data-do="settings">Настройки</button></div>`
   const dl = panel.querySelector('#diagDownload')
   if (dl)

@@ -1,5 +1,5 @@
 // Pure Foundation lifetime probe. The trust check is controlled by this
-// translation unit, and the unknown app name cannot reach running-app lookup.
+// translation unit, and the missing selection cannot reach running-app lookup.
 // No AX permission prompt, enumeration, capture, or action is invoked.
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
@@ -21,11 +21,11 @@ int main(void) {
             int before = released;
             void *slot = (__bridge_retained void *)[ECLifetimeProbe new];
             @autoreleasepool {
-                char *s = ec_computer(&slot, "Dummy Not An Application", index, NULL);
+                char *s = ec_computer(&slot, NULL, index, "inspect", NULL);
                 assert(s);
                 NSData *json = [NSData dataWithBytes:s length:strlen(s)];
                 NSDictionary *error = [NSJSONSerialization JSONObjectWithData:json options:0 error:NULL];
-                assert([error[@"error"] isEqualToString:(testTrusted ? @"Unsupported application"
+                assert([error[@"error"] isEqualToString:(testTrusted ? @"Selected window closed, hidden, renamed or blocked. Select it again."
                                       : @"Allow Accessibility for EarCode in System Settings first.")]);
                 ec_reply_free(s);
                 if (slot != NULL) {

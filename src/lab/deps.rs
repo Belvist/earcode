@@ -11,6 +11,28 @@ pub(super) struct Plan {
     files: BTreeMap<String, String>,
     install: &'static str,
 }
+impl Plan {
+    pub(super) fn requires_packages(&self, key: &str) -> Result<bool> {
+        Ok(match key {
+            "rust" => toml::from_str::<toml::Value>(&self.files["Cargo.lock"])?
+                .get("package")
+                .and_then(toml::Value::as_array)
+                .context("Invalid Cargo.lock")?
+                .iter()
+                .any(|entry| entry.get("source").is_some()),
+            "node" => serde_json::from_str::<Value>(&self.files["package-lock.json"])?["packages"]
+                .as_object()
+                .context("Invalid package lock")?
+                .keys()
+                .any(|k| !k.is_empty()),
+            "python" => self.files["requirements.txt"]
+                .lines()
+                .map(str::trim)
+                .any(|l| !l.is_empty() && !l.starts_with('#')),
+            _ => true,
+        })
+    }
+}
 fn registry_only(value: &toml::Value) -> bool {
     match value {
         toml::Value::Table(t) => t.iter().all(|(k, v)| {

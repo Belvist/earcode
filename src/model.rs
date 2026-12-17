@@ -461,8 +461,8 @@ impl Settings {
                 let mut schema=tool_schema(!self.cloud(), self.show_project_file);
                 if self.desktop.is_some() && self.mode=="agent" {
                     schema.as_array_mut().unwrap().push(json!({"type":"function","function":{
-                        "name":"computer","description":"Inspect the owner-selected app, press one inspected control, or insert at a TextEdit cursor. Explicit approval each time.",
-                        "parameters":{"type":"object","properties":{"action":{"type":"string","enum":["inspect","press","insert"]},"target":{"type":"string"},"text":{"type":"string"}},"required":["action"],"additionalProperties":false}
+                        "name":"computer","description":"Inspect one selected window. Press a button, scroll up/down on a scroll target or insert at a TextEdit cursor. Explicit approval each time.",
+                        "parameters":{"type":"object","properties":{"action":{"type":"string","enum":["inspect","press","insert","up","down"]},"target":{"type":"string"},"text":{"type":"string"}},"required":["action"],"additionalProperties":false}
                     }}));
                 }
                 if self.suggest_theme {
@@ -802,7 +802,7 @@ fn tool_schema(consult: bool, show_file: bool) -> Value {
         ),
         f(
             "run",
-            "Run a shell command in an offline container. Select python, node or rust for this command when the project contains multiple languages; omit runtime to use the project default.",
+            "Run a shell command in the offline Lab. Select python, node or rust for this command when the project contains multiple languages; omit runtime to use the project default.",
             json!({"command": {"type": "string"}, "runtime": {"type": "string", "enum": ["auto", "python", "node", "rust"]}}),
             &["command"]
         ),
@@ -814,13 +814,13 @@ fn tool_schema(consult: bool, show_file: bool) -> Value {
         ),
         f(
             "doctor",
-            "Report available Lab runtimes, container images and whether locked dependencies are prepared.",
+            "Report available Lab runtimes and whether locked dependencies are prepared.",
             json!({}),
             &[]
         ),
         f(
             "prepare",
-            "Build the locked dependency image for a runtime (downloads packages; always requires owner approval).",
+            "Check the local runtime on macOS, or prepare locked packages on Linux. Requires owner approval.",
             json!({"runtime": {"type": "string", "enum": ["auto", "python", "node", "rust"]}}),
             &[]
         ),

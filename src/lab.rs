@@ -1,5 +1,7 @@
-//! Project snapshots cross the container boundary over stdin only. Never mount the workspace.
+//! Use disposable snapshots only. Never mount the workspace or fall back to a host shell.
 pub mod deps;
+#[cfg(target_os = "macos")]
+mod local;
 mod supervisor;
 use crate::{
     quality,
@@ -17,6 +19,13 @@ use std::{
 use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 use uuid::Uuid;
 
+#[cfg(target_os = "macos")]
+pub const IMAGES: [(&str, &str, &str); 3] = [
+    ("python", "Python · macOS", "python3 -m unittest"),
+    ("node", "Node.js · macOS", "node --test"),
+    ("rust", "Rust · macOS", "cargo test --offline"),
+];
+#[cfg(not(target_os = "macos"))]
 pub const IMAGES: [(&str, &str, &str); 3] = [
     ("python", "python:3.12-slim", "python3 -m unittest"),
     ("node", "node:22-alpine", "node --test"),
@@ -40,6 +49,10 @@ pub fn runtime(root: &Path, name: &str) -> Result<(&'static str, &'static str, &
         .context("Unknown environment")
 }
 fn cli() -> Result<Command> {
+    ensure!(
+        !cfg!(target_os = "macos"),
+        "External container commands are disabled in macOS Lab"
+    );
     let bin = [
         "/usr/local/bin/docker",
         "/opt/homebrew/bin/docker",
@@ -68,6 +81,10 @@ fn cli() -> Result<Command> {
     Ok(c)
 }
 async fn image_id(image: &str) -> Result<String> {
+    #[cfg(target_os = "macos")]
+    if let Some((key, _, _)) = IMAGES.iter().find(|(_, name, _)| *name == image) {
+        return local::identity(key);
+    }
     let out = timeout(
         Duration::from_secs(6),
         cli()?
@@ -107,12 +124,13 @@ pub async fn info(root: &Path) -> Value {
     for (key, name, cmd) in IMAGES {
         let id = image_id(name).await;
         let deps = match &id {
+            _ if cfg!(target_os = "macos") => Value::Null,
             Ok(id) => deps::describe(root, key, id).await,
             Err(_) => Value::Null,
         };
         images.push(json!({"deps":deps,"key":key,"image":name,"command":cmd,"available":id.is_ok(),"reason":id.err().map(|e|e.to_string())}));
     }
-    json!({"auto":detect(root),"images":images})
+    json!({"auto":detect(root),"images":images,"local":cfg!(target_os="macos")})
 }
 
 /// Runner injected into the container for the standard unittest
@@ -258,6 +276,10 @@ impl Drop for Cleanup {
 async fn execute(id: &str, command: &str, archive: Vec<u8>, rust: bool) -> Result<Value> {
     static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
     let _slot = SLOTS.acquire().await?;
+    #[cfg(target_os = "macos")]
+    if id.starts_with("macos:") {
+        return local::execute(id, command, archive).await;
+    }
     let name = format!("earai-{}", Uuid::new_v4());
     let start = Instant::now();
     let mut cleanup = Cleanup(name.clone());
@@ -370,6 +392,18 @@ pub(crate) async fn doctor(root: &Path) -> Result<String> {
             continue;
         }
         match image_id(image).await {
+            Ok(base) if cfg!(target_os = "macos") => {
+                let deps = match deps::plan(root, runtime, &base) {
+                    Ok(Some(plan)) if plan.requires_packages(runtime).unwrap_or(true) => {
+                        "locked packages unavailable offline"
+                    }
+                    Err(_) => "invalid dependency plan",
+                    _ => "local toolchain only",
+                };
+                lines.push(format!(
+                    "{runtime}: macOS Lab available, offline snapshot, command `{cmd}`, {deps}"
+                ));
+            }
             Ok(base) => {
                 let deps = match deps::plan(root, runtime, &base) {
                     Ok(Some(p)) => {
@@ -411,6 +445,31 @@ pub(crate) async fn doctor(root: &Path) -> Result<String> {
 
 pub(crate) async fn prepare_deps(root: &Path, key: &str) -> Result<String> {
     let (runtime, image, _) = runtime(root, key)?;
+    if cfg!(target_os = "macos") {
+        let id = image_id(image).await?;
+        if let Some(plan) = deps::plan(root, runtime, &id)?
+            && plan.requires_packages(runtime)?
+        {
+            bail!("{runtime} needs packages. macOS Lab is offline and cannot install them.");
+        }
+        let check = match runtime {
+            "python" => "python3 -V",
+            "node" => "node -v",
+            _ => "cargo -V",
+        };
+        let result = execute(
+            &id,
+            check,
+            Snapshot { files: vec![] }.archive(None, None)?,
+            runtime == "rust",
+        )
+        .await?;
+        ensure!(result["exit"] == 0, "Local runtime unavailable");
+        return Ok(format!(
+            "No locked dependencies to prepare for {runtime}. {}",
+            result["output"].as_str().unwrap_or_default()
+        ));
+    }
     let base = match image_id(image).await {
         Ok(base) => base,
         Err(_) => {
@@ -464,6 +523,8 @@ pub(crate) async fn compare(
     // declares dependencies. That turns a missing preparation step into a
     // confusing compiler/test failure inside an offline container.
     let prepared = match deps::plan(root, runtime, &base)? {
+        Some(plan) if cfg!(target_os="macos") && !plan.requires_packages(runtime)? => None,
+        Some(_) if cfg!(target_os="macos") => bail!("This project requires locked dependencies. macOS Lab cannot install them offline."),
         Some(plan) => Some(
             image_id(&plan.tag)
                 .await

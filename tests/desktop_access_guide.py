@@ -13,10 +13,11 @@ with sync_playwright() as pw:
         ctx = browser.new_context(viewport={"width": 1240, "height": 850}, service_workers="block")
         p = ctx.new_page()
         p.set_default_timeout(3500)
-        seen, errors = [], []
+        seen, errors, sends = [], [], []
         p.on("pageerror", lambda e: errors.append(str(e)))
         language = os.environ.get("EAR_TEST_LANG", "en")
         assert language in ("ru", "en")
+        picker = False
         def respond(route):
             u = urlparse(route.request.url)
             if u.hostname != "127.0.0.1":
@@ -25,8 +26,11 @@ with sync_playwright() as pw:
             if path.startswith("/api/"):
                 op = path[5:]
                 seen.append(op)
+                if op == "send":
+                    sends.append(route.request.post_data_json)
+                    return route.fulfill(status=400,json={"error":"Expired window ticket"})
                 outputs = {
-                    "init": {"root":"/fixture", "settings":{"mode":"agent","endpoint":"http://127.0.0.1:8080/v1","model":"fixture","runtime":"python","theme":"dark","language":language}, "chats":[], "files":[], "recent":[], "desktop":True, "browser":False, "version":"fixture"},
+                    "init": {"root":"/fixture", "settings":{"mode":"agent","endpoint":"http://127.0.0.1:8080/v1","model":"fixture","runtime":"python","theme":"dark","language":language}, "chats":[], "files":[], "recent":[], "desktop":True, "window_picker":picker, "browser":False, "version":"fixture"},
                     "files": [], "runs": [], "status": {"online":True,"models":["fixture"]},
                     "devices":{}, "changes":[], "update_check":{}, "list":[],
                 }
@@ -48,7 +52,8 @@ with sync_playwright() as pw:
             if (path !== '/api/desktop_access') return original(path, opts);
             window.accessLog.push(JSON.parse(opts.body));
             if (window.suspendAccess) await new Promise(resolve => {window.finishAccess = resolve});
-            return new Response(JSON.stringify({trusted:window.trust,app_name:'EARAI.app'}));
+            return new Response(JSON.stringify({trusted:window.trust,app_name:'EARAI.app',
+              windows:[{id:'one-time-test-ticket',app:'TextEdit',title:'<img src=x onerror=alert()> Notes'}]}));
           };
         })()""")
         p.goto("http://127.0.0.1:8721/?layout=editor-preview&tone=black#fixture")
@@ -81,7 +86,50 @@ with sync_playwright() as pw:
             expect(p.locator("#attachments")).to_contain_text("fixture.py")
             assert not set(seen[cut:]).intersection(("send","stop","open","up","desktop_access","desktop_do","computer","browser")), seen[cut:]
         assert p.evaluate("window.accessLog.length") == 0
+        picker = True
+        p.goto("http://127.0.0.1:8721/?fresh#fixture")
+        p.wait_for_selector("#status.online",state="attached")
+        prompt.fill("Preserve my draft")
+        open_chooser()
+        expect(p.locator("#desktopRequest")).to_be_visible()
+        assert p.evaluate("accessLog.every(row => row.action === 'status')")
+        p.locator("#desktopRequest").click()
+        p.wait_for_function("accessLog.some(row => row.action === 'request')")
+        p.evaluate("window.trust=true")
+        p.locator("#desktopRefresh").click()
+        button = p.locator("#desktopWindows button")
+        expect(button).to_contain_text("<img src=x")
+        assert not button.locator("img").count()
+        assert not p.locator('[data-do="detachDesktop"]').count()
+        button.click()
+        chip = p.locator('[data-do="detachDesktop"]')
+        expect(chip).to_be_visible()
+        expect(prompt).to_have_value("Preserve my draft")
+        chip.click()
+        expect(chip).to_have_count(0)
+        p.evaluate("window.suspendAccess=true")
+        open_chooser()
+        p.wait_for_function("!!window.finishAccess")
+        p.keyboard.press("Escape")
+        p.evaluate("window.finishAccess()")
+        expect(prompt).to_be_focused()
+        expect(prompt).to_have_value("Preserve my draft")
+        assert p.evaluate("accessLog.filter(row=>row.action==='request').length") == 1
+        assert 'send' not in seen
+        p.evaluate("window.suspendAccess=false")
+        open_chooser()
+        button.click()
+        prompt.press("Enter")
+        expect(chip).to_have_count(0)
+        expect(prompt).to_have_value("Preserve my draft")
+        assert len(sends) == 1 and sends[0]["desktop"] == "one-time-test-ticket", sends
+        assert sends[0]["mode"] == "agent" and not sends[0]["sharing"]
+        assert "<img" not in str(sends[0])
+        prompt.press("Enter")
+        p.wait_for_function("document.body.innerText.includes('Expired window ticket')")
+        expect(prompt).to_have_value("")
+        assert len(sends) == 2 and "desktop" not in sends[1]
         assert not errors, errors
-        print("PASS", browser.browser_type.name, language, "unavailable; no OS, provider or permission dispatch; Escape/Back restore draft, attachment and focus")
+        print("PASS", browser.browser_type.name, language, "fallback, manual permission, escaped title, explicit pick, disconnect and late status")
     finally:
         browser.close()
