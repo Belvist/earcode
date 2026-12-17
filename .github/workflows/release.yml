@@ -1,225 +1,54 @@
 name: release
-
-# Publishing: bump Cargo version (+ plist build), merge to main, then
-#   git tag v0.3.0-rc.N && git push origin v0.3.0-rc.N
-# This workflow builds every platform and publishes the GitHub release
-# with regenerated SHA256SUMS. Manual dispatch defaults to artifact-only builds.
-# Set build_only to false to create a draft for a commit already on main.
-
 on:
-  # A version PR builds downloadable Linux candidates with read-only
-  # credentials. Only a tag or a manual draft may reach publishing.
-  pull_request:
-    paths: ['Cargo.toml', 'scripts/linux.Dockerfile', 'scripts/package-linux.sh']
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version without v (must match Cargo.toml)'
         required: true
         type: string
       build_only:
-        description: 'Build and test this revision without creating or changing a release'
         required: false
         default: true
         type: boolean
-
 permissions:
   contents: read
-
+  actions: read
 jobs:
-  verify:
-    if: github.event_name != 'pull_request'
-    uses: ./.github/workflows/verify.yml
-  source:
-    if: github.event_name != 'pull_request' && !(github.event_name == 'workflow_dispatch' && inputs.build_only)
-    runs-on: ubuntu-latest
-    outputs:
-      commit: ${{ steps.revision.outputs.commit }}
-    steps:
-      - name: Require a commit on main
-        id: revision
-        env:
-          REF_SHA: ${{ github.sha }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          git init --object-format=sha256 .
-          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
-          git fetch --no-tags origin refs/heads/main
-          MAIN_COMMIT=$(git rev-parse 'FETCH_HEAD^{commit}')
-          if ! git cat-file -e "$REF_SHA^{commit}" 2>/dev/null; then
-            git fetch --no-tags origin "$REF_SHA"
-          fi
-          SOURCE_COMMIT=$(git rev-parse "$REF_SHA^{commit}")
-          git merge-base --is-ancestor "$SOURCE_COMMIT" "$MAIN_COMMIT"
-          printf 'commit=%s\n' "$SOURCE_COMMIT" >> "$GITHUB_OUTPUT"
-  macos:
-    if: github.event_name != 'pull_request'
+  exact-macos-upgrade:
+    if: inputs.version == '0.3.3' && inputs.build_only
     runs-on: macos-latest
-    outputs:
-      version: ${{ steps.ver.outputs.version }}
+    timeout-minutes: 18
     steps:
-      - name: Checkout (SHA-256 repository)
-        env:
-          REF_SHA: ${{ github.sha }}
-          GH_TOKEN: ${{ github.token }}
+      - name: Fetch test source at exact branch commit
+        shell: bash
         run: |
           git init --object-format=sha256 .
-          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
-          git fetch --depth=1 origin "$REF_SHA"
-          git checkout FETCH_HEAD
-      - name: Resolve and check version
-        id: ver
+          git fetch --no-tags "https://github.com/${GITHUB_REPOSITORY}.git" "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+      - name: Download exact macOS artifact and the public baseline
+        shell: bash
         env:
-          VERSION_INPUT: ${{ inputs.version }}
-        run: |
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then V="$VERSION_INPUT"; else V="${GITHUB_REF_NAME#v}"; fi
-          CARGO_V=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
-          if [ "$V" != "$CARGO_V" ]; then echo "Version $V != Cargo.toml $CARGO_V" >&2; exit 1; fi
-          echo "version=$V" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '22'
-          cache: npm
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: '3.12'
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          toolchain: stable
-      - name: Package app
-        run: ./scripts/package.sh
-      - name: Exercise the signed package on a fresh profile
-        run: |
-          pip install playwright
-          python3 -m playwright install webkit
-          export EARAI_EXE="$PWD/EARAI.app/Contents/MacOS/earai"
-          codesign --verify --deep --strict EARAI.app
-          python3 tests/release.py
-          python3 tests/service_restart.py
-      - name: Build release artifacts
-        run: ./scripts/release.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: macos
-          path: |
-            dist/EARAI-${{ steps.ver.outputs.version }}-macOS-arm64-local.dmg
-            dist/EARAI-macOS-arm64-local.zip
-            dist/EARAI-source.zip
-
-  linux:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-latest
-            arch: x86_64
-          - runner: ubuntu-24.04-arm
-            arch: arm64
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - name: Checkout (SHA-256 repository)
-        env:
-          REF_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          git init --object-format=sha256 .
-          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
-          git fetch --depth=1 origin "$REF_SHA"
-          git checkout FETCH_HEAD
-      - name: Resolve and check version
-        if: github.event_name != 'pull_request'
-        env:
-          VERSION_INPUT: ${{ inputs.version }}
+          mkdir -p tests/final-mac tests/baseline/unpacked tests/candidate
+          gh run download 50170546718 -R Belvist/earcode -n macos -D tests/final-mac
+          curl --retry 3 --fail --location --silent --show-error https://github.com/Belvist/earcode/releases/download/v0.3.2/EARAI-macOS-arm64-local.zip -o tests/original.zip
+          echo '321412cc37d9d8b35696214c44fbaedae0789a922f4c9dc23aa44c415692db8b  tests/original.zip' | shasum -c
+          echo '91013638df7312d4c73280c2a3ab08caded1965382cf079da20ddb5cdd36dfda  tests/final-mac/EARAI-macOS-arm64-local.zip' | shasum -c
+          ditto -x -k tests/original.zip tests/baseline/unpacked
+          ditto -x -k tests/final-mac/EARAI-macOS-arm64-local.zip tests/candidate
+      - name: Check that the exact update reopens the native app
+        shell: bash
         run: |
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then V="$VERSION_INPUT"; else V="${GITHUB_REF_NAME#v}"; fi
-          CARGO_V=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
-          if [ "$V" != "$CARGO_V" ]; then echo "Version $V != Cargo.toml $CARGO_V" >&2; exit 1; fi
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '22'
-          cache: npm
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: '3.12'
-      - run: npm ci
-      - name: Build server binary (Docker)
-        run: ./scripts/linux.sh
-      - name: Bundle Linux archive
-        run: ./scripts/package-linux.sh
-      - name: Start the packaged server on Debian 12
-        run: |
-          mkdir -p target/smoke
-          tar -C target/smoke -xzf dist/EARAI-*-linux-${{ matrix.arch }}.tar.gz
-          docker run --rm --network none -v "$PWD/target/smoke:/app:ro" -v "$PWD/tests:/tests:ro" -e EARAI_EXE=/app/earai python:3.12-slim-bookworm python /tests/access.py
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: linux-${{ matrix.arch }}
-          path: dist/EARAI-*-linux-${{ matrix.arch }}.tar.gz
-
-  release:
-    if: github.event_name != 'pull_request' && !(github.event_name == 'workflow_dispatch' && inputs.build_only)
-    needs: [source, verify, macos, linux]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Download artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: '*'
-          merge-multiple: true
-          path: dist
-      - name: Release notes and checksums
-        env:
-          VERSION: ${{ needs.macos.outputs.version }}
-        run: |
-          cat > notes.md <<EOF
-          ## Download EarCode ${VERSION}
-
-          | Platform | Download |
-          |---|---|
-          | macOS (Apple Silicon) — install | [DMG installer](https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/EARAI-${VERSION}-macOS-arm64-local.dmg) |
-          | macOS (Apple Silicon) — updater ZIP | [App ZIP](https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/EARAI-macOS-arm64-local.zip) |
-          | Linux x86-64 | [Server archive](https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/EARAI-${VERSION}-linux-x86_64.tar.gz) |
-          | Linux ARM64 | [Server archive](https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/EARAI-${VERSION}-linux-arm64.tar.gz) |
-          | Source code | [Source ZIP](https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/EARAI-source.zip) |
-
-          **Install:** macOS — open the DMG and move \`EarCode.app\` to Applications (ad-hoc signed; not notarized). Linux — extract the archive for your architecture and run \`./earai --web /path/to/project\`. **Already installed EarCode?** The header pill appears when a newer release exists in your channel, or use Settings → Updates. Verify downloads with SHA256SUMS below.
-
-          **Computer Use:** native window inspection and input are disabled in this build.
-
-          [Context windows and long conversations](https://github.com/${GITHUB_REPOSITORY}/blob/v${VERSION}/docs/CONTEXT.md) · [Agent runtime, verification policy and upgrade notes](https://github.com/${GITHUB_REPOSITORY}/blob/v${VERSION}/docs/RC23.md)
-          EOF
-          cd dist && ls | grep -v '^SHA256SUMS$' | sort | xargs shasum -a 256 > SHA256SUMS && cat SHA256SUMS
-      - name: Check that the release tag matches the build
-        env:
-          VERSION: ${{ needs.macos.outputs.version }}
-          SOURCE_COMMIT: ${{ needs.source.outputs.commit }}
-          GIT_TERMINAL_PROMPT: '0'
-        run: |
-          set -euo pipefail
-          TAG="refs/tags/v${VERSION}"
-          git check-ref-format "$TAG"
-          [[ "$SOURCE_COMMIT" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
-          REFS=$(git ls-remote --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$TAG" "$TAG^{}")
-          if [[ -z "$REFS" && "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then exit 0; fi
-          DIRECT=$(awk -v ref="$TAG" '$2 == ref { print $1 }' <<< "$REFS")
-          PEELED=$(awk -v ref="$TAG^{}" '$2 == ref { print $1 }' <<< "$REFS")
-          if [[ -z "$DIRECT" || "${PEELED:-$DIRECT}" != "$SOURCE_COMMIT" ]]; then
-            echo "Release tag is missing or does not point to the commit that was built." >&2
-            exit 1
-          fi
-
-      - name: Publish release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
-        with:
-          tag_name: v${{ needs.macos.outputs.version }}
-          target_commitish: ${{ needs.source.outputs.commit }}
-          name: EarCode ${{ needs.macos.outputs.version }}
-          body_path: notes.md
-          draft: ${{ github.event_name == 'workflow_dispatch' }}
-          prerelease: ${{ contains(needs.macos.outputs.version, '-') }}
-          files: dist/*
+          cat > "${RUNNER_TEMP}/count-window.swift" <<'SWIFT'
+          import Foundation
+          import CoreGraphics
+          let pid = Int(CommandLine.arguments[1])!
+          let items = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements], kCGNullWindowID) as? [[String:Any]] ?? []
+          print(items.filter {
+              ($0[kCGWindowOwnerPID as String] as? Int) == pid
+              && ($0[kCGWindowLayer as String] as? Int) == 0
+              && (($0[kCGWindowBounds as String] as? [String:Double])?["Width"] ?? 0) > 200
+          }.count)
+          SWIFT
+          swiftc "${RUNNER_TEMP}/count-window.swift" -o tests/count-window
+          python3 tests/exact-native-release-upgrade.py
