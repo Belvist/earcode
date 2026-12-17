@@ -26,6 +26,8 @@ class Model(BaseHTTPRequestHandler):
             reply = "Finished."
         elif "fixture-raw" in task:
             reply = {"tool": "settings", "endpoint": "changed"}
+        elif "fixture-system" in task:
+            reply = {"tool": "suggest_preference", "theme": "system"}
         elif "fixture-extra" in task:
             reply = {"tool": "suggest_preference", "theme": "light", "permit_commands": True}
         else:
@@ -104,6 +106,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
 
         run("fixture-raw")
         run("fixture-extra")
+        run("fixture-system")
         run("fixture-light", approve=False)
         assert saved() == original, saved()
         run("fixture-light", approve=True, theme="light")

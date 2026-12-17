@@ -375,6 +375,351 @@ fn exchange(first: &Path, second: &Path) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
+const LEGACY_BUNDLE: &str = "EARAI.app";
+#[cfg(target_os = "macos")]
+const NAMED_BUNDLE: &str = "EarCode.app";
+#[cfg(target_os = "macos")]
+const MACOS_BUNDLE_ID: &str = "local.earflow.earai";
+
+#[cfg(target_os = "macos")]
+fn rename_exclusive(source: &Path, destination: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let source = std::ffi::CString::new(source.as_os_str().as_bytes())?;
+    let destination = std::ffi::CString::new(destination.as_os_str().as_bytes())?;
+    // SAFETY: both path buffers are valid NUL-terminated strings.
+    if unsafe { libc::renamex_np(source.as_ptr(), destination.as_ptr(), libc::RENAME_EXCL) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn bundle_plist(bundle: &Path, key: &str) -> Option<String> {
+    let info = bundle.join("Contents/Info.plist");
+    if !fs::symlink_metadata(&info).ok()?.is_file() {
+        return None;
+    }
+    let output = std::process::Command::new("/usr/libexec/PlistBuddy")
+        .arg("-c")
+        .arg(format!("Print :{key}"))
+        .arg(info)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(std::str::from_utf8(&output.stdout).ok()?.trim().to_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn signed_bundle_version(bundle: &Path) -> Option<String> {
+    if !fs::symlink_metadata(bundle).ok()?.is_dir()
+        || !fs::symlink_metadata(bundle.join("Contents/MacOS/earai"))
+            .ok()?
+            .is_file()
+        || bundle_plist(bundle, "CFBundleIdentifier")?.as_str() != MACOS_BUNDLE_ID
+        || bundle_plist(bundle, "CFBundleExecutable")?.as_str() != "earai"
+    {
+        return None;
+    }
+    let version = bundle_plist(bundle, "CFBundleShortVersionString")?;
+    let status = std::process::Command::new("/usr/bin/codesign")
+        .args(["--verify", "--deep", "--strict"])
+        .arg(bundle)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .ok()?;
+    status.success().then_some(version)
+}
+
+#[cfg(target_os = "macos")]
+fn legacy_backup_name(name: &str) -> bool {
+    let Some(suffix) = name
+        .strip_prefix("EARAI.app.old-")
+        .and_then(|s| s.strip_suffix(".app"))
+    else {
+        return false;
+    };
+    uuid::Uuid::parse_str(suffix)
+        .ok()
+        .is_some_and(|id| id.get_version_num() == 4 && id.hyphenated().to_string() == suffix)
+}
+
+#[cfg(target_os = "macos")]
+fn legacy_bundle_to_migrate(exe: &Path, current_version: &str) -> Option<std::path::PathBuf> {
+    let legacy = exe.ancestors().nth(3)?;
+    if legacy.file_name()? != LEGACY_BUNDLE
+        || exe != legacy.join("Contents/MacOS/earai")
+        || signed_bundle_version(legacy)?.as_str() != current_version
+    {
+        return None;
+    }
+    // Earlier installers and dev runs also use EARAI.app. The installed old
+    // updater leaves a signed, older bundle at this exact sibling UUID name.
+    // Without unambiguous evidence of that handoff, do not move a bundle.
+    let mut backups = fs::read_dir(legacy.parent()?)
+        .ok()?
+        .flatten()
+        .filter(|entry| entry.file_name().to_str().is_some_and(legacy_backup_name));
+    let backup = backups.next()?.path();
+    if backups.next().is_some() {
+        return None;
+    }
+    let old_version = signed_bundle_version(&backup)?;
+    newer(current_version, &old_version).then(|| legacy.to_path_buf())
+}
+
+#[cfg(target_os = "macos")]
+fn rename_and_relaunch(
+    legacy: &Path,
+    named: &Path,
+    launch: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let before = match fs::symlink_metadata(legacy) {
+        Ok(info) if info.is_dir() => info,
+        _ => return Ok(false),
+    };
+    if let Err(error) = rename_exclusive(legacy, named) {
+        // Existing destination, read-only volume and denied writes all leave
+        // the current app able to start under its existing name.
+        eprintln!("EarCode: keeping existing bundle name: {error}");
+        return Ok(false);
+    }
+    if let Err(error) = launch(named) {
+        let moved = fs::symlink_metadata(named).ok().is_some_and(|after| {
+            after.is_dir() && (after.dev(), after.ino()) == (before.dev(), before.ino())
+        });
+        ensure!(
+            moved,
+            "EarCode launch failed after rename; bundle changed before rollback: {error}"
+        );
+        rename_exclusive(named, legacy).with_context(|| {
+            format!("EarCode launch failed after rename ({error}); could not restore previous name")
+        })?;
+        eprintln!("EarCode: restored previous bundle name after relaunch dispatch failed: {error}");
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// Called before the native entry point connects to a worker. Older clients
+/// install EARAI.app and relaunch under the old name; only that new launch has
+/// permission to perform the naming migration. The update archive stays
+/// EARAI.app, and the old application backup is never removed or altered here.
+#[cfg(target_os = "macos")]
+pub fn migrate_legacy_bundle_on_start(
+    home: &Path,
+    args: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<bool> {
+    let Ok(exe) = std::env::current_exe() else {
+        return Ok(false);
+    };
+    let Some(legacy) = legacy_bundle_to_migrate(&exe, env!("CARGO_PKG_VERSION")) else {
+        return Ok(false);
+    };
+    let named = legacy.with_file_name(NAMED_BUNDLE);
+    // A previously installed app already created this lock. Do not create
+    // a profile for a freshly opened bundle, or move a running worker's app.
+    let Ok(profile) = fs::OpenOptions::new()
+        .write(true)
+        .open(home.join(".session.lock"))
+    else {
+        return Ok(false);
+    };
+    if profile.try_lock().is_err() {
+        return Ok(false);
+    }
+    rename_and_relaunch(&legacy, &named, |renamed| {
+        // The new worker must be able to obtain the very same profile lock.
+        drop(profile);
+        let args: Vec<_> = args
+            .filter(|a| !a.to_str().is_some_and(|s| s.starts_with("-psn_")))
+            .collect();
+        let mut open = std::process::Command::new("/usr/bin/open");
+        open.arg("-n").arg(renamed);
+        if !args.is_empty() {
+            open.arg("--args").args(args);
+        }
+        if open.status()?.success() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(
+                "LaunchServices rejected the new bundle path",
+            ))
+        }
+    })
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod bundle_migration_tests {
+    use super::*;
+    use std::{cell::Cell, os::unix::fs::symlink};
+
+    fn signed_fixture_bundle(path: &Path, version: &str, id: &str) -> Result<()> {
+        fs::create_dir_all(path.join("Contents/MacOS"))?;
+        fs::copy(std::env::current_exe()?, path.join("Contents/MacOS/earai"))?;
+        fs::write(
+            path.join("Contents/Info.plist"),
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>{id}</string>
+<key>CFBundleExecutable</key><string>earai</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>{version}</string>
+</dict></plist>"#
+            ),
+        )?;
+        let status = std::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(path)
+            .output()?;
+        ensure!(status.status.success(), "{:?}", status);
+        Ok(())
+    }
+
+    #[test]
+    fn native_eligibility_requires_an_unambiguous_older_signed_backup() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let legacy = temp.path().join(LEGACY_BUNDLE);
+        let backup = temp
+            .path()
+            .join("EARAI.app.old-8c3022c6-1a2c-4c5d-92d5-2023a2a558c0.app");
+        let executable = legacy.join("Contents/MacOS/earai");
+        signed_fixture_bundle(&legacy, "0.3.4", MACOS_BUNDLE_ID)?;
+        assert!(legacy_bundle_to_migrate(&executable, "0.3.4").is_none());
+        signed_fixture_bundle(&backup, "0.3.3", MACOS_BUNDLE_ID)?;
+        assert_eq!(
+            legacy_bundle_to_migrate(&executable, "0.3.4").as_deref(),
+            Some(legacy.as_path())
+        );
+        assert!(legacy_bundle_to_migrate(&executable, "0.3.5").is_none());
+        assert!(legacy_bundle_to_migrate(&executable, "0.3.3").is_none());
+        let ambiguous = temp
+            .path()
+            .join("EARAI.app.old-9e4acd7a-9bea-41f9-a17d-6d05a996af26.app");
+        fs::create_dir(&ambiguous)?;
+        assert!(legacy_bundle_to_migrate(&executable, "0.3.4").is_none());
+        fs::remove_dir(ambiguous)?;
+        let plist = backup.join("Contents/Info.plist");
+        let original = fs::read_to_string(&plist)?;
+        fs::write(&plist, original.replace("0.3.3", "0.3.2"))?;
+        assert!(legacy_bundle_to_migrate(&executable, "0.3.4").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn matches_only_the_existing_updaters_canonical_backup_names() {
+        assert!(legacy_backup_name(
+            "EARAI.app.old-8c3022c6-1a2c-4c5d-92d5-2023a2a558c0.app"
+        ));
+        for name in [
+            "EARAI.app",
+            "EarCode.app.old-8c3022c6-1a2c-4c5d-92d5-2023a2a558c0.app",
+            "EARAI.app.old-8c3022c6-1a2c-1c5d-92d5-2023a2a558c0.app",
+            "EARAI.app.old-8C3022C6-1a2c-4c5d-92d5-2023a2a558c0.app",
+            "EARAI.app.old-8c3022c61a2c4c5d92d52023a2a558c0.app",
+            "EARAI.app.old-8c3022c6-1a2c-4c5d-92d5-2023a2a558c0.app.evil",
+        ] {
+            assert!(!legacy_backup_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn rename_never_overwrites_an_existing_bundle_file_or_symlink() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let legacy = temp.path().join(LEGACY_BUNDLE);
+        let named = temp.path().join(NAMED_BUNDLE);
+        fs::create_dir(&legacy)?;
+        fs::write(legacy.join("new-version"), "new")?;
+
+        fs::create_dir(&named)?;
+        fs::write(named.join("unrelated"), "unchanged")?;
+        assert!(!rename_and_relaunch(&legacy, &named, |_| panic!(
+            "unexpected launch"
+        ))?);
+        assert_eq!(fs::read_to_string(named.join("unrelated"))?, "unchanged");
+
+        fs::remove_file(named.join("unrelated"))?;
+        fs::remove_dir(&named)?;
+        fs::write(&named, "existing file")?;
+        assert!(!rename_and_relaunch(&legacy, &named, |_| panic!(
+            "unexpected launch"
+        ))?);
+        assert_eq!(fs::read_to_string(&named)?, "existing file");
+
+        fs::remove_file(&named)?;
+        symlink(temp.path().join("missing"), &named)?;
+        assert!(!rename_and_relaunch(&legacy, &named, |_| panic!(
+            "unexpected launch"
+        ))?);
+        assert!(fs::symlink_metadata(&named)?.is_symlink());
+        assert_eq!(fs::read_to_string(legacy.join("new-version"))?, "new");
+        Ok(())
+    }
+
+    #[test]
+    fn successful_rename_preserves_data_and_old_backup() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let legacy = temp.path().join(LEGACY_BUNDLE);
+        let named = temp.path().join(NAMED_BUNDLE);
+        let backup = temp
+            .path()
+            .join("EARAI.app.old-8c3022c6-1a2c-4c5d-92d5-2023a2a558c0.app");
+        fs::create_dir(&legacy)?;
+        fs::create_dir(&backup)?;
+        fs::write(legacy.join("new-version"), "new")?;
+        fs::write(backup.join("previous-version"), "old")?;
+        let launched = Cell::new(false);
+        assert!(rename_and_relaunch(&legacy, &named, |target| {
+            assert_eq!(target, named);
+            assert!(!legacy.exists());
+            assert_eq!(fs::read_to_string(target.join("new-version"))?, "new");
+            launched.set(true);
+            Ok(())
+        })?);
+        assert!(launched.get());
+        assert_eq!(fs::read_to_string(backup.join("previous-version"))?, "old");
+        Ok(())
+    }
+
+    #[test]
+    fn failed_dispatch_restores_name_without_touching_backup() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let legacy = temp.path().join(LEGACY_BUNDLE);
+        let named = temp.path().join(NAMED_BUNDLE);
+        fs::create_dir(&legacy)?;
+        fs::write(legacy.join("new-version"), "new")?;
+        assert!(!rename_and_relaunch(&legacy, &named, |_| {
+            Err(std::io::Error::other("fixture dispatch failure"))
+        })?);
+        assert_eq!(fs::read_to_string(legacy.join("new-version"))?, "new");
+        assert!(!named.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn failed_dispatch_does_not_overwrite_a_concurrent_new_legacy_path() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let legacy = temp.path().join(LEGACY_BUNDLE);
+        let named = temp.path().join(NAMED_BUNDLE);
+        fs::create_dir(&legacy)?;
+        fs::write(legacy.join("new-version"), "new")?;
+        let result = rename_and_relaunch(&legacy, &named, |_| {
+            fs::write(&legacy, "other owner")?;
+            Err(std::io::Error::other("fixture dispatch failure"))
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read_to_string(&legacy)?, "other owner");
+        assert_eq!(fs::read_to_string(named.join("new-version"))?, "new");
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn apply(file: &Path, tag: &str) -> Result<String> {
     let dir = file.parent().context("Нет временной папки")?;
     let dest = dir.join("extracted");

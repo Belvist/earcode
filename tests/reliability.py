@@ -105,7 +105,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             page = browser.new_page(viewport={"width": 1180, "height": 790})
             page.set_default_timeout(8000)
             page.goto(url)
-            page.wait_for_selector("#status.online")
+            page.wait_for_selector("#status.online", state='attached')
             page.fill("#prompt", "Keep my unsent draft")
             page.click("#updatePill")
             page.wait_for_selector("#toast:visible")

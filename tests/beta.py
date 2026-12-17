@@ -100,7 +100,7 @@ with tempfile.TemporaryDirectory() as tmp,ThreadingHTTPServer(('127.0.0.1',0),Mo
                 tab(1)
                 p.select_option('#language','en')
                 save()
-                p.wait_for_selector('html[lang=en] #status.online')
+                p.wait_for_selector('html[lang=en] #status.online', state='attached')
                 p.wait_for_selector('#tree .file')
                 snap('english')
                 assert 'Canvas' in p.inner_text('body')

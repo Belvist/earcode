@@ -1,4 +1,5 @@
 """Consent cannot migrate to a different visible page, and is sent only once."""
+from editor_controls import select_surface
 import json
 import os
 from pathlib import Path
@@ -67,8 +68,8 @@ with tempfile.TemporaryDirectory() as tmp:
               };
             })()""")
             page.goto(url)
-            page.wait_for_selector("#status.online")
-            page.click('button[data-surface=canvas]')
+            page.wait_for_selector("#status.online", state='attached')
+            select_surface(page, 'canvas')
             page.fill("#launchUrl", "https://fixture.example/first")
             page.press("#launchUrl", "Enter")
             page.wait_for_selector('.webTab.showing:has-text("first")')

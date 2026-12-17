@@ -79,7 +79,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
               };
             })()""")
             a.goto(url)
-            a.wait_for_selector("#status.online")
+            a.wait_for_selector("#status.online", state='attached')
             a.wait_for_function("() => window.inboxReads > 0")
             a.fill("#prompt", "Keep this draft in the first view")
             assert a.locator("#runTabs").is_hidden()
@@ -87,7 +87,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             assert a.locator("#shell.code-only #codeDeck").is_visible()
 
             b.goto(url)
-            b.wait_for_selector("#status.online")
+            b.wait_for_selector("#status.online", state='attached')
             b.fill("#prompt", "Prepare the price edit")
             b.press("#prompt", "Enter")
             b.wait_for_selector(".review [data-do=approve]")

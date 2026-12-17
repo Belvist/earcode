@@ -1,4 +1,5 @@
 """A real engine and UI: delay or lose a follow-up ACK after the engine accepted it."""
+from editor_controls import chat_action
 import json
 import os
 from pathlib import Path
@@ -85,7 +86,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
               };
             })()""")
             page.goto(url)
-            page.wait_for_selector("#status.online")
+            page.wait_for_selector("#status.online", state='attached')
 
             def prompt(text):
                 page.fill("#prompt", text)
@@ -99,7 +100,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             prompt("task-a")
             page.wait_for_function("() => document.querySelector('#prompt').placeholder.includes('running task')")
             a = api(base, token, "runs")[0]["id"]
-            page.click("#new")
+            chat_action(page, 'new', '#new')
             prompt("task-b")
             page.wait_for_function("() => document.querySelector('#prompt').placeholder.includes('running task')")
             b = next(r["id"] for r in api(base, token, "runs") if r["id"] != a)

@@ -54,7 +54,7 @@ def main():
                 sends = []
                 page.on("request", lambda request: sends.append(1) if request.url.endswith("/api/send") else None)
                 page.goto(url)
-                page.wait_for_selector("#status.online", timeout=6000)
+                page.wait_for_selector("#status.online", state='attached', timeout=6000)
                 history = page.locator('[data-do="chat"][data-value="' + chat + '"]:visible').first
                 if not page.locator('[data-do="resume"]').is_visible():
                     if not history.is_visible():

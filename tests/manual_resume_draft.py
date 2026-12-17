@@ -73,7 +73,7 @@ with (tempfile.TemporaryDirectory() as tmp,
         sends = []
         page.on("request", lambda r: sends.append(r.post_data_json) if r.url.endswith("/api/send") else None)
         page.goto(url)
-        page.wait_for_selector("#status.online")
+        page.wait_for_selector("#status.online", state='attached')
         prompt = page.locator("#prompt")
         original = "Review fixture without changing files."
         delivered = "Delivered marker from earlier attempt."

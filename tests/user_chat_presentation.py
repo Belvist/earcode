@@ -110,8 +110,8 @@ with ThreadingHTTPServer(('127.0.0.1',0),Provider) as stub,sync_playwright() as 
           if settings.count():
               settings.click()
               p.click('#prefTab1')
-              expect(loc('#layoutChoice')).to_have_value(layout)
-              assert 'Onest' in loc('#layoutChoice').evaluate("el=>getComputedStyle(el).fontFamily")
+              expect(loc('#layoutChoice')).to_have_count(0)
+              assert 'Onest' in loc('#themeChoice').evaluate("el=>getComputedStyle(el).fontFamily")
               assert loc('#preferences').evaluate('el=>el.scrollWidth <= el.clientWidth + 2')
               p.screenshot(path=src/f'{jrun}-settings-{layout}-{width}.png')
           assert not errs,errs

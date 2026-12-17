@@ -338,7 +338,13 @@ function applyTheme() {
 }
 let appearanceSaving = false
 async function saveAppearance(theme) {
-  if (remote) return saveSettings({ theme })
+  if (remote) {
+    // A paired browser's preference is local, even while a task is active.
+    localStorage.setItem('earai-theme', theme)
+    state.settings.theme = theme
+    applyTheme()
+    return
+  }
   if (appearanceSaving) throw Error('Оформление ещё сохраняется')
   appearanceSaving = true
   $('#theme').disabled = true
@@ -1107,6 +1113,10 @@ function init(data) {
       theme = localStorage.getItem('earai-theme')
     } catch {}
     if (['light', 'dark', 'system'].includes(theme)) state.settings.theme = theme
+    if (state.settings.theme === 'system') {
+      state.settings.theme = visibleTheme('system')
+      try { localStorage.setItem('earai-theme', state.settings.theme) } catch {}
+    }
   }
   team = remote || cloud(state.settings) ? 0 : state.settings.reviewers || 0
   side.hidden = false
@@ -1810,6 +1820,19 @@ function drawEar(portrait, expression) {
   portrait.dataset.expression = expression
 }
 const earPortrait = `<picture class="agentCloud" data-expression="idle" aria-hidden="true"><source media="not all"><img src="${earStyles.idle[0]}" width="22" height="22" alt="" draggable="false"></picture>`
+// The shell identity is static. Only a real Agent turn drives an expression.
+if (earEnabled) {
+  for (const mark of document.querySelectorAll('.chatHead > .mark, #showThread > .mark')) {
+    const portrait = document.createElement('img')
+    portrait.className = 'earChatIdentity'
+    portrait.src = earStyles.idle[0]
+    portrait.width = portrait.height = 22
+    portrait.alt = ''
+    portrait.draggable = false
+    portrait.setAttribute('aria-hidden', 'true')
+    mark.replaceWith(portrait)
+  }
+}
 // These are references to files in the project, not hosted attachments.
 function messageFile(path, counts) {
   if (typeof path !== 'string' || /^[a-z][a-z0-9+.-]*:/i.test(path) ||
@@ -1868,7 +1891,7 @@ function olderPage() {
     const agentTimeline = editorWorkspace && t.mode === 'agent'
     node.className = agentTimeline ? 'turn agentTurn' : 'turn'
     node.innerHTML = `<div class="user">${userMessage(t)}</div>
-      <div class="byline line">${agentTimeline ? (earEnabled ? earPortrait : '') + '<span class="turnAuthor">EarCode</span><span class="turnState" role="status"></span>' : (earEnabled && t.mode === 'agent' ? earPortrait : '<span class="mark"></span>') + 'EarCode'}<button data-do="responseInfo" data-value="${i}" title="Сведения о модели"${agentTimeline ? ' aria-label="Сведения о модели"' : ''}><span class="truncate">${esc(modelName(t.reported_model || t.model))}</span>${icon('ChevronDown', 12)}</button></div>
+      <div class="byline line">${agentTimeline ? (earEnabled ? earPortrait : '') + '<span class="turnAuthor">EarCode</span><span class="turnState" role="status"></span>' : (earEnabled ? (t.mode === 'agent' ? earPortrait : '') : '<span class="mark"></span>') + 'EarCode'}<button data-do="responseInfo" data-value="${i}" title="Сведения о модели"${agentTimeline ? ' aria-label="Сведения о модели"' : ''}><span class="truncate">${esc(modelName(t.reported_model || t.model))}</span>${icon('ChevronDown', 12)}</button></div>
       <div class="compactInfo">${compactInfo(t)}</div><div class="steps">${stepHistory(t.steps, groups)}</div>${editLink(t)}${proof(t)}
       <div class="prose"></div><div class="progress"></div>
       ${!busy && t.disconnected ? `<div class="notice taskNotice" tabindex="-1">Задача может ещё выполняться. Переподключение не отправит запрос заново.${btn('reconnectRun', 'RotateCcw', 'Переподключиться к задаче', i, 'Переподключиться')}</div>` : t.error || interrupted ? `<div class="notice taskNotice" tabindex="-1">${interrupted && !t.error ? 'Задача прервана. Проверьте состояние файлов перед продолжением.' : esc(message(t.error))}${resume ? btn('resume', 'RotateCcw', 'Подготовить продолжение', i, 'Подготовить продолжение') + '<small class="continuationHint">Черновик откроется в поле ввода. Задача не запустится сама.</small>' : btn('retry', 'RotateCcw', 'Вернуть запрос в поле ввода', i, 'Повторить')}</div>` : ''}
@@ -2426,7 +2449,7 @@ async function runView({prompt, confirmed, remember, target, source, sharing, al
             if (e.step.kind === 'dependency' && e.step.state === 'ok') view.queued = t.waiting = false
             if (editorWorkspace) view.responding = false
             if (!remote && e.step.kind === 'suggest_preference' && e.step.state === 'ok' &&
-                ['light', 'dark', 'system'].includes(e.step.theme_applied)) {
+                ['light', 'dark'].includes(e.step.theme_applied)) {
               state.settings.theme = e.step.theme_applied
               applyTheme()
             }
@@ -3437,7 +3460,6 @@ window.addEventListener('resize', () => {
   fit()
   restoreEditorMenuFocus(focus)
 })
-matchMedia('(prefers-color-scheme:dark)').addEventListener('change', applyTheme)
 for (const el of $$('[data-icon]')) el.innerHTML = icon(el.dataset.icon)
 if (native) {
   native.postMessage(document.documentElement.lang)
@@ -3501,7 +3523,7 @@ safe(async () => {
       '<div class="pairbox"><h2>Откройте EarCode на компьютере</h2><p>Для подключения телефона воспользуйтесь разделом «Устройства» в приложении.</p></div>'
     return
   }
-  const initial = await api('init', { deferFiles: true })
+  const initial = await api('init', { deferFiles: true, ...(!remote && { legacy_theme_hint: visibleTheme('system') }) })
   web = createWeb(initial.browser)
   init(initial)
   if (!remote) {

@@ -631,6 +631,22 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             bridge::configure(&app, v["action"].as_str().unwrap_or("status"))
         }
         "init" => {
+            // Only the owner's ordinary UI can resolve its OS appearance. Headless
+            // reads and paired browsers never change a host's legacy preference.
+            if peer.is_none()
+                && let Some(theme @ ("light" | "dark")) = v["legacy_theme_hint"].as_str()
+            {
+                app.update_if(|p| {
+                    let mut changed = false;
+                    for s in std::iter::once(&mut p.settings).chain(p.previous_settings.as_mut()) {
+                        if s.theme == "system" {
+                            s.theme = theme.into();
+                            changed = true;
+                        }
+                    }
+                    changed
+                })?;
+            }
             let mut data = app.snapshot(v["deferFiles"] == true).await?;
             if peer.is_none() {
                 data["forced_channel"] = json!(update::forced_channel());
@@ -864,10 +880,7 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
         "appearance" => {
             ensure!(peer.is_none(), "Only available on the host");
             let theme = param(&v, "theme")?;
-            ensure!(
-                matches!(theme, "light" | "dark" | "system"),
-                "Invalid theme"
-            );
+            ensure!(matches!(theme, "light" | "dark"), "Invalid theme");
             // A visual preference does not change an active task or its connection grant.
             app.update_if(|p| {
                 if p.settings.theme == theme {
@@ -887,6 +900,20 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
             } else {
                 serde_json::from_value(v["settings"].clone())?
             };
+            // Old snapshots may predate the first ordinary UI launch. Preserve a
+            // known explicit host choice on restore; headless legacy fallback is dark.
+            if op == "restore_settings" && s.theme == "system" {
+                s.theme = if cfg.theme == "light" {
+                    "light"
+                } else {
+                    "dark"
+                }
+                .into();
+            }
+            ensure!(
+                matches!(s.theme.as_str(), "light" | "dark"),
+                "Invalid theme"
+            );
             s.check()?;
             app.resolve_key(&mut s, &cfg, &v)?;
             if s.endpoint != cfg.endpoint
@@ -1956,6 +1983,9 @@ fn main() -> Result<()> {
     {
         unsafe extern "C" {
             fn earai_window(url: *const std::ffi::c_char);
+        }
+        if update::migrate_legacy_bundle_on_start(&profile_home(), env::args_os().skip(1))? {
+            return Ok(());
         }
         let (mut url, mut link) = service::connect(b'W')?;
         if env::args().any(|s| s == "--lab") {

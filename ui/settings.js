@@ -31,9 +31,9 @@ const tabs = [
 ]
 const options = (rows, v) =>
   rows.map(([k, l]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${l}</option>`).join('')
-// Resolve old "system" at display time without rewriting it on load or unrelated saves.
+// Legacy system is sampled once at migration. An explicit preference always wins.
 export const visibleTheme = (theme) =>
-  theme === 'dark' || (theme === 'system' && matchMedia('(prefers-color-scheme:dark)').matches)
+  theme === 'dark' || (theme === 'system' && globalThis.matchMedia?.('(prefers-color-scheme:dark)').matches)
     ? 'dark' : 'light'
 export const themeOptions = (theme) => options([['light', 'Светлое'], ['dark', 'Чёрное']], theme)
 const toggle = (k, v, name, detail) =>
@@ -61,7 +61,6 @@ export function preferences({
   let body, lastSavedJson = null, autosaveTimer, autosaveBusy = false, closing = false
   let editVersion = 0, changed = false, modelDirty = true, ctxDirty = s.context_auto === false
   let forget = false, bridge = null, lookup = 0, keyEndpoint = null, rememberChoice = false
-  let themeEdited = false
   const activeDialog = () => !!body?.isConnected && modal.open
   function setSaveState(text, kind = 'neutral') {
     if (!activeDialog()) return
@@ -85,8 +84,7 @@ export function preferences({
       reasoning: +$('budget').value,
       effort: ['off', 'low', 'medium', 'high', 'xhigh', 'max'].includes(s.effort) ? s.effort : 'off',
       temperature: +$('temp').value,
-      // Keep a legacy dynamic preference if this save didn't change the selected appearance.
-      theme: themeEdited ? $('themeChoice').value : state.settings.theme,
+      theme: $('themeChoice').value,
       compact: $('compactMode').checked,
       memory: $('projectMemory').checked,
       permit_commands: $('commands').checked,
@@ -366,7 +364,6 @@ export function preferences({
   } catch {}
   const onSettingInput = (e) => {
     if (!e.target.matches('input, select') || ['keyField', 'rememberKey', 'recallQuery', 'apiUrl', 'apiModel'].includes(e.target.id)) return
-    if (e.target.id === 'themeChoice') themeEdited = true
     scheduleAutosave()
   }
   body.addEventListener('input', onSettingInput)

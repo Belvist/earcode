@@ -1,4 +1,5 @@
 """Fresh-profile acceptance of the packaged macOS app and its browser helpers."""
+from editor_controls import chat_action
 import json
 import os
 import secrets
@@ -113,9 +114,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),L
                 assert len(page.query_selector_all('.diagRow'))==5,info
                 print(info.splitlines()[:5],flush=True)
                 page.click('#modal [data-do=close]')
-                if not page.is_visible('#temporary'):
-                    page.click('#panelButton')
-                page.click('#temporary')
+                chat_action(page, 'private', '#temporary')
                 page.click('#modal .solid')
                 page.wait_for_selector('#privateNote')
                 assert api('list')==[] and api('memory',query=normal)==[]

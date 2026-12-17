@@ -1,4 +1,5 @@
 """A delayed review failure can only restore controls on its original card."""
+from editor_controls import chat_action, command
 import json
 import os
 from pathlib import Path
@@ -67,7 +68,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
               };
             })()""")
             page.goto(url)
-            page.wait_for_selector("#status.online")
+            page.wait_for_selector("#status.online", state='attached')
             deny = page.locator('.review [data-do="deny"]')
             approve = page.locator('.review [data-do="approve"]')
             compare = page.locator('.review [data-do="lab"]')
@@ -77,15 +78,15 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             review_a = deny.get_attribute("data-value")
             deny.click()
             page.wait_for_function("() => Boolean(window.reviewErrors[0])")
-            page.click("#new")
+            chat_action(page, 'new', '#new')
             page.wait_for_selector("#reviewNotice", state="hidden")
             assert page.locator("#changeButton .reviewDot").is_hidden()
             page.fill("#prompt", "task-b")
             page.press("#prompt", "Enter")
             page.wait_for_selector('.review:has-text("b.py")')
             review_b = deny.get_attribute("data-value")
-            assert page.locator("#reviewNotice").is_visible()
-            page.click("#changeButton")
+            assert not page.locator("#reviewNotice").evaluate("el => el.hidden")
+            command(page, 'changes', '#changeButton')
             assert page.locator('.review:has-text("b.py")').evaluate("(el) => el === document.activeElement")
             assert page.evaluate("window.decisions.length") == 1
             assert approve.is_disabled() and not compare.is_disabled()

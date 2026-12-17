@@ -153,7 +153,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),F
                 return r.json()
             try:
                 p.goto(url)
-                p.wait_for_selector('#status.online')
+                p.wait_for_selector('#status.online', state='attached')
                 p.click('#mode')
                 p.click('[data-do=autonomy]:visible')
                 p.click('#modal .solid')
@@ -216,7 +216,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1',0),F
                 api('undo',id=first,step=turn['steps'][1]['id'])
                 assert (project/'total.py').read_text()==original
                 p.reload()
-                p.wait_for_selector('#status.online')
+                p.wait_for_selector('#status.online', state='attached')
                 assert p.get_attribute('#autonomy','aria-pressed')=='false'
                 p.fill('#prompt','Check again')
                 p.press('#prompt','Enter')

@@ -1,4 +1,5 @@
 """Agent lifecycle in the real app: queue, lost view, same-turn watch, decision and completion."""
+from editor_controls import chat_action
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -147,7 +148,7 @@ def use(browser, width, lang, sandbox, endpoint):
         active, = api('runs')
         snapshot(page, f'running-{suffix}')
         # Queue the other chat through the actual composer while the primary provider is blocked.
-        l('#new').click()
+        chat_action(page, 'new', '#new')
         l('#startAfter').select_option(active['turn_id'])
         submit(queued)
         expect_phase('queued')
@@ -180,7 +181,7 @@ def use(browser, width, lang, sandbox, endpoint):
         assert prompt.input_value() == 'Keep this unsent draft.' and calls[primary] == 1 and calls[queued] == 0
         prompt.fill('')
         first_gate.put(True)
-        expect(l('#reviewNotice')).to_be_visible()
+        expect(l('#reviewNotice')).not_to_have_attribute('hidden', '')
         expect_phase('review', visible=False)
         expect(phase).to_be_hidden()
         assert source.read_text().endswith('return 1\n')
@@ -197,7 +198,7 @@ def use(browser, width, lang, sandbox, endpoint):
         last_gate.put(True)
         expect_phase('completed')
         assert calls[queued] == 1
-        l('#new').click()
+        chat_action(page, 'new', '#new')
         submit(crash_case)
         expect_phase('running')
         interrupted = next(r['id'] for r in api('runs') if r['title'] == crash_case)

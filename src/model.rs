@@ -468,7 +468,7 @@ impl Settings {
                 if self.suggest_theme {
                     schema.as_array_mut().unwrap().push(json!({"type":"function","function":{
                         "name":"suggest_preference","description":"Ask the owner to approve a change to EarCode's theme. No other settings.",
-                        "parameters":{"type":"object","properties":{"theme":{"type":"string","enum":["light","dark","system"]}},"required":["theme"],"additionalProperties":false}
+                        "parameters":{"type":"object","properties":{"theme":{"type":"string","enum":["light","dark"]}},"required":["theme"],"additionalProperties":false}
                     }}));
                 }
                 if self.mode=="agent" {
