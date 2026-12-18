@@ -9,7 +9,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.request import Request, urlopen
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 release = threading.Event()
 calls_a = 0
@@ -88,12 +88,17 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
             page.goto(url)
             page.wait_for_selector("#status.online", state='attached')
             page.click('#tree [data-value="b.txt"]')
+            b_tab = page.locator('#drawer #tabs [data-do="tab"][data-value="b.txt"][aria-pressed="true"]')
+            editor = page.locator("#drawer .cm-content")
+            messages = page.locator("#messages .user .userPrompt")
+            expect(b_tab).to_be_visible()
+            expect(editor).to_be_visible()
+            expect(editor.locator(".cm-line").first).to_have_text("B source")
             page.click('#drawer [data-do="edit"]')
-            page.locator('#drawer .cm-content').press("Home")
+            editor.press("Home")
             page.keyboard.insert_text("unsaved B ")
-            b_tab = '#drawer .trail .path[title="b.txt"]'
-            page.wait_for_selector(b_tab)
-            draft = page.locator("#drawer .cm-content").inner_text()
+            expect(editor.locator(".cm-line").first).to_have_text("unsaved B B source")
+            draft = editor.inner_text()
 
             page.fill("#prompt", "task-b")
             page.press("#prompt", "Enter")
@@ -109,17 +114,19 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
 
             b_run = f'#runTabs [data-do="chat"][data-value="{chat_b}"]'
             page.click(b_run)
-            page.wait_for_selector('#crumb:has-text("task-b")')
-            assert page.locator(b_tab).count() == 1, page.locator("#drawer").inner_text()
+            expect(messages.filter(has_text="task-b")).to_be_visible()
+            expect(b_tab).to_be_visible()
             page.evaluate("""async ok => {
               window.releaseAgentRead(ok);
               await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
             }""", not os.getenv("FAIL_READ"))
-            assert page.locator(b_tab).count() == 1, page.locator("#drawer").inner_text()
-            assert page.locator("#drawer .cm-content").inner_text() == draft
+            expect(b_tab).to_be_visible()
+            expect(editor).to_be_visible()
+            assert editor.inner_text() == draft
             assert page.locator('#tabs [data-value="a.txt"]').count() == 0
             assert page.locator("#toast:visible").count() == 0
-            assert page.locator("#crumb").inner_text() == "task-b"
+            expect(messages.filter(has_text="task-b")).to_be_visible()
+            expect(messages.filter(has_text="task-a")).to_have_count(0)
             assert (root / "b.txt").read_text() == "B source\n"
             assert not errors, errors
             browser.close()

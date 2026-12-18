@@ -15,6 +15,8 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 from playwright.sync_api import expect, sync_playwright
 
+from editor_controls import chat_action
+
 
 class LocalModel(BaseHTTPRequestHandler):
     def log_message(self, *_):
@@ -204,11 +206,10 @@ def check(binary, browser, other_project):
                     page.set_default_timeout(10000)
                     page.goto(url)
                     expect(page.locator("#project")).to_have_attribute("title", str(project))
-                    history = page.locator('.chatHead [data-do="history"]')
-                    if not history.is_visible():
-                        page.locator("#panelButton").click()
-                    history.click()
-                    page.locator(f'#popup [data-do="chat"][data-value="{dependent["id"]}"]').click()
+                    chat_action(page, "history", '.chatHead [data-do="history"]')
+                    history = page.locator('#popup[data-menu="editorHistory"]')
+                    expect(history).to_be_visible()
+                    history.locator(f'[data-do="chat"][data-value="{dependent["id"]}"]').click()
                     expect(page.locator(".notice")).to_contain_text("did not start")
                     prompt = page.locator("#prompt")
                     prompt.fill("Unsent owner draft")

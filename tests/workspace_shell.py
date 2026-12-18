@@ -177,8 +177,14 @@ def total_invoices(invoices):
         expect(loc('#steer')).to_be_enabled()
         expect(loc('#prompt')).to_be_focused()
         expect(loc('#composer')).to_have_class(re.compile(r'\bis-running\b'))
-        expect(loc('#send .composeActionLabel')).to_be_visible()
-        expect(loc('#steer .composeActionLabel')).to_be_visible()
+        # Editor uses icon-only actions. Assert the visible buttons and their
+        # accessible names, not optional captions inside those buttons.
+        for selector, name in (
+            ('#send', 'Stop (Esc)' if lang == 'en' else 'Остановить (Esc)'),
+            ('#steer', 'Update task' if lang == 'en' else 'Уточнить задачу'),
+        ):
+            button = loc(selector).and_(page.get_by_role('button', name=name, exact=True))
+            expect(button).to_be_visible()
         assert loc('#bar').evaluate('''bar => {
             const b = bar.getBoundingClientRect();
             const boxes = Array.from(bar.querySelectorAll('button:not([hidden])'))
