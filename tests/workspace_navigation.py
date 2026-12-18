@@ -3,6 +3,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import tempfile
@@ -182,8 +183,26 @@ def exercise(browser, engine, lang, width, model, temp):
         assert dest.read_text().endswith('return 1\n')
         before = requests.count('review')
         expect(loc('#changeButton span')).to_have_text('Review' if lang == 'en' else 'Проверка')
-        if loc('#reviewNotice').is_visible():
-            loc('#reviewNotice button').press('Enter')
+        notice = loc('#reviewNotice')
+        jump = notice.locator('button')
+        if width == 320:
+            # Scroll the decision into view while its jump button has focus.
+            # The observer must not hide that button before Enter activates it.
+            viewport = page.viewport_size
+            page.set_viewport_size({'width': width, 'height': 420})
+            loc('#messages').evaluate('el => el.scrollTop = 0')
+            expect(jump).to_be_visible()
+            jump.focus()
+            expect(jump).to_be_focused()
+            loc('.review [data-do=approve]').evaluate('button => button.scrollIntoView({block: "center"})')
+            expect(notice).to_have_class(re.compile(r'\breview-in-view\b'))
+            expect(jump).to_be_focused()
+            page.keyboard.press('Enter')
+            expect(loc('.review')).to_be_focused()
+            assert requests.count('review') == before
+            page.set_viewport_size(viewport)
+        elif jump.is_visible():
+            jump.press('Enter')
             expect(loc('.review')).to_be_focused()
             assert requests.count('review') == before
         def enter_changes():
