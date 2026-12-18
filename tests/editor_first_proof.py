@@ -173,10 +173,19 @@ def check_agent_identity(page, lang, decision):
     user_right = user_box['x'] + user_box['width']
     bubble_right = bubble_box['x'] + bubble_box['width']
     assert abs(user_right - bubble_right) <= 1, (user_box, bubble_box)
-    coords = [
-        loc(selector).last.bounding_box()['x']
-        for selector in ('#crumb', '.agentTurn > .byline', '.changeLedger')
-    ]
+    # Ear's reserved header slot is the leading element. The picture becomes
+    # invisible when the inline Ear is in view, but the title must not jump.
+    header_ear = loc('#room .chatHead > .earChatIdentity')
+    expect(header_ear).to_have_attribute('aria-hidden', 'true')
+    ear_x, ear_right, ear_gap = header_ear.evaluate('''img => {
+        const {left, right} = img.getBoundingClientRect();
+        return [left, right, parseFloat(getComputedStyle(img.parentElement).columnGap)];
+    }''')
+    assert ear_right > ear_x
+    crumb_x = loc('#crumb').bounding_box()['x']
+    assert abs(crumb_x - ear_right - ear_gap) <= 1, (crumb_x, ear_right, ear_gap)
+    coords = [ear_x, turn.locator(':scope > .byline').bounding_box()['x'],
+              turn.locator('.changeLedger').bounding_box()['x']]
     assert max(coords) - min(coords) <= 1, coords
 
 
