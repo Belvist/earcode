@@ -2208,7 +2208,7 @@ async function send(confirmed = '', remember = false) {
         changed() ? toast('Запрос изменился. Проверьте его перед отправкой.') : send(),
       )
     settings()
-    $('#testResult').textContent = 'Сервер не отвечает. Запустите его или проверьте адрес.'
+    $('#testResult').textContent = connection.message || 'Сервер не отвечает. Запустите его или проверьте адрес.'
     return
   }
   idle()
@@ -3072,7 +3072,9 @@ async function act(el) {
       )
     }
     case 'check':
-      toast((await check()) ? 'Сервер доступен' : 'Сервер не отвечает')
+      toast((await check()) ? 'Сервер доступен'
+        : connection.manual ? 'Список моделей недоступен'
+        : connection.message || 'Сервер не отвечает')
       return
     case 'down':
       return confirmAction(
