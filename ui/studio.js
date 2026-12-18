@@ -286,10 +286,17 @@ export function studio({
     if (target?.tagName === 'BUTTON') mode(target.dataset.surface)
   }
   modes.onclick = onMode
-  new ResizeObserver(([entry]) => {
-    const w = entry.contentRect.width
-    if (side.dataset.surface === 'canvas' && w > 0 && w <= 760) mode(ticket ? 'web' : 'code', false)
-  }).observe($('#bench'))
+  const bench = $('#bench')
+  let canvasFitFrame = 0
+  new ResizeObserver(() => {
+    if (canvasFitFrame || side.dataset.surface !== 'canvas') return
+    // Changing surface also resizes bench. Do it outside observer delivery.
+    canvasFitFrame = requestAnimationFrame(() => {
+      canvasFitFrame = 0
+      const width = bench.clientWidth
+      if (side.dataset.surface === 'canvas' && width > 0 && width <= 760) mode(ticket ? 'web' : 'code', false)
+    })
+  }).observe(bench)
   let lastWidth = innerWidth
   window.addEventListener('resize', () => {
     if (innerWidth <= 960 && lastWidth > 960 && side.dataset.surface === 'canvas') mode('code', false)

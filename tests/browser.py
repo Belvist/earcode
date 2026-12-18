@@ -115,6 +115,16 @@ with tempfile.TemporaryDirectory() as d,ThreadingHTTPServer(('127.0.0.1',0),Test
                 select_surface(p, 'canvas')
                 expect(p.locator('#launchUrl')).to_be_visible()
                 assert p.is_visible('#codeDeck')
+                # Opening chat narrows the Canvas without using the
+                # window's mobile fallback. Test it at two desktop widths.
+                for width in (1312, 1360):
+                    p.set_viewport_size({'width':width,'height':836})
+                    p.click('#panelButton')
+                    expect(p.locator('#shell')).to_have_attribute('data-surface', 'code')
+                    expect(p.locator('#launchUrl')).to_be_hidden()
+                    p.click('#panelButton')
+                    select_surface(p, 'canvas')
+                    expect(p.locator('#launchUrl')).to_be_visible()
                 p.click('#symbols .symbol:has-text("update")')
                 snap('canvas')
                 p.click('[data-do=settings]')
