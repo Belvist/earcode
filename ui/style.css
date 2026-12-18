@@ -213,10 +213,9 @@ dialog,
   font-weight: 600;
   margin-bottom: 10px;
 }
-/* A quiet Ear is visible before the first reply; when the latest reply has an Agent
-   portrait, its real expression takes the place of the chat header portrait. */
+/* Keep the title in place when the latest Agent portrait scrolls into view. */
 .earChatIdentity { display: block; flex: none; pointer-events: none; }
-#room:has(#messages > .turn:last-child > .byline .agentCloud) .chatHead > .earChatIdentity { display: none; }
+.chatHead > .earInlineVisible { visibility: hidden; }
 #showThread > .earChatIdentity { width: 18px; height: 18px; }
 .byline .mark {
   width: 18px;

@@ -41,7 +41,10 @@ def check(browser, paired, width, avatar_off=False, locale="en"):
             calls.append(op)
             if op == "chat":
                 def reply(turn_mode):
-                    return {"mode": turn_mode, "prompt": "Read the file", "answer": "Example answer",
+                    answer = "Example answer"
+                    if reply_modes == ["agent"]:
+                        answer += "\n\n" + ("Paragraph showing code results.\n\n" * 60)
+                    return {"mode": turn_mode, "prompt": "Read the file", "answer": answer,
                          "model": "fixture", "steps": [], "outcome": "completed", "files": []}
                 return route.fulfill(json={**chat, "turns": [reply(m) for m in reply_modes]})
             return route.fulfill(json=outputs.get(op, []))
@@ -101,8 +104,19 @@ def check(browser, paired, width, avatar_off=False, locale="en"):
         if not loc("#crumb").is_visible():
             loc("#panelButton").click()
         open_history()
-        expect(loc(".byline .agentCloud img")).to_be_visible()
+        inline = loc(".byline .agentCloud img")
+        messages = loc("#messages")
+        messages.evaluate("el => el.scrollTop = el.scrollHeight")
+        expect(inline).not_to_be_in_viewport()
+        expect(head).to_be_visible()
+        crumb_left = loc("#crumb").bounding_box()["x"]
+        messages.evaluate("el => el.scrollTop = 0")
+        expect(inline).to_be_in_viewport(ratio=0.75)
         expect(head).to_be_hidden()
+        assert abs(loc("#crumb").bounding_box()["x"] - crumb_left) < 1  # No header shift during scroll.
+        messages.evaluate("el => el.scrollTop = el.scrollHeight")
+        expect(inline).not_to_be_in_viewport()
+        expect(head).to_be_visible()
         if paired:
             expect(loc("#workspaceTools")).to_be_hidden()
             expect(loc("#project")).to_be_disabled()

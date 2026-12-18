@@ -1833,6 +1833,24 @@ if (earEnabled) {
     mark.replaceWith(portrait)
   }
 }
+const headerEar = $('.chatHead > .earChatIdentity')
+let latestEar
+const earVisibility = headerEar && typeof IntersectionObserver === 'function'
+  ? new IntersectionObserver(entries => {
+    const entry = entries.at(-1)
+    if (entry?.target === latestEar)
+      headerEar.classList.toggle('earInlineVisible', entry.isIntersecting && entry.intersectionRatio >= 0.75)
+  }, { root: messages, threshold: 0.75 })
+  : null
+function watchEarVisibility() {
+  if (!earVisibility) return
+  const portrait = messages.querySelector('.turn:last-child > .byline .agentCloud img')
+  if (portrait === latestEar) return
+  earVisibility.disconnect()
+  latestEar = portrait
+  if (portrait) earVisibility.observe(portrait)
+  else headerEar.classList.remove('earInlineVisible')
+}
 // These are references to files in the project, not hosted attachments.
 function messageFile(path, counts) {
   if (typeof path !== 'string' || /^[a-z][a-z0-9+.-]*:/i.test(path) ||
@@ -1924,6 +1942,7 @@ function renderMessages(keepPosition = false) {
   fit()
   if (keepPosition) messages.scrollTop = top
   else scrollEnd()
+  watchEarVisibility()
   updateJump()
 }
 function updateJump() {
