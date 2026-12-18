@@ -3185,7 +3185,7 @@ header #find {
 #shell.editor-preview:not(.code-only) #room #taskStatus:not(.hasPlan),
 #shell.editor-preview:not(.code-only) #room #taskStatus .goal,
 #shell.editor-preview:not(.code-only) #room #taskStatus .lastAction,
-#shell.editor-preview:not(.code-only) #room #reviewNotice.review-in-view {
+#shell.editor-preview:not(.code-only) #room #reviewNotice.review-in-view:not(:focus-within) {
   display: none;
 }
 #shell.editor-preview #room #messages .agentTurn .changeLedger {
