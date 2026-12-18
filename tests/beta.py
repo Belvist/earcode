@@ -104,7 +104,9 @@ with tempfile.TemporaryDirectory() as tmp,ThreadingHTTPServer(('127.0.0.1',0),Mo
                 p.wait_for_selector('html[lang=en] #status.online', state='attached')
                 p.wait_for_selector('#tree .file')
                 snap('english')
-                assert 'Canvas' in p.inner_text('body')
+                commands = p.locator('#editorCommands')
+                assert commands.is_visible()
+                assert commands.get_attribute('title') == 'Commands (⌘K)'
                 assert 'Проверка' in p.inner_text('#sourceCode')
                 assert 'SESSION_TEST_KEY' not in (Path(tmp)/'prefs/preferences.json').read_text()
                 profile = api('init')
