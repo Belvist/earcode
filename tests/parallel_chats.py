@@ -1,5 +1,5 @@
 """Exercise two real UI tasks, provider retries, conflicting writes and cold restart."""
-from editor_controls import chat_action
+from editor_controls import chat_action, command
 import json
 import os
 import subprocess
@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 calls = {}
 gates = {key: threading.Event() for key in ("design", "logic", "cold1", "cold2", "stop")}
@@ -162,7 +162,9 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(url)
             page.wait_for_selector("#status.online", state='attached')
-            page.click("#linkTasks")
+            expect(page.locator("#linkTasks")).to_have_attribute("aria-pressed", "false")
+            command(page, "linkTasks", "#linkTasks")
+            expect(page.locator("#linkTasks")).to_have_attribute("aria-pressed", "true")
             page.fill("#prompt", "case-design")
             page.press("#prompt", "Enter")
             page.click(".thinking > summary")
