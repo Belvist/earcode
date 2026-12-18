@@ -3,6 +3,7 @@ import json
 import os
 import select
 import subprocess
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -10,11 +11,20 @@ from tempfile import TemporaryDirectory
 from playwright.sync_api import expect, sync_playwright
 
 ENDPOINT = "https://provider-fixture.example/v1"
+DISCOVERY_ERRORS = (401, 403, 429, 503)
+PROVIDER_ERROR_BODY = b'{"error":{"message":"local fixture response must not be displayed"}}'
 
 class LocalFixture(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
     def do_GET(self):
+        for status in DISCOVERY_ERRORS:
+            if self.path == f"/error/{status}/v1/models":
+                self.send_response(status)
+                self.send_header("Content-Type","application/json")
+                self.end_headers()
+                self.wfile.write(PROVIDER_ERROR_BODY)
+                return
         if self.path != "/v1/models":
             self.send_response(404)
             self.end_headers()
@@ -24,6 +34,11 @@ class LocalFixture(BaseHTTPRequestHandler):
         self.send_header("Content-Type","application/json")
         self.end_headers()
         self.wfile.write(body)
+
+    def do_POST(self):
+        self.server.unexpected_posts.append(self.path)
+        self.send_response(500)
+        self.end_headers()
 
 def exercise(browser, locale, width, fixture):
     with TemporaryDirectory(prefix="ear-provider-") as raw:
@@ -72,6 +87,16 @@ def exercise(browser, locale, width, fixture):
             page.goto(url)
             page.locator("footer [data-do=settings]").press("Enter")
             loc = page.locator
+
+            def expect_send_error(expected):
+                draft = "Keep this draft when connection fails."
+                loc("#prompt").fill(draft)
+                loc("#send").press("Enter")
+                expect(loc("#modal")).to_be_visible()
+                expect(loc("#testResult")).to_have_text(expected)
+                expect(loc("#prompt")).to_have_value(draft)
+                assert not fixture.unexpected_posts
+
             button = loc("[data-provider='7']")
             expect(button).to_have_accessible_name("Свой провайдер" if locale=="ru" else "Custom provider")
             expect(loc(".providers button .providerMark")).to_have_count(9)
@@ -143,6 +168,11 @@ def exercise(browser, locale, width, fixture):
             loc("#settingsDone").click()
             expect(loc("#modal")).to_be_hidden()
 
+            # Sending without a saved key must preserve the draft and give the
+            # same diagnosis as "Test connection", without any HTTP request to
+            # the fixture domain (authorization stops before network I/O).
+            expect_send_error("Введите API-ключ для этого провайдера" if locale=="ru" else "Enter a key for this provider")
+
             # An installed local server can support chat without listing models.
             # Show that diagnosis without pretending discovery succeeded.
             manual_endpoint = local.replace("/v1", "/manual/v1")
@@ -153,6 +183,19 @@ def exercise(browser, locale, width, fixture):
             assert "online" not in loc("#status").get_attribute("class").split()
             page.locator("footer [data-do=settings]").press("Enter")
             expect(loc("#providerModelHelp")).to_be_hidden()
+
+            # Discovery failures must not be replaced by "Server unavailable"
+            # at the chat entry point. Exact text checks also prohibit leaking
+            # the fixture response body and verify RU/EN reuse the same reason.
+            for status in DISCOVERY_ERRORS:
+                endpoint = f"http://127.0.0.1:{fixture.server_port}/error/{status}/v1"
+                api("settings", {"settings":{**initial["settings"],"endpoint":endpoint}})
+                page.reload()
+                prefix = "Сервер вернул HTTP" if locale=="ru" else "Server returned HTTP"
+                expected = f"{prefix} {status} {HTTPStatus(status).phrase}"
+                expect_send_error(expected)
+                loc("[data-do=test]").click()
+                expect(loc("#testResult")).to_have_text(expected)
             assert not errors,errors
             print(f"Custom provider PASS {browser.browser_type.name} {locale} {width}px")
         finally:
@@ -162,6 +205,7 @@ def exercise(browser, locale, width, fixture):
 
 if __name__ == "__main__":
     with ThreadingHTTPServer(("127.0.0.1",0),LocalFixture) as fixture, sync_playwright() as pw:
+        fixture.unexpected_posts = []
         Thread(target=fixture.serve_forever,daemon=True).start()
         try:
             for engine, locale, width in ((pw.webkit,"ru",390),(pw.chromium,"en",1440)):

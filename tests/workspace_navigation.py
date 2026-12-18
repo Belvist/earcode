@@ -48,6 +48,19 @@ def capture(page, name):
         page.screenshot(path=Path(target) / f'{name}.png', animations='disabled')
 
 
+def resize_settled(page, viewport):
+    # The app closes an open editor command menu on a resize. Do not start
+    # another keyboard interaction before the viewport change has propagated.
+    page.evaluate('''() => {
+        window.workspaceViewportSettled = false;
+        window.addEventListener('resize', () => requestAnimationFrame(() => {
+            window.workspaceViewportSettled = true;
+        }), {once: true});
+    }''')
+    page.set_viewport_size(viewport)
+    page.wait_for_function('() => window.workspaceViewportSettled')
+
+
 def exercise(browser, engine, lang, width, model, temp):
     profile = temp / 'profile'
     profile.mkdir()
@@ -185,26 +198,22 @@ def exercise(browser, engine, lang, width, model, temp):
         expect(loc('#changeButton span')).to_have_text('Review' if lang == 'en' else 'Проверка')
         notice = loc('#reviewNotice')
         jump = notice.locator('button')
-        if width == 320:
-            # Scroll the decision into view while its jump button has focus.
-            # The observer must not hide that button before Enter activates it.
-            viewport = page.viewport_size
-            page.set_viewport_size({'width': width, 'height': 420})
-            loc('#messages').evaluate('el => el.scrollTop = 0')
-            expect(jump).to_be_visible()
-            jump.focus()
-            expect(jump).to_be_focused()
-            loc('.review [data-do=approve]').evaluate('button => button.scrollIntoView({block: "center"})')
-            expect(notice).to_have_class(re.compile(r'\breview-in-view\b'))
-            expect(jump).to_be_focused()
-            page.keyboard.press('Enter')
-            expect(loc('.review')).to_be_focused()
-            assert requests.count('review') == before
-            page.set_viewport_size(viewport)
-        elif jump.is_visible():
-            jump.press('Enter')
-            expect(loc('.review')).to_be_focused()
-            assert requests.count('review') == before
+        # Make the jump available first. A visibility snapshot followed by press()
+        # can target a link that disappears before it ever receives keyboard focus.
+        viewport = page.viewport_size
+        resize_settled(page, {'width': width, 'height': 420})
+        loc('#messages').evaluate('el => el.scrollTop = 0')
+        expect(jump).to_be_visible()
+        jump.focus()
+        expect(jump).to_be_focused()
+        # Once the decision is in view, the observer must not hide the focused jump.
+        loc('.review [data-do=approve]').evaluate('button => button.scrollIntoView({block: "center"})')
+        expect(notice).to_have_class(re.compile(r'\breview-in-view\b'))
+        expect(jump).to_be_focused()
+        page.keyboard.press('Enter')
+        expect(loc('.review')).to_be_focused()
+        assert requests.count('review') == before
+        resize_settled(page, viewport)
         def enter_changes():
             if wide:
                 loc('#editorCommands').press('Enter')
