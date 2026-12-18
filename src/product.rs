@@ -36,8 +36,11 @@ pub fn load(home: &Path) -> Result<(Preferences, bool)> {
         // None is omitted on the wire to preserve legacy profile shape.
         // Include it in the known fields for per-field validation on restart.
         settings["update_channel"] = Value::Null;
+        // A custom grant and its endpoint are validated together regardless
+        // of serialized key order. Unknown hosts remain rejected by default.
+        settings["custom_provider"] = json!(value["settings"]["custom_provider"] == true);
         for (name, v) in &value["settings"].as_object().unwrap().clone() {
-            if settings.get(name).is_none() {
+            if name == "custom_provider" || settings.get(name).is_none() {
                 continue;
             }
             let mut candidate = settings.clone();

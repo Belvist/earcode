@@ -165,6 +165,13 @@
                 [item.submenu itemAtIndex:i].title=labels[i];
             }
         }
+    } else if ([message.body isEqual:@"openNvidiaModels"]) {
+        // Only a fixed documentation URL; the web view cannot supply an external destination.
+        WKSecurityOrigin *origin=message.frameInfo.securityOrigin;
+        if ([origin.protocol isEqualToString:@"http"] && [origin.host isEqualToString:self.url.host]
+            && origin.port==self.url.port.integerValue) {
+            [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@"https://docs.api.nvidia.com/nim/reference/llm-apis"]];
+        }
     } else if ([message.body isEqual:@"folder"]) {
         NSOpenPanel *panel=[NSOpenPanel openPanel];
         panel.canChooseDirectories=YES;

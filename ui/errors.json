@@ -1,4 +1,5 @@
 {
+  "Выберите провайдера, локальный HTTP-адрес или сохраните свой HTTPS-провайдер": "Choose a preset, enter a local HTTP address, or save your custom HTTPS provider.",
   "Браузер закрылся. Откройте страницу ещё раз.": "The browser closed. Reopen the page.",
   "Браузер не ответил. Откройте страницу заново.": "Browser timed out. Reopen the page.",
   "Браузеру нужен Node.js 20 или новее.": "Browser requires Node.js 20 or newer.",

@@ -520,7 +520,10 @@ function renderControls() {
   button.setAttribute('aria-label', button.title)
   const status = $('#status')
   status.className = driverBusy ? 'busy' : connection.online ? 'online' : ''
-  const statusLabel = driverBusy ? 'Загрузка…' : connection.online ? (remote ? 'На связи' : cloud(state.settings) ? provider(state.settings) : 'Локально') : isQwen() ? 'Запустить Qwen' : 'Нет связи'
+  const statusLabel = driverBusy ? 'Загрузка…'
+    : connection.online ? (remote ? 'На связи' : cloud(state.settings) ? provider(state.settings) : 'Локально')
+    : connection.manual ? 'Список моделей недоступен'
+    : isQwen() ? 'Запустить Qwen' : 'Нет связи'
   status.innerHTML = `${driverBusy || connection.online || !isQwen() ? '<span class="point"></span>' : icon('Play', 12)}<span class="statusLabel">${esc(statusLabel)}</span>`
   status.setAttribute('aria-label', 'Подключение модели' + ' · ' + statusLabel)
   status.title = statusLabel + ' · ' + (connection.online ? state.settings.endpoint : connection.message || 'Настройки подключения')

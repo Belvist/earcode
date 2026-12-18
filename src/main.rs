@@ -8,6 +8,7 @@ mod model;
 mod policy;
 mod product;
 mod protocol;
+mod provider;
 mod quality;
 mod runs;
 mod service;
@@ -1006,6 +1007,10 @@ async fn perform(app: App, op: &str, v: Value, peer: Option<devices::Access>) ->
                 && let Some(url) = v["endpoint"].as_str()
             {
                 s.endpoint = url.into();
+                // Settings owns the custom cloud grant. A model probe must
+                // not opt in an endpoint or reuse the active endpoint's grant.
+                s.custom_provider =
+                    cfg.custom_provider && url.trim().trim_end_matches('/') == cfg.endpoint;
                 if let Some(model) = v["model"].as_str().filter(|m| !m.is_empty()) {
                     s.model = model.to_string();
                 }
@@ -1836,16 +1841,71 @@ fn record_background_outcome(app: &App, outcome: BackgroundOutcome) -> Result<()
     Ok(())
 }
 
+fn background_config(prefs: &Preferences) -> Option<&Settings> {
+    let cfg = &prefs.settings;
+    (cfg.background_work
+        && cfg.mode == "agent"
+        && (!cfg.cloud()
+            || (cfg.key.is_some()
+                && prefs.cloud_confirmed.as_deref() == Some(cfg.endpoint.as_str()))))
+    .then_some(cfg)
+}
+
+fn background_launch_allowed(prefs: &Preferences, cfg: &Settings, epoch: u64) -> bool {
+    prefs.connection_epoch == epoch
+        && background_config(prefs).is_some_and(|active| {
+            active.endpoint == cfg.endpoint
+                && active.model == cfg.model
+                && active.custom_provider == cfg.custom_provider
+                && active.key == cfg.key
+        })
+}
+
+#[cfg(test)]
+mod background_policy_tests {
+    use super::*;
+
+    #[test]
+    fn background_authorizes_only_the_captured_connection() {
+        let mut prefs = Preferences::default();
+        assert!(background_config(&prefs).is_none());
+        prefs.settings.background_work = true;
+        let local = background_config(&prefs).unwrap().clone();
+        assert!(background_launch_allowed(&prefs, &local, 0));
+        prefs.settings.endpoint = "https://provider.example/v1".into();
+        prefs.settings.custom_provider = true;
+        prefs.settings.key = Some("session-fixture".into());
+        assert!(background_config(&prefs).is_none());
+        prefs.cloud_confirmed = Some("https://other.example/v1".into());
+        assert!(background_config(&prefs).is_none());
+        prefs.cloud_confirmed = Some(prefs.settings.endpoint.clone());
+        let approved = background_config(&prefs).unwrap().clone();
+        assert!(!background_launch_allowed(&prefs, &local, 0));
+        assert!(background_launch_allowed(&prefs, &approved, 0));
+        prefs.connection_epoch += 1;
+        assert!(!background_launch_allowed(&prefs, &approved, 0));
+        prefs.settings.key = None;
+        assert!(background_config(&prefs).is_none());
+        prefs.settings.key = approved.key.clone();
+        prefs.settings.background_work = false;
+        assert!(!background_launch_allowed(&prefs, &approved, 1));
+    }
+}
+
 async fn background_cycle(app: App) -> Result<()> {
-    let (enabled, confirmed) = {
-        let prefs = app.prefs.lock().unwrap();
-        (
-            prefs.settings.background_work && prefs.settings.mode == "agent",
-            !prefs.settings.cloud()
-                || prefs.cloud_confirmed.as_deref() == Some(prefs.settings.endpoint.as_str()),
-        )
+    let _guard = match app.idle() {
+        Ok(g) => g,
+        Err(_) => return Ok(()),
     };
-    if !enabled || !confirmed || app.temporary.lock().unwrap().is_some() {
+    // Authorize and capture the exact provider before starting background work.
+    let (mut cfg, epoch) = {
+        let prefs = app.prefs.lock().unwrap();
+        let Some(cfg) = background_config(&prefs) else {
+            return Ok(());
+        };
+        (cfg.clone(), prefs.connection_epoch)
+    };
+    if app.temporary.lock().unwrap().is_some() {
         return Ok(());
     }
     let idle_secs: u64 = env::var("EARAI_BG_IDLE_SECS")
@@ -1866,10 +1926,6 @@ async fn background_cycle(app: App) -> Result<()> {
         }
         *last = Some(std::time::Instant::now());
     }
-    let _guard = match app.idle() {
-        Ok(g) => g,
-        Err(_) => return Ok(()),
-    };
     // Interrupted user work outranks self-improvement: resume it first.
     if let Some(job) = scan_resumable(&app).into_iter().next() {
         drop(_guard);
@@ -1905,9 +1961,8 @@ async fn background_cycle(app: App) -> Result<()> {
         .and_then(|c| c["id"].as_str())
         .unwrap_or("")
         .to_string();
-    let mut cfg = app.prefs.lock().unwrap().settings.clone();
-    cfg.mode = "agent".into();
     cfg.autonomous = true;
+    cfg.memory &= !cfg.cloud();
     cfg.allow_shell = cfg.permit_commands;
     cfg.protect_tests = true;
     let request: agent::Request = serde_json::from_value(json!({
@@ -1915,6 +1970,12 @@ async fn background_cycle(app: App) -> Result<()> {
         "prompt": "Фоновая проверка проекта. Проверь состояние: git status, при необходимости doctor, прочитай ключевые файлы и последние изменения. Найди одно конкретное улучшение или баг с доказательствами, исправь минимально и проверь тестами. Если всё в порядке — коротко напиши, что именно проверено, и заверши. Не меняй архитектуру, публичные интерфейсы и настройки без необходимости. Не трогай секреты, ключи и файлы вне проекта.",
         "files": [],
     }))?;
+    // Dispatch this exact configuration, never a later provider snapshot.
+    if !background_launch_allowed(&app.prefs.lock().unwrap(), &cfg, epoch)
+        || app.temporary.lock().unwrap().is_some()
+    {
+        return Ok(());
+    }
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<String, std::convert::Infallible>>(512);
     let terminal = tokio::spawn(async move {
         let mut outcome = None;

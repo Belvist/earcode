@@ -23,6 +23,7 @@ fn default_auto_resume() -> bool {
 #[serde(default)]
 pub struct Settings {
     pub endpoint: String,
+    pub custom_provider: bool,
     pub model: String,
     pub max_tokens: u32,
     pub context_limit: u32,
@@ -77,6 +78,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             endpoint: LOCAL.into(),
+            custom_provider: false,
             model: "qwen4-35b".into(),
             max_tokens: 3072,
             context_limit: 16384,
@@ -181,20 +183,23 @@ impl Settings {
             "Проверьте лимит шагов агента"
         );
         let mut url = Url::parse(self.endpoint.trim()).context("Неверный адрес сервера")?;
+        if url.path() == "/" {
+            url.set_path("/v1");
+        }
+        let known = CLOUD.contains(&url.as_str().trim_end_matches('/'));
+        let local =
+            matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(private_host);
+        let custom =
+            self.custom_provider && crate::provider::custom_endpoint(&url) && !known && !local;
         ensure!(
-            (CLOUD.contains(&url.as_str().trim_end_matches('/'))
-                || (matches!(url.scheme(), "http" | "https")
-                    && url.host_str().is_some_and(private_host)
-                    && url.path().starts_with('/')))
+            (known || local || custom)
                 && url.username().is_empty()
                 && url.password().is_none()
                 && url.query().is_none()
                 && url.fragment().is_none(),
-            "Выберите провайдера или укажите локальный HTTP-адрес"
+            "Выберите провайдера, локальный HTTP-адрес или сохраните свой HTTPS-провайдер"
         );
-        if url.path() == "/" {
-            url.set_path("/v1");
-        }
+        self.custom_provider = custom;
         self.endpoint = url.as_str().trim_end_matches('/').into();
         ensure!(
             matches!(self.language.as_str(), "ru" | "en"),
@@ -251,7 +256,14 @@ impl Settings {
         payload["stream_options"] = json!({"include_usage": true});
     }
     pub fn cloud(&self) -> bool {
-        CLOUD.contains(&self.endpoint.as_str())
+        self.custom_provider || CLOUD.contains(&self.endpoint.as_str())
+    }
+    fn transport<'a>(&self, local_or_preset: &'a Client) -> Result<&'a Client> {
+        if self.custom_provider {
+            crate::provider::client(&self.endpoint)
+        } else {
+            Ok(local_or_preset)
+        }
     }
     pub fn set_key(&mut self, old: &Settings, args: &Value) -> Result<()> {
         self.key = if args["forget_key"] == true {
@@ -292,13 +304,17 @@ impl Settings {
         })
     }
     pub async fn models(&self, client: &Client) -> Result<Vec<ModelInfo>> {
+        let client = self.transport(client)?;
         let response = self
             .authorize(client.get(format!("{}/models", self.endpoint)))?
             .timeout(Duration::from_secs(4))
             .send()
             .await
             .context("Сервер модели недоступен")?;
-        if !self.qwen() && !self.cloud() && matches!(response.status().as_u16(), 404 | 405 | 501) {
+        if !self.qwen()
+            && (!self.cloud() || self.custom_provider)
+            && matches!(response.status().as_u16(), 404 | 405 | 501)
+        {
             // Some compatible servers implement only chat/completions.
             // Report discovery separately, never invent an online model.
             return Ok(Vec::new());
@@ -418,6 +434,7 @@ impl Settings {
         mut update: impl FnMut(&str),
         retries_left: u32,
     ) -> Result<(String, Usage, Option<String>)> {
+        let client = self.transport(client)?;
         let remaining = u64::from(self.context_limit).saturating_sub(estimate(messages));
         ensure!(
             remaining >= 32,

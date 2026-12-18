@@ -1008,6 +1008,31 @@ header #find {
   font-size: 12.5px;
   padding: 0 10px;
 }
+#preferences .providers button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+#preferences .providerMark {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  color: currentColor;
+  font-size: 8px;
+  font-weight: 720;
+  line-height: 1;
+}
+#preferences .providerMark svg { width: 14px; height: 14px; }
+#preferences #nvidiaModels {
+  display: inline-block;
+  margin-top: 4px;
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+#preferences #nvidiaModels:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 #preferences .providers button:hover {
   background: var(--work-active);
 }

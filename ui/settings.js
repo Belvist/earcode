@@ -1,4 +1,5 @@
 import { esc, icon } from './render.js'
+import { providerMark } from './provider-marks.js'
 
 const presets = [
   ['Qwen4', 'http://127.0.0.1:8080/v1', 'qwen4-35b'],
@@ -8,18 +9,37 @@ const presets = [
   ['Gemini', 'https://generativelanguage.googleapis.com/v1beta/openai', ''],
   ['OpenRouter', 'https://openrouter.ai/api/v1', ''],
   ['Свой сервер', '', ''],
+  ['Свой провайдер', '', ''],
+  ['NVIDIA NIM', 'https://integrate.api.nvidia.com/v1', ''],
 ]
+const nvidia = presets[8][1]
+const nvidiaModels = 'https://docs.api.nvidia.com/nim/reference/llm-apis'
 function canonical(value) {
   try {
-    return new URL(value).href.replace(/\/+$/, '')
+    const url = new URL(value)
+    if (url.pathname === '/' && ['http:', 'https:'].includes(url.protocol)) url.pathname = '/v1'
+    return url.href.replace(/\/+$/, '')
   } catch {
     return ''
   }
 }
-export const cloud = (s) => presets.slice(3, 6).some(([, url]) => url === canonical(s.endpoint))
+const knownCloud = (endpoint) => presets.slice(3, 6).some(([, url]) => url === canonical(endpoint))
+function customCloud(endpoint) {
+  try {
+    const url = new URL(endpoint)
+    const host = url.hostname.replace(/\.$/, '')
+    return url.protocol === 'https:' && url.port !== '0' && host.includes('.') &&
+      !/^\d+\.\d+\.\d+\.\d+$/.test(host) && !/\.(?:local|localhost|internal)$/.test(host) &&
+      !url.username && !url.password && !url.search && !url.hash && !knownCloud(endpoint)
+  } catch {
+    return false
+  }
+}
+export const cloud = (s) => knownCloud(s.endpoint) || customCloud(s.endpoint)
 export const supportsEffort = (s) =>
   s.endpoint === presets[5][1] || (s.endpoint === presets[3][1] && /^(o1|o3|o4|gpt-5)/.test(s.model))
-export const provider = (s) => presets.find((p) => p[1] === s.endpoint)?.[0] || 'LAN'
+export const provider = (s) => presets.find((p) => p[1] && p[1] === s.endpoint)?.[0] ||
+  (customCloud(s.endpoint) ? new URL(s.endpoint).hostname : 'LAN')
 const tabs = [
   ['Cpu', 'Модели'],
   ['Monitor', 'Интерфейс'],
@@ -61,6 +81,7 @@ export function preferences({
   let body, lastSavedJson = null, autosaveTimer, autosaveBusy = false, closing = false
   let editVersion = 0, changed = false, modelDirty = true, ctxDirty = s.context_auto === false
   let forget = false, bridge = null, lookup = 0, keyEndpoint = null, rememberChoice = false
+  let addingCustom = !!s.custom_provider
   const activeDialog = () => !!body?.isConnected && modal.open
   function setSaveState(text, kind = 'neutral') {
     if (!activeDialog()) return
@@ -76,6 +97,7 @@ export function preferences({
       language: $('language').value,
       update_channel: state.forced_channel ? s.update_channel : $('updateChannel').value || null,
       endpoint: $('address').value.trim(),
+      custom_provider: addingCustom && customCloud($('address').value),
       model: $('modelId').value.trim(),
       max_tokens: +$('limit').value,
       context_limit: +$('ctx').value,
@@ -118,6 +140,14 @@ export function preferences({
       next = collectSettings()
     } catch (e) {
       setSaveState(e.message, 'error')
+      return false
+    }
+    if (addingCustom && !next.custom_provider) {
+      setSaveState('Нужен публичный HTTPS-адрес API без логина, пароля и параметров.', 'error')
+      return false
+    }
+    if (!includeKey && next.custom_provider && canonical(next.endpoint) !== state.settings.endpoint) {
+      setSaveState('Нажмите «Готово», чтобы сохранить нового провайдера.', 'pending')
       return false
     }
     const font = $('fontSize').value
@@ -212,13 +242,16 @@ export function preferences({
     <div class="prefPages">
       <section>
         <div class="prefTitle"><h3>Подключение</h3><span id="endpointKind"></span></div>
-        <div class="providers">${presets.map(([name], i) => `<button type="button" data-provider="${i}">${name}</button>`).join('')}</div>
+        <div class="providers">${presets.map(([name], i) => `<button type="button" data-provider="${i}">${providerMark(i)}<span>${name}</span></button>`).join('')}</div>
         ${state.providers?.length ? `<label for="savedProviders">Сохранённые подключения</label><select id="savedProviders"><option value="">Выбрать подключение</option>${state.providers.map((p, i) => `<option value="${i}">${esc(p.model)} · ${esc(p.endpoint)}</option>`).join('')}</select>` : ''}
         ${field('address', 'Адрес API провайдера', `<input id="address" spellcheck="false" value="${esc(s.endpoint)}" required>`)}
-        ${field('modelId', 'Модель', `<div class="prefControl"><input id="modelId" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="modelList" autocomplete="off" spellcheck="false" value="${esc(s.model)}" required>
+        ${field('modelId', 'Модель', `<div class="prefControl"><input id="modelId" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="modelList" aria-describedby="providerModelHint" autocomplete="off" spellcheck="false" value="${esc(s.model)}" required>
         <button type="button" data-do="test" class="secondary">Проверить подключение</button></div>`)}
         <div id="modelList" class="modelList" role="listbox" aria-label="Модель" hidden></div>
         <small id="modelNote" role="status"></small>
+        <p id="providerModelHelp" hidden><span id="providerModelHint"></span>
+          <a id="nvidiaModels" href="${nvidiaModels}" target="_blank" rel="noopener noreferrer" hidden>Каталог NVIDIA: список моделей</a>
+        </p>
         <p id="connectionNote"></p>
         <div class="hint" role="status" id="testResult"></div>
         <div class="prefCard">
@@ -542,17 +575,38 @@ export function preferences({
     discovered = []
     renderModels()
     $('modelNote').textContent = ''
-    $('connectionNote').textContent = external
-      ? 'Проверка отправит ключ провайдеру. История и файлы отправляются только после отдельного подтверждения.'
-      : ''
+    const isNvidia = addingCustom && url === nvidia
+    $('address').placeholder = addingCustom ? 'https://api.example.com/v1' : ''
+    $('modelId').placeholder = isNvidia ? 'nvidia/nemotron-3-nano-30b-a3b' : ''
+    $('providerModelHelp').hidden = !addingCustom
+    $('nvidiaModels').hidden = !isNvidia
+    $('providerModelHint').textContent = !addingCustom ? '' : isNvidia
+      ? 'Скопируйте точный ID из каталога NVIDIA и вставьте в поле «Модель». Введите ключ, нажмите «Готово», затем проверьте подключение.'
+      : 'Возьмите точный ID из документации провайдера и вставьте в поле «Модель». Введите ключ, нажмите «Готово», затем проверьте подключение.'
+    $('connectionNote').textContent = addingCustom
+      ? 'При сохранении EarCode запросит список моделей с вашим ключом. Код и история не отправляются без отдельного согласия.'
+      : customCloud(url)
+        ? 'Выберите «Свой провайдер», чтобы сохранить этот HTTPS-адрес.'
+        : external
+          ? 'Проверка отправит ключ провайдеру. История и файлы отправляются только после отдельного подтверждения.'
+          : ''
     modal
       .querySelectorAll('[data-provider]')
       .forEach((b, i) =>
         b.setAttribute(
           'aria-pressed',
-          String(presets[i][1] === url || (i === 6 && !presets.some((p) => p[1] === url))),
+          String(i === 8 ? addingCustom && url === nvidia
+            : i === 7 ? addingCustom && url !== nvidia
+            : i === 6 ? !addingCustom && !external && !presets.slice(0, 6).some((p) => p[1] === url)
+            : !addingCustom && presets[i][1] === url),
         ),
       )
+  }
+  $('nvidiaModels').onclick = (event) => {
+    const native = window.webkit?.messageHandlers?.earai
+    if (!native) return
+    event.preventDefault()
+    if (event.isTrusted) native.postMessage('openNvidiaModels')
   }
   $('unlockProvider').onclick = safe(async () => {
     const url = canonical($('address').value)
@@ -615,15 +669,23 @@ export function preferences({
     b.onclick = () => {
       clearTimeout(loadTimer)
       forget = rememberChoice = false
-      const [, url, model] = presets[+b.dataset.provider]
-      $('address').value = url || 'http://127.0.0.1:8000/v1'
-      const saved = state.providers?.find((p) => p.endpoint === url)
+      const index = +b.dataset.provider
+      const [, presetURL, model] = presets[index]
+      const existing = $('address').value
+      const existingModel = $('modelId').value
+      addingCustom = index >= 7
+      const url = index === 7
+        ? (customCloud(existing) ? existing : '')
+        : presetURL || 'http://127.0.0.1:8000/v1'
+      $('address').value = url
+      const saved = state.providers?.find((p) => p.endpoint === canonical(url))
       ctxDirty = url === s.endpoint && s.context_auto === false
       modelDirty = !!saved
-      $('modelId').value = saved?.model || (s.endpoint === url ? s.model : model)
+      $('modelId').value = saved?.model || (s.endpoint === url ? s.model : addingCustom && url && canonical(existing) === canonical(url) ? existingModel : model)
       update()
       scheduleAutosave()
-      if (!url) $('address').focus()
+      if (index === 8) $('modelId').focus()
+      else if (!presetURL) $('address').focus()
     }
   let discovered = []
   const fmtCtx = (n) => n.toLocaleString('ru-RU')
@@ -741,6 +803,10 @@ export function preferences({
     if (!modal.open || (!announce && manualModelsAttempt)) return
     const modelField = $('modelId')
     const n = ++modelsAttempt, ep = $('address').value, model = modelField.value.trim()
+    if ((addingCustom && canonical(ep) !== state.settings.endpoint) || (customCloud(ep) && !state.settings.custom_provider)) {
+      if (announce) $('testResult').textContent = 'Сначала сохраните нового провайдера, затем проверьте подключение.'
+      return
+    }
     const isCurrent = () =>
       n === modelsAttempt && modal.open && $('modelId') === modelField &&
       $('address')?.value === ep && modelField.value.trim() === model
@@ -808,6 +874,7 @@ export function preferences({
       clearTimeout(loadTimer)
       forget = rememberChoice = false
       $('address').value = p.endpoint
+      addingCustom = customCloud(p.endpoint)
       $('modelId').value = p.model
       modelDirty = true
       ctxDirty = p.endpoint === s.endpoint && s.context_auto === false
