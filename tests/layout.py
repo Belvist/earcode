@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import tempfile
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 with tempfile.TemporaryDirectory() as tmp:
     project = Path(tmp) / 'interfais'
@@ -43,6 +43,16 @@ with tempfile.TemporaryDirectory() as tmp:
                 if name == 'changes':
                     return command(page, 'changes', '#changeButton')
                 page.locator('[data-do="'+name+'"]:visible').first.click()
+            def expect_symbol(name):
+                # The Editor layout shows the active outline entry and caret
+                # coordinates, not the legacy breadcrumb. Verify the actual jump.
+                active = page.locator('#symbols .symbol.current').filter(
+                    has=page.get_by_text(name, exact=True))
+                expect(active).to_be_visible(timeout=20000)
+                number = int(active.get_attribute('data-value'))
+                coords = page.locator('#coordinates')
+                expect(coords).to_be_visible()
+                expect(coords).to_have_text(f'Стр. {number}, столб. 1')
             def box(selector):
                 return page.locator(selector).first.bounding_box()
             try:
@@ -71,11 +81,11 @@ with tempfile.TemporaryDirectory() as tmp:
                 action('outline')
                 page.locator('#symbols .symbol').get_by_text('impl Preferences', exact=True).wait_for()
                 page.locator('#symbols .symbol').get_by_text('Preferences', exact=True).click()
-                page.wait_for_selector('#pathSymbol:has-text("Preferences")', timeout=20000)
+                expect_symbol('Preferences')
                 page.keyboard.press('Control+Shift+o')
                 page.fill('#query','snapshot')
                 page.press('#query','Enter')
-                page.wait_for_selector('#pathSymbol:has-text("snapshot")', timeout=20000)
+                expect_symbol('snapshot')
                 page.locator('#mini').click(position={'x':15,'y':380})
                 page.wait_for_timeout(200)
                 assert page.locator('.cm-scroller').evaluate('(el) => el.scrollTop') > 800
@@ -104,7 +114,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 page.wait_for_timeout(300)
                 assert page.locator('.cm-scroller').evaluate('(el) => el.scrollTop') > 250
                 page.locator('#symbols .symbol').get_by_text('update', exact=True).click()
-                page.wait_for_selector('#pathSymbol:has-text("update")', timeout=20000)
+                expect_symbol('update')
                 page.mouse.move(0,0)
                 snap('focused')
                 page.click('#panelButton')
@@ -180,7 +190,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 page.wait_for_selector('#toast',state='hidden')
                 page.click('#tabs .current [data-do=tab]')
                 page.locator('#symbols .symbol').get_by_text('snapshot', exact=True).click()
-                page.wait_for_selector('#pathSymbol:has-text("snapshot")', timeout=20000)
+                expect_symbol('snapshot')
                 page.mouse.move(0,0)
                 snap('dual')
                 page.locator('#quickAttach .row').click()
